@@ -356,20 +356,42 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          # Hosted images often already have the Chocolatey package and compiler.
-          $manifest = "$env:ChocolateyInstall/lib/InnoSetup/InnoSetup.nuspec"
-          $compiler = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
-          if ($env:ChocolateyInstall -and ${env:ProgramFiles(x86)} -and
-              (Test-Path -LiteralPath $manifest -PathType Leaf) -and
-              (Test-Path -LiteralPath $compiler -PathType Leaf)) {
-            Write-Host "Using preinstalled Inno Setup: $compiler"
+          # Hosted images often already have Inno Setup 6/7 installed.
+          $candidates = @(
+            "${env:ProgramFiles(x86)}/Inno Setup 7/ISCC.exe",
+            "$env:ProgramFiles/Inno Setup 7/ISCC.exe",
+            "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe",
+            "$env:ProgramFiles/Inno Setup 6/ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }
+          if ($candidates.Count -gt 0) {
+            Write-Host "Using preinstalled Inno Setup: $($candidates[0])"
           } else {
             choco install innosetup --yes --no-progress
           }
       - name: Build and smoke-test Windows installer
         if: matrix.platform == 'windows'
         shell: pwsh
-        run: python apps/desktop/packaging/package_windows.py --bundle build/Martyrdom --dist dist --version "$env:BUILD_VERSION" --arch '${{ matrix.arch }}' --smoke-test
+        run: |
+          python -B -m unittest discover -s apps/desktop/packaging -p 'test_package_windows.py' -v
+          $smokeArgs = @('--smoke-test')
+          # Exercise a non-C: install drive when a writable D: drive is mounted on the runner.
+          if (Test-Path -LiteralPath 'D:\' -PathType Container) {
+            $smokeRoot = 'D:\martyrdom-installer-smoke'
+            try {
+              New-Item -ItemType Directory -Path $smokeRoot -Force | Out-Null
+              $smokeArgs += @('--smoke-root', $smokeRoot)
+              Write-Host "Smoke-testing Windows installer custom directories under $smokeRoot"
+            } catch {
+              Write-Host "D:\ not writable ($($_.Exception.Message)); falling back to default temp root"
+            }
+          }
+          try {
+            python apps/desktop/packaging/package_windows.py --bundle build/Martyrdom --dist dist --version "$env:BUILD_VERSION" --arch '${{ matrix.arch }}' @smokeArgs
+          } finally {
+            if ($smokeRoot -and (Test-Path -LiteralPath $smokeRoot)) {
+              Remove-Item -LiteralPath $smokeRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
       - name: Download prebuilt Linux bundle
         if: matrix.platform == 'linux' && inputs.linux_bundle_run != ''
         uses: actions/download-artifact@v4

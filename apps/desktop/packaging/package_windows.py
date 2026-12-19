@@ -91,20 +91,30 @@ def finish_phase(label, start):
     return now
 
 
-def smoke_test(installer, bundle):
-    if os.name != 'nt':
+def is_windows():
+    return os.name == 'nt'
+
+
+def smoke_test(installer, bundle, smoke_root=None):
+    if not is_windows():
         raise RuntimeError('Installer smoke test requires Windows')
-    with tempfile.TemporaryDirectory(prefix='martyrdom-installer-') as temporary:
+    if smoke_root is not None:
+        os.makedirs(smoke_root, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='martyrdom-installer-', dir=smoke_root) as temporary:
         home = Path(temporary)
-        installed = home / 'installed'
+        installed = home / 'custom-dir-1'
+        relocated = home / 'custom-dir-2'
         started = time.monotonic()
+        install_log = home / 'install-1.log'
         subprocess.run([str(installer), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
-                        '/TASKS=', f'/DIR={installed}', f'/LOG={home / "install.log"}'], check=True, timeout=300)
+                        '/CURRENTUSER', '/TASKS=', f'/DIR={installed}', f'/LOG={install_log}'],
+                       check=True, timeout=300)
         uninstaller = installed / 'unins000.exe'
+        relocated_uninstaller = relocated / 'unins000.exe'
         try:
-            installed_at = finish_phase('Install', started)
+            installed_at = finish_phase('Install (custom dir 1)', started)
             # Every staged file, including all workers and runtime resources,
-            # must survive installation byte-for-byte.
+            # must survive installation byte-for-byte in the chosen directory.
             for source in bundle.rglob('*'):
                 if source.is_file():
                     target = installed / source.relative_to(bundle)
@@ -121,15 +131,31 @@ def smoke_test(installer, bundle):
                 raise RuntimeError('Installed GUI initialization failed')
             if not uninstaller.is_file():
                 raise RuntimeError('Installer omitted its uninstaller')
-            finish_phase('Initialize installed GUI', verified_at)
+            init_at = finish_phase('Initialize installed GUI', verified_at)
+            # Verify reinstalling can target a different custom directory instead
+            # of silently reusing the previous installation path.
+            relocate_log = home / 'install-2.log'
+            subprocess.run([str(installer), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
+                            '/CURRENTUSER', '/TASKS=', f'/DIR={relocated}', f'/LOG={relocate_log}'],
+                           check=True, timeout=300)
+            relocated_exe = relocated / 'martyrdom-desktop.exe'
+            if not relocated_exe.is_file() or not relocated_uninstaller.is_file():
+                raise RuntimeError(f'Relocated custom-directory install failed: {relocated}')
+            relocated_reply = subprocess.check_output([str(relocated_exe), '--version'],
+                                                      text=True, encoding='utf-8',
+                                                      timeout=40, env=env, cwd=home)
+            if not relocated_reply.strip().startswith('martyrdom '):
+                raise RuntimeError('Relocated GUI initialization failed')
+            finish_phase('Install & verify custom dir 2', init_at)
         finally:
-            if uninstaller.is_file():
-                removing = time.monotonic()
-                subprocess.run([str(uninstaller), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'],
-                               check=True, timeout=120)
-                wait_for_uninstall(installed)
-                finish_phase('Uninstall', removing)
-        print('Installer installation, complete payload and installed GUI initialization verified')
+            for target_dir, target_unins in ((relocated, relocated_uninstaller), (installed, uninstaller)):
+                if target_unins.is_file():
+                    removing = time.monotonic()
+                    subprocess.run([str(target_unins), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'],
+                                   check=True, timeout=120)
+                    wait_for_uninstall(target_dir)
+                    finish_phase(f'Uninstall ({target_dir.name})', removing)
+        print(f'Installer custom-directory installation ({installed} and {relocated}), complete payload, and GUI initialization verified')
 
 
 def main():
@@ -140,6 +166,8 @@ def main():
     parser.add_argument('--arch', choices=('x86_64', 'aarch64'), required=True)
     parser.add_argument('--iscc')
     parser.add_argument('--smoke-test', action='store_true')
+    parser.add_argument('--smoke-root', type=Path,
+                        help='Optional base directory (e.g. D:\\martyrdom-smoke) for custom-directory smoke installs')
     args = parser.parse_args()
     bundle = args.bundle.resolve(strict=True)
     dist = args.dist.resolve(strict=True)
@@ -157,7 +185,7 @@ def main():
         if stream.read(2) != b'MZ' or output.stat().st_size < 1024:
             raise RuntimeError('Installer compiler did not produce a valid executable')
     if args.smoke_test:
-        smoke_test(output, bundle)
+        smoke_test(output, bundle, smoke_root=args.smoke_root)
     print(output)
 
 

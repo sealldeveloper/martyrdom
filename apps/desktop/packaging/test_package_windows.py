@@ -104,6 +104,49 @@ class WindowsInstallerTests(unittest.TestCase):
             packaging.wait_for_uninstall(installed)
         sleep.assert_not_called()
 
+    def test_smoke_test_verifies_custom_root_and_relocation(self):
+        with tempfile.TemporaryDirectory() as root:
+            root_path = Path(root)
+            bundle = root_path / 'bundle'
+            bundle.mkdir()
+            (bundle / 'martyrdom-desktop.exe').write_bytes(b'MZ-payload')
+            (bundle / 'worker.exe').write_bytes(b'MZ-worker')
+            smoke_root = root_path / 'alt-drive'
+            installer = root_path / 'Martyrdom-1.0.0-windows-x86_64-setup.exe'
+            commands = []
+
+            def fake_run(cmd, check=True, timeout=None):
+                commands.append(cmd)
+                for arg in cmd:
+                    if arg.startswith('/DIR='):
+                        dest = Path(arg[len('/DIR='):])
+                        dest.mkdir(parents=True, exist_ok=True)
+                        for src in bundle.iterdir():
+                            (dest / src.name).write_bytes(src.read_bytes())
+                        (dest / 'unins000.exe').write_bytes(b'MZ-unins')
+                if Path(cmd[0]).name == 'unins000.exe':
+                    target = Path(cmd[0]).parent
+                    for child in list(target.iterdir()):
+                        child.unlink()
+                    target.rmdir()
+
+            with patch.object(packaging, 'is_windows', return_value=True), \
+                    patch.object(packaging.subprocess, 'run', side_effect=fake_run), \
+                    patch.object(packaging.subprocess, 'check_output', return_value='martyrdom 1.0.0\n'):
+                packaging.smoke_test(installer, bundle, smoke_root=smoke_root)
+
+            install_dirs = [
+                Path(arg[len('/DIR='):])
+                for cmd in commands
+                for arg in cmd
+                if arg.startswith('/DIR=')
+            ]
+            self.assertEqual(len(install_dirs), 2)
+            self.assertNotEqual(install_dirs[0], install_dirs[1])
+            for install_dir in install_dirs:
+                self.assertTrue(install_dir.is_relative_to(smoke_root))
+            self.assertTrue(all('/CURRENTUSER' in cmd for cmd in commands[:2]))
+
     def test_compiler_missing_fails(self):
         with patch.object(packaging.shutil, 'which', return_value=None), patch.dict(os.environ, {}, clear=True):
             with self.assertRaises(RuntimeError):
