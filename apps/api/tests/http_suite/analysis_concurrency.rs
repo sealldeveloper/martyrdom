@@ -119,7 +119,7 @@ for line in sys.stdin:
         inputs += 1
         path=Path(frame['staged_path'])
         parts=path.parts
-        source=parts[parts.index('sources')+1]
+        source=parts[parts.index('sources')+1] if 'sources' in parts else 'SOURCE0'
         if not active:
             active=True
             event('start')
@@ -173,6 +173,16 @@ fn fixture(sources: usize, files: usize, kind: &str) -> Fixture {
 }
 
 fn fixture_with_batch_limit(sources: usize, files: usize, kind: &str, limit: usize) -> Fixture {
+    fixture_with_slots(sources, files, kind, limit, Some(2))
+}
+
+fn fixture_with_slots(
+    sources: usize,
+    files: usize,
+    kind: &str,
+    limit: usize,
+    slots: Option<usize>,
+) -> Fixture {
     let temp = tempdir().unwrap();
     let base = temp.path().join("barriers");
     let packages = temp.path().join("techniques");
@@ -228,7 +238,7 @@ fn fixture_with_batch_limit(sources: usize, files: usize, kind: &str, limit: usi
         ),
     );
     let mut config = Config::for_data_dir(temp.path().join("state"));
-    config.analysis_worker_slots = std::num::NonZeroUsize::new(2);
+    config.analysis_worker_slots = slots.and_then(std::num::NonZeroUsize::new);
     config.technique_dev_root = Some(packages);
     config.technique_bin_dir = Some(bins);
     config.tsk_icat_program = Some(fake_icat);
@@ -1601,4 +1611,50 @@ async fn deferred_technique_runs_after_non_deferred_siblings() {
     // Without deferral, hash and b-heavy alternate [hash, b-heavy, hash, b-heavy].
     // With hash deferred after its first batch, BOTH b-heavy batches run before hash's second batch.
     assert_eq!(starts, ["hash", "b-heavy", "b-heavy", "hash"]);
+}
+
+#[tokio::test]
+async fn production_streaming_defers_running_technique_and_resumes_remaining_inputs() {
+    let f = fixture_with_slots(1, 300, "directory", 10_000, None);
+    fs::write(f.base.join("block-hash"), b"block").unwrap();
+    let run = start(&f, 0, &[HASH, HEAVY]).await;
+    wait(|| {
+        events(&f)
+            .iter()
+            .any(|event| event["role"] == "hash" && event["event"] == "start")
+    })
+    .await;
+    let hash_job_id = child(&run, HASH)["jobId"].as_str().unwrap().to_owned();
+    assert!(f.state.ingest.defer_technique(&hash_job_id));
+    // Even while hash is still blocked on its first file, deferring must
+    // immediately unblock fan-out so b-heavy receives all 300 inputs!
+    wait(|| {
+        events(&f)
+            .iter()
+            .filter(|event| event["role"] == "b-heavy" && event["event"] == "input")
+            .count()
+            == 300
+    })
+    .await;
+    let hash_inputs_while_blocked = events(&f)
+        .iter()
+        .filter(|event| event["role"] == "hash" && event["event"] == "input")
+        .count();
+    assert!(
+        hash_inputs_while_blocked < 300,
+        "deferred hash should have yielded before consuming all inputs ({hash_inputs_while_blocked})"
+    );
+    fs::write(f.base.join("release-all"), b"release").unwrap();
+    assert_eq!(terminal(&f, 0, &run).await.status, "complete");
+
+    let jobs = f.state.control.list_jobs("CASE").unwrap();
+    let hash_job = jobs.iter().find(|j| j.id == hash_job_id).unwrap();
+    assert_eq!(hash_job.status, "complete");
+    assert_eq!(hash_job.processed, 300);
+    assert_eq!(hash_job.total, Some(300));
+
+    let heavy_job_id = child(&run, HEAVY)["jobId"].as_str().unwrap().to_owned();
+    let heavy_job = jobs.iter().find(|j| j.id == heavy_job_id).unwrap();
+    assert_eq!(heavy_job.status, "complete");
+    assert_eq!(heavy_job.processed, 300);
 }

@@ -2463,11 +2463,11 @@ pub(crate) fn defer_technique_job_command(
             "technique job is not active in this coordinator process".into(),
         ));
     }
-    if job.status == "queued" {
-        job.phase = "deferred".into();
-        job.message = "Moved later in queue".into();
-        let _ = state.control.update_job(&job);
-    }
+    job.status = "queued".into();
+    job.phase = "deferred".into();
+    job.message = "Moved later in queue".into();
+    let _ = state.control.update_job(&job);
+    let _ = state.events.publish(case_id, "job.updated", &job);
     if let Err(error) = state.events.publish(
         case_id,
         "case.notice",

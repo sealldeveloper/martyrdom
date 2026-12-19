@@ -460,12 +460,18 @@ impl IngestService {
     ) -> TechniqueOutcome {
         struct RouteControlCleanup {
             cancellations: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+            defer_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
             deferrals: Arc<Mutex<HashMap<String, u64>>>,
             job_ids: Vec<String>,
         }
         impl Drop for RouteControlCleanup {
             fn drop(&mut self) {
                 if let Ok(mut map) = self.cancellations.lock() {
+                    for id in &self.job_ids {
+                        map.remove(id);
+                    }
+                }
+                if let Ok(mut map) = self.defer_flags.lock() {
                     for id in &self.job_ids {
                         map.remove(id);
                     }
@@ -488,8 +494,16 @@ impl IngestService {
                 }
             }
         }
+        if let Ok(mut flags) = self.technique_defer_flags.lock() {
+            for id in &owned_job_ids {
+                flags
+                    .entry(id.clone())
+                    .or_insert_with(|| Arc::new(AtomicBool::new(false)));
+            }
+        }
         let _route_controls = RouteControlCleanup {
             cancellations: self.technique_cancellations.clone(),
+            defer_flags: self.technique_defer_flags.clone(),
             deferrals: self.technique_deferrals.clone(),
             job_ids: owned_job_ids,
         };
@@ -522,6 +536,7 @@ impl IngestService {
                     shard_bytes_threshold: u64::MAX,
                     allow_inprocess: false,
                 },
+                None,
             ),
             ExecutionRoute::SharedStageStream => self.run_streaming_route(
                 root,
@@ -538,6 +553,7 @@ impl IngestService {
                     shard_bytes_threshold: u64::MAX,
                     allow_inprocess: false,
                 },
+                None,
             ),
             ExecutionRoute::ZeroCopyStream => self.run_streaming_route(
                 root,
@@ -554,6 +570,7 @@ impl IngestService {
                     shard_bytes_threshold: u64::MAX,
                     allow_inprocess: false,
                 },
+                None,
             ),
             ExecutionRoute::FullHybridShared => self.run_streaming_route(
                 root,
@@ -570,6 +587,7 @@ impl IngestService {
                     shard_bytes_threshold: u64::MAX,
                     allow_inprocess: false,
                 },
+                None,
             ),
             ExecutionRoute::FullHybridZeroCopy => self.run_streaming_route(
                 root,
@@ -586,6 +604,7 @@ impl IngestService {
                     shard_bytes_threshold: u64::MAX,
                     allow_inprocess: false,
                 },
+                None,
             ),
             ExecutionRoute::FullHybridSharded => self.run_streaming_route(
                 root,
@@ -602,6 +621,7 @@ impl IngestService {
                     shard_bytes_threshold: SHARD_BYTES_THRESHOLD,
                     allow_inprocess: false,
                 },
+                None,
             ),
         }
     }
@@ -675,7 +695,15 @@ impl IngestService {
         };
 
         if specialized_indices.is_empty() {
-            return self.run_streaming_route(root, source, techniques, candidates, overflow, opts);
+            return self.run_streaming_route(
+                root,
+                source,
+                techniques,
+                candidates,
+                overflow,
+                opts,
+                None,
+            );
         }
 
         if streamable_indices.is_empty() {
@@ -727,6 +755,7 @@ impl IngestService {
         // otherwise run classifier/streamable first so MIME projections exist for producers,
         // then run producers + specialized, then run a derived pass if any derived files arrived!
         let _ = (has_producers, has_classifier_streamable);
+        let mut phase_a_deferred_local: HashMap<usize, Vec<TechniqueCandidate>> = HashMap::new();
         let phase_a_out = self.run_streaming_route(
             root,
             source,
@@ -734,8 +763,13 @@ impl IngestService {
             &mut streamable_candidates,
             &streamable_overflow,
             opts,
+            Some(&mut phase_a_deferred_local),
         );
         merge_outcome(&mut aggregate, phase_a_out);
+        let mut phase_a_deferred: HashMap<usize, Vec<TechniqueCandidate>> = HashMap::new();
+        for (local_idx, remaining) in phase_a_deferred_local {
+            phase_a_deferred.insert(streamable_indices[local_idx], remaining);
+        }
         for (&orig_idx, updated) in streamable_indices.iter().zip(streamable_subset.into_iter()) {
             techniques[orig_idx] = updated;
         }
@@ -821,15 +855,21 @@ impl IngestService {
                         .push(child.clone());
                 }
             }
-            let rerun_indices: Vec<usize> = streamable_indices
-                .iter()
-                .copied()
-                .filter(|&i| {
-                    derived_map
-                        .get(&techniques[i].definition.manifest.id)
-                        .is_some_and(|v| !v.is_empty())
-                })
-                .collect();
+            let mut rerun_indices = Vec::new();
+            for &i in &streamable_indices {
+                let id = &techniques[i].definition.manifest.id;
+                let has_derived = derived_map.get(id).is_some_and(|v| !v.is_empty());
+                if !has_derived {
+                    continue;
+                }
+                if let Some(pending) = phase_a_deferred.get_mut(&i) {
+                    if let Some(extra) = derived_map.remove(id) {
+                        pending.extend(extra);
+                    }
+                } else {
+                    rerun_indices.push(i);
+                }
+            }
             if !rerun_indices.is_empty() {
                 let mut rerun_subset: Vec<ScheduledTechnique> = rerun_indices
                     .iter()
@@ -842,11 +882,43 @@ impl IngestService {
                     &mut derived_map,
                     &HashMap::new(),
                     opts,
+                    None,
                 );
                 merge_outcome(&mut aggregate, phase_c_out);
                 for (&orig_idx, updated) in rerun_indices.iter().zip(rerun_subset.into_iter()) {
                     techniques[orig_idx] = updated;
                 }
+            }
+        }
+
+        // Phase D: Resume any streamable techniques that the examiner deferred
+        // earlier during Phase A, now that all non-deferred & specialized work finished.
+        if !phase_a_deferred.is_empty() {
+            let mut deferred_order: Vec<(usize, Vec<TechniqueCandidate>)> =
+                phase_a_deferred.into_iter().collect();
+            deferred_order.sort_by_key(|(idx, _)| self.technique_defer_rank(&techniques[*idx].job.id));
+            let mut deferred_indices = Vec::with_capacity(deferred_order.len());
+            let mut deferred_subset = Vec::with_capacity(deferred_order.len());
+            let mut deferred_candidates = HashMap::new();
+            for (orig_idx, remaining) in deferred_order {
+                self.clear_technique_defer_flag(&techniques[orig_idx].job.id);
+                let id = techniques[orig_idx].definition.manifest.id.clone();
+                deferred_candidates.insert(id, remaining);
+                deferred_indices.push(orig_idx);
+                deferred_subset.push(techniques[orig_idx].clone());
+            }
+            let phase_d_out = self.run_streaming_route(
+                root,
+                source,
+                &mut deferred_subset,
+                &mut deferred_candidates,
+                &HashMap::new(),
+                opts,
+                None,
+            );
+            merge_outcome(&mut aggregate, phase_d_out);
+            for (&orig_idx, updated) in deferred_indices.iter().zip(deferred_subset.into_iter()) {
+                techniques[orig_idx] = updated;
             }
         }
 
@@ -1159,6 +1231,7 @@ impl IngestService {
 
     /// Unified streaming engine supporting BOTH directory sources (`Some(root)`)
     /// and disk-image sources (`None`)!
+    #[allow(clippy::too_many_arguments)]
     fn run_streaming_route(
         &self,
         root: Option<&Path>,
@@ -1167,6 +1240,7 @@ impl IngestService {
         candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
         overflow: &HashMap<String, u64>,
         opts: StreamingOptions,
+        defer_to_caller: Option<&mut HashMap<usize, Vec<TechniqueCandidate>>>,
     ) -> TechniqueOutcome {
         // For disk images, PerTechniqueRolling falls back to SharedRefcounted so
         // every image file is extracted once rather than redundantly per technique.
@@ -1271,6 +1345,9 @@ impl IngestService {
         let mut discovered_mime_candidates: HashMap<usize, Vec<(TechniqueCandidate, String)>> =
             HashMap::new();
         let mut promoted_runs: Vec<(usize, String, String, String)> = Vec::new();
+        let mut deferred_waves: HashMap<usize, Vec<TechniqueCandidate>> = HashMap::new();
+        let allow_defer_first_wave =
+            defer_to_caller.is_some() || active_indices.len() > 1 || !mime_dep_indices.is_empty();
 
         match opts.staging {
             StagingStrategy::PerTechniqueRolling => {
@@ -1309,6 +1386,7 @@ impl IngestService {
                     &mut discovered_mime_candidates,
                     &mut promoted_runs,
                     &mut aggregate,
+                    allow_defer_first_wave.then_some(&mut deferred_waves),
                 );
             }
         }
@@ -1390,6 +1468,8 @@ impl IngestService {
                         }
                     }
                     StagingStrategy::SharedRefcounted | StagingStrategy::ZeroCopyDirect => {
+                        let allow_defer_mime =
+                            defer_to_caller.is_some() || active_mime_indices.len() > 1 || !deferred_waves.is_empty();
                         self.run_streaming_single_pass_fanout(
                             root,
                             source,
@@ -1405,9 +1485,64 @@ impl IngestService {
                             &mut unused,
                             &mut promoted_runs,
                             &mut aggregate,
+                            allow_defer_mime.then_some(&mut deferred_waves),
                         );
                     }
                 }
+            }
+        }
+
+        // Either hand deferred techniques back to run_production_hybrid (so they wait
+        // until AFTER Phase B specialized techniques & Phase C derived files), or drain
+        // them here in deferral order now that all non-deferred streaming waves finished.
+        if let Some(caller_deferred) = defer_to_caller {
+            caller_deferred.extend(deferred_waves);
+        } else {
+            while !deferred_waves.is_empty() {
+                let mut ordered: Vec<(usize, Vec<TechniqueCandidate>)> =
+                    std::mem::take(&mut deferred_waves).into_iter().collect();
+                ordered.sort_by_key(|(idx, _)| self.technique_defer_rank(&techniques[*idx].job.id));
+                let mut resume_indices = Vec::new();
+                for (idx, remaining) in ordered {
+                    if self.technique_cancelled(&techniques[idx])
+                        || self.is_technique_cancel_requested(&techniques[idx].job.id)
+                    {
+                        self.finish_technique(
+                            &mut techniques[idx],
+                            "cancelled",
+                            "cancelled",
+                            ANALYSIS_CANCELLED,
+                            None,
+                        );
+                        continue;
+                    }
+                    self.clear_technique_defer_flag(&techniques[idx].job.id);
+                    let id = techniques[idx].definition.manifest.id.clone();
+                    candidates.insert(id, remaining);
+                    resume_indices.push(idx);
+                }
+                if resume_indices.is_empty() {
+                    break;
+                }
+                let mut unused = HashMap::new();
+                let allow_redefer = resume_indices.len() > 1;
+                self.run_streaming_single_pass_fanout(
+                    root,
+                    source,
+                    techniques,
+                    &resume_indices,
+                    candidates,
+                    &HashMap::new(),
+                    &opts,
+                    sink_tx.as_ref(),
+                    None,
+                    &[],
+                    &mime_catalog_matcher,
+                    &mut unused,
+                    &mut promoted_runs,
+                    &mut aggregate,
+                    allow_redefer.then_some(&mut deferred_waves),
+                );
             }
         }
 
@@ -1877,6 +2012,7 @@ impl IngestService {
         discovered_mime: &mut HashMap<usize, Vec<(TechniqueCandidate, String)>>,
         promoted_runs: &mut Vec<(usize, String, String, String)>,
         aggregate: &mut TechniqueOutcome,
+        mut deferred_out: Option<&mut HashMap<usize, Vec<TechniqueCandidate>>>,
     ) {
         if active_indices.is_empty() {
             return;
@@ -1917,14 +2053,23 @@ impl IngestService {
                 continue;
             };
             let mut rec = techniques[tech_idx].clone();
+            let resuming = rec.job.total.is_some();
             rec.job.status = "running".into();
             rec.job.phase = "parsing".into();
-            rec.job.total = Some(list.len() as u64);
-            rec.job.started_at = Some(now());
-            rec.job.warning_count += dropped;
+            if !resuming {
+                rec.job.total = Some(list.len() as u64);
+                rec.job.started_at = Some(now());
+                rec.job.warning_count += dropped;
+            }
+            rec.job.message = format!(
+                "Streaming {} inputs",
+                rec.job.total.unwrap_or(list.len() as u64)
+            );
             rec.run.status = "running".into();
             rec.run.started_at = rec.job.started_at.clone();
             rec.run.warning_count = rec.job.warning_count;
+            rec.run.message = rec.job.message.clone();
+            self.persist_technique(&rec);
 
             let prefix = materialization_prefix_bytes(&id);
             per_slot_counts[slot_pos] = list.len();
@@ -1990,6 +2135,10 @@ impl IngestService {
         let mut slot_skip_comp: Vec<bool> = vec![true; active_indices.len()];
         let mut slot_run_ids: Vec<String> = vec![String::new(); active_indices.len()];
         let mut slot_cancel_flags: Vec<Option<Arc<AtomicBool>>> = vec![None; active_indices.len()];
+        let mut slot_defer_flags: Vec<Option<Arc<AtomicBool>>> = vec![None; active_indices.len()];
+        let slot_deferred_candidates: Vec<Mutex<Vec<TechniqueCandidate>>> = (0..active_indices.len())
+            .map(|_| Mutex::new(Vec::new()))
+            .collect();
 
         for (slot_pos, entry) in runnable_slots.iter().enumerate() {
             let Some((backend, rec)) = entry else { continue };
@@ -1998,6 +2147,9 @@ impl IngestService {
             slot_skip_comp[slot_pos] = skip_ordinary_companions(tid);
             slot_run_ids[slot_pos] = rec.run.id.clone();
             slot_cancel_flags[slot_pos] = self.technique_cancel_flag(&rec.job.id);
+            slot_defer_flags[slot_pos] = deferred_out
+                .as_ref()
+                .and_then(|_| self.technique_defer_flag(&rec.job.id));
 
             let shards = match backend {
                 SlotBackend::InProcess => {
@@ -2012,8 +2164,9 @@ impl IngestService {
                     if qualifies { opts.shard_workers } else { 1 }
                 }
             };
+            let chan_depth = if matches!(backend, SlotBackend::InProcess) { 64 } else { 8 };
             for _ in 0..shards {
-                let (tx, rx) = mpsc::sync_channel::<StreamEnvelope>(128);
+                let (tx, rx) = mpsc::sync_channel::<StreamEnvelope>(chan_depth);
                 slot_senders[slot_pos].push(tx);
                 slot_receivers[slot_pos].push(rx);
             }
@@ -2104,6 +2257,9 @@ impl IngestService {
                     }
                     SlotBackend::Worker(exe) => {
                         scope.spawn(move || {
+                            let base_proc = rec.run.processed;
+                            let base_arts = rec.run.artifact_count;
+                            let base_warn = rec.run.warning_count;
                             let shard_results: Mutex<
                                 Vec<(TechniqueOutcome, u64, u64, u64, Option<String>)>,
                             > = Mutex::new(Vec::new());
@@ -2140,9 +2296,9 @@ impl IngestService {
                                         };
                                         sr_ref.lock().unwrap().push((
                                             outcome,
-                                            shard_rec.run.processed,
-                                            shard_rec.run.artifact_count,
-                                            shard_rec.run.warning_count,
+                                            shard_rec.run.processed.saturating_sub(base_proc),
+                                            shard_rec.run.artifact_count.saturating_sub(base_arts),
+                                            shard_rec.run.warning_count.saturating_sub(base_warn),
                                             err,
                                         ));
                                     });
@@ -2151,26 +2307,26 @@ impl IngestService {
                             let mut merged_rec = rec;
                             let mut merged_out = TechniqueOutcome::default();
                             let mut first_err = None;
-                            let mut total_proc = 0u64;
-                            let mut total_arts = 0u64;
-                            let mut total_warn = 0u64;
+                            let mut delta_proc = 0u64;
+                            let mut delta_arts = 0u64;
+                            let mut delta_warn = 0u64;
                             for (o, p, a, w, err) in shard_results.into_inner().unwrap() {
                                 merged_out.processed += o.processed;
                                 merged_out.rejected += o.rejected;
                                 merged_out.artifacts += o.artifacts;
                                 merged_out.warnings += o.warnings;
-                                total_proc += p;
-                                total_arts += a;
-                                total_warn += w;
+                                delta_proc += p;
+                                delta_arts += a;
+                                delta_warn += w;
                                 if first_err.is_none() {
                                     first_err = err;
                                 }
                             }
-                            merged_rec.job.processed = total_proc;
-                            merged_rec.run.processed = total_proc;
-                            merged_rec.run.artifact_count = total_arts;
-                            merged_rec.job.warning_count = total_warn;
-                            merged_rec.run.warning_count = total_warn;
+                            merged_rec.job.processed = base_proc + delta_proc;
+                            merged_rec.run.processed = base_proc + delta_proc;
+                            merged_rec.run.artifact_count = base_arts + delta_arts;
+                            merged_rec.job.warning_count = base_warn + delta_warn;
+                            merged_rec.run.warning_count = base_warn + delta_warn;
                             results_ref
                                 .lock()
                                 .unwrap()
@@ -2203,6 +2359,8 @@ impl IngestService {
             let slot_skip_comp_ref = &slot_skip_comp;
             let slot_run_ids_ref = &slot_run_ids;
             let slot_cancel_flags_ref = &slot_cancel_flags;
+            let slot_defer_flags_ref = &slot_defer_flags;
+            let slot_deferred_candidates_ref = &slot_deferred_candidates;
             let rr_ref = &rr_counters;
             let shared_stage_ref = &shared_stage_root;
             let window_ref = &window;
@@ -2236,15 +2394,26 @@ impl IngestService {
                                 break;
                             }
                             let candidate = &unique_files_ref[fidx];
-                            let active_targets: Vec<usize> = file_targets_ref[fidx]
-                                .iter()
-                                .copied()
-                                .filter(|&s| {
-                                    !slot_cancel_flags_ref[s]
-                                        .as_ref()
-                                        .is_some_and(|flag| flag.load(Ordering::Acquire))
-                                })
-                                .collect();
+                            let mut active_targets: Vec<usize> = Vec::new();
+                            for &s in &file_targets_ref[fidx] {
+                                if slot_cancel_flags_ref[s]
+                                    .as_ref()
+                                    .is_some_and(|flag| flag.load(Ordering::Acquire))
+                                {
+                                    continue;
+                                }
+                                if slot_defer_flags_ref[s]
+                                    .as_ref()
+                                    .is_some_and(|flag| flag.load(Ordering::Acquire))
+                                {
+                                    slot_deferred_candidates_ref[s]
+                                        .lock()
+                                        .unwrap()
+                                        .push(candidate.clone());
+                                    continue;
+                                }
+                                active_targets.push(s);
+                            }
                             let targets = active_targets.as_slice();
                             if targets.is_empty() {
                                 continue;
@@ -2592,10 +2761,37 @@ impl IngestService {
                                     content_sha256: candidate.content_sha256.clone(),
                                     ancestry_hashes: candidate.ancestry_hashes.clone(),
                                 };
-                                let _ = shard_tx.send(StreamEnvelope {
+                                let mut env = StreamEnvelope {
                                     staged,
                                     _lease: Some(entry.clone()),
-                                });
+                                };
+                                loop {
+                                    if aborted_ref.load(Ordering::Relaxed)
+                                        || slot_cancel_flags_ref[slot_pos]
+                                            .as_ref()
+                                            .is_some_and(|flag| flag.load(Ordering::Acquire))
+                                    {
+                                        break;
+                                    }
+                                    if slot_defer_flags_ref[slot_pos]
+                                        .as_ref()
+                                        .is_some_and(|flag| flag.load(Ordering::Acquire))
+                                    {
+                                        slot_deferred_candidates_ref[slot_pos]
+                                            .lock()
+                                            .unwrap()
+                                            .push(candidate.clone());
+                                        break;
+                                    }
+                                    match shard_tx.try_send(env) {
+                                        Ok(()) => break,
+                                        Err(mpsc::TrySendError::Full(returned)) => {
+                                            env = returned;
+                                            thread::sleep(Duration::from_millis(5));
+                                        }
+                                        Err(mpsc::TrySendError::Disconnected(_)) => break,
+                                    }
+                                }
                             }
                         }
                     });
@@ -2614,7 +2810,38 @@ impl IngestService {
         for (k, v) in mime_out.into_inner().unwrap() {
             discovered_mime.entry(k).or_default().extend(v);
         }
+        let mut deferred_by_tech: HashMap<usize, Vec<TechniqueCandidate>> = HashMap::new();
+        for (slot_pos, cell) in slot_deferred_candidates.into_iter().enumerate() {
+            let list = cell.into_inner().unwrap();
+            if !list.is_empty() {
+                deferred_by_tech.insert(active_indices[slot_pos], list);
+            }
+        }
         for (tech_idx, mut record, outcome, err) in results.into_inner().unwrap() {
+            let remaining = deferred_by_tech.remove(&tech_idx).unwrap_or_default();
+            let cancelled = self.technique_cancelled(&record)
+                || self.is_technique_cancel_requested(&record.job.id);
+            if !cancelled
+                && err.is_none()
+                && !remaining.is_empty()
+                && let Some(out) = deferred_out.as_deref_mut()
+            {
+                let total = record.job.total.unwrap_or(record.run.processed + remaining.len() as u64);
+                record.job.status = "queued".into();
+                record.job.phase = "deferred".into();
+                record.job.message = format!(
+                    "Moved later in queue ({} / {} processed)",
+                    record.run.processed, total
+                );
+                record.run.message = record.job.message.clone();
+                self.persist_technique(&record);
+                techniques[tech_idx] = record;
+                out.insert(tech_idx, remaining);
+                aggregate.processed += outcome.processed;
+                aggregate.artifacts += outcome.artifacts;
+                aggregate.warnings += outcome.warnings;
+                continue;
+            }
             let (final_out, succeeded) =
                 self.finalize_streaming_technique(&mut record, outcome, err, opts.bulk_promote);
             techniques[tech_idx] = record;
@@ -3054,7 +3281,11 @@ impl IngestService {
             self.finish_technique(technique, "failed", "failed", &msg, Some(msg.clone()));
             return (outcome, false);
         }
-        if outcome.processed == 0 || outcome.all_rejected() {
+        if technique.run.processed == 0
+            || (technique.run.artifact_count == 0
+                && technique.run.processed == outcome.processed
+                && outcome.all_rejected())
+        {
             self.finish_technique(
                 technique,
                 "skipped",
@@ -3535,10 +3766,19 @@ impl IngestService {
                                 technique.job.processed += 1;
                                 technique.run.processed = technique.job.processed;
                                 if last_persist.elapsed() >= Duration::from_millis(250) {
-                                    technique.job.message = format!(
-                                        "Processed {} technique inputs",
-                                        technique.job.processed
-                                    );
+                                    if self.is_technique_defer_requested(&technique.job.id) {
+                                        technique.job.status = "queued".into();
+                                        technique.job.phase = "deferred".into();
+                                        technique.job.message = format!(
+                                            "Moved later in queue ({} processed so far)",
+                                            technique.job.processed
+                                        );
+                                    } else {
+                                        technique.job.message = format!(
+                                            "Processed {} technique inputs",
+                                            technique.job.processed
+                                        );
+                                    }
                                     technique.run.message = technique.job.message.clone();
                                     self.persist_technique(technique);
                                     last_persist = Instant::now();

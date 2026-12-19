@@ -1097,6 +1097,7 @@ pub struct IngestService {
     artifact_batch_sequence: Arc<AtomicU64>,
     analysis_cancellations: Arc<Mutex<HashMap<String, Arc<AnalysisCancellation>>>>,
     technique_cancellations: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    technique_defer_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     technique_deferrals: Arc<Mutex<HashMap<String, u64>>>,
     technique_defer_seq: Arc<AtomicU64>,
     activity: Arc<crate::deletion::ActivityRegistry>,
@@ -1149,6 +1150,7 @@ impl IngestService {
             artifact_batch_sequence,
             analysis_cancellations: Arc::new(Mutex::new(HashMap::new())),
             technique_cancellations: Arc::new(Mutex::new(HashMap::new())),
+            technique_defer_flags: Arc::new(Mutex::new(HashMap::new())),
             technique_deferrals: Arc::new(Mutex::new(HashMap::new())),
             technique_defer_seq: Arc::new(AtomicU64::new(0)),
             activity: Arc::new(crate::deletion::ActivityRegistry::default()),
@@ -1436,6 +1438,32 @@ impl IngestService {
         }
     }
 
+    pub(super) fn technique_defer_flag(&self, child_job_id: &str) -> Option<Arc<AtomicBool>> {
+        self.technique_defer_flags
+            .lock()
+            .ok()
+            .and_then(|active| active.get(child_job_id).cloned())
+    }
+
+    pub(super) fn is_technique_defer_requested(&self, child_job_id: &str) -> bool {
+        self.technique_defer_flag(child_job_id)
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
+
+    pub(super) fn technique_defer_rank(&self, child_job_id: &str) -> u64 {
+        self.technique_deferrals
+            .lock()
+            .ok()
+            .and_then(|map| map.get(child_job_id).copied())
+            .unwrap_or(0)
+    }
+
+    pub(super) fn clear_technique_defer_flag(&self, child_job_id: &str) {
+        if let Some(flag) = self.technique_defer_flag(child_job_id) {
+            flag.store(false, Ordering::Release);
+        }
+    }
+
     pub fn defer_technique(&self, child_job_id: &str) -> bool {
         let active = self
             .technique_cancellations
@@ -1448,6 +1476,12 @@ impl IngestService {
         let rank = self.technique_defer_seq.fetch_add(1, Ordering::Relaxed) + 1;
         if let Ok(mut deferrals) = self.technique_deferrals.lock() {
             deferrals.insert(child_job_id.to_owned(), rank);
+        }
+        if let Ok(mut flags) = self.technique_defer_flags.lock() {
+            flags
+                .entry(child_job_id.to_owned())
+                .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+                .store(true, Ordering::Release);
         }
         self.execution_governor.changed.notify_all();
         true
@@ -2862,12 +2896,18 @@ impl IngestService {
             .collect::<Vec<_>>();
         struct TechniqueControlCleanup {
             cancellations: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+            defer_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
             deferrals: Arc<Mutex<HashMap<String, u64>>>,
             job_ids: Vec<String>,
         }
         impl Drop for TechniqueControlCleanup {
             fn drop(&mut self) {
                 if let Ok(mut map) = self.cancellations.lock() {
+                    for id in &self.job_ids {
+                        map.remove(id);
+                    }
+                }
+                if let Ok(mut map) = self.defer_flags.lock() {
                     for id in &self.job_ids {
                         map.remove(id);
                     }
@@ -2879,16 +2919,29 @@ impl IngestService {
                 }
             }
         }
-        let registered_job_ids = nodes.iter().map(|node| node.job_id.clone()).collect::<Vec<_>>();
+        let mut owned_job_ids = Vec::new();
         if let Ok(mut map) = self.technique_cancellations.lock() {
-            for node in &nodes {
-                map.insert(node.job_id.clone(), node.cancel_flag.clone());
+            for node in &mut nodes {
+                if let Some(existing) = map.get(&node.job_id) {
+                    node.cancel_flag = existing.clone();
+                } else {
+                    map.insert(node.job_id.clone(), node.cancel_flag.clone());
+                    owned_job_ids.push(node.job_id.clone());
+                }
+            }
+        }
+        if let Ok(mut flags) = self.technique_defer_flags.lock() {
+            for id in &owned_job_ids {
+                flags
+                    .entry(id.clone())
+                    .or_insert_with(|| Arc::new(AtomicBool::new(false)));
             }
         }
         let _technique_controls = TechniqueControlCleanup {
             cancellations: self.technique_cancellations.clone(),
+            defer_flags: self.technique_defer_flags.clone(),
             deferrals: self.technique_deferrals.clone(),
-            job_ids: registered_job_ids,
+            job_ids: owned_job_ids,
         };
         let keychain_index = nodes
             .iter()
@@ -2999,11 +3052,23 @@ impl IngestService {
                     }
                     node.enqueue(retry);
                     if node.completion.is_none() && node.failure.is_none() {
+                        let is_deferred = self.is_technique_defer_requested(&node.job_id)
+                            && !node.pending.is_empty();
                         let record = node.record.as_mut().expect("returned record");
-                        record.job.status = "running".into();
-                        record.run.status = "running".into();
-                        record.job.completed_at = None;
-                        record.run.completed_at = None;
+                        if is_deferred {
+                            record.job.status = "queued".into();
+                            record.job.phase = "deferred".into();
+                            record.job.message = "Moved later in queue".into();
+                            record.run.status = "running".into();
+                            record.job.completed_at = None;
+                            record.run.completed_at = None;
+                            self.persist_technique(record);
+                        } else {
+                            record.job.status = "running".into();
+                            record.run.status = "running".into();
+                            record.job.completed_at = None;
+                            record.run.completed_at = None;
+                        }
                     }
                     let children = result.outcome.derived.clone();
                     merge_outcome(&mut aggregate, result.outcome);
