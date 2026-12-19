@@ -117,6 +117,183 @@ struct CachedCoverage {
     caption: Option<String>,
 }
 
+const STAGE_WAITING: egui::Color32 = egui::Color32::from_rgb(228, 174, 68);
+const STAGE_FAILED: egui::Color32 = egui::Color32::from_rgb(218, 86, 86);
+const STAGE_SKIPPED: egui::Color32 = egui::Color32::from_rgb(132, 140, 152);
+const STAGE_FINISHED: egui::Color32 = egui::Color32::from_rgb(114, 189, 145);
+const STAGE_TRACK_BG: egui::Color32 = egui::Color32::from_rgb(30, 34, 42);
+const STAGE_TRACK_BORDER: egui::Color32 = egui::Color32::from_rgb(56, 62, 74);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct StageBreakdown {
+    waiting: u64,
+    failed: u64,
+    skipped: u64,
+    cancelled: u64,
+    running: u64,
+    finished: u64,
+    queued: u64,
+}
+
+impl StageBreakdown {
+    fn record(&mut self, job: &JobRecord) {
+        if is_waiting_job(job) {
+            self.waiting += 1;
+        } else {
+            match job.status.as_str() {
+                "failed" => self.failed += 1,
+                "skipped" => self.skipped += 1,
+                "cancelled" => self.cancelled += 1,
+                "running" => self.running += 1,
+                "complete" => self.finished += 1,
+                "queued" => self.queued += 1,
+                _ => self.skipped += 1,
+            }
+        }
+    }
+
+    fn total(self) -> u64 {
+        self.waiting
+            + self.failed
+            + self.skipped
+            + self.cancelled
+            + self.running
+            + self.finished
+            + self.queued
+    }
+
+    /// Ordered distinct bar sections: waiting, failed, skipped, running, finished.
+    fn segments(self) -> [(&'static str, u64, egui::Color32); 5] {
+        [
+            ("Waiting", self.waiting, STAGE_WAITING),
+            ("Failed", self.failed, STAGE_FAILED),
+            ("Skipped", self.skipped + self.cancelled, STAGE_SKIPPED),
+            ("Running", self.running, super::theme::ACCENT),
+            ("Finished", self.finished, STAGE_FINISHED),
+        ]
+    }
+}
+
+fn compute_stage_segment_rects(
+    breakdown: StageBreakdown,
+    bar_rect: egui::Rect,
+) -> Vec<(&'static str, u64, egui::Color32, egui::Rect)> {
+    let total = breakdown.total();
+    if total == 0 || bar_rect.width() <= 0.0 || bar_rect.height() <= 0.0 {
+        return Vec::new();
+    }
+    let segments = breakdown.segments();
+    let active: Vec<(usize, &str, u64, egui::Color32)> = segments
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, (label, count, color))| (count > 0).then_some((idx, label, count, color)))
+        .collect();
+    if active.is_empty() {
+        return Vec::new();
+    }
+    let colored_count: u64 = active.iter().map(|(_, _, c, _)| *c).sum();
+    let total_width = bar_rect.width();
+    let gap = if total_width >= 40.0 { 1.5 } else { 1.0 };
+    let total_gaps = gap * (active.len().saturating_sub(1) as f32);
+    let desired_fill = if breakdown.queued == 0 {
+        total_width
+    } else {
+        ((colored_count as f64 / total as f64) * total_width as f64) as f32
+    };
+    let min_each = 3.0_f32;
+    let fill_width = desired_fill
+        .max((min_each * active.len() as f32) + total_gaps)
+        .min(total_width);
+    let usable = (fill_width - total_gaps).max(0.0);
+    let clamped_min = min_each.min(usable / active.len() as f32);
+    let extra = (usable - clamped_min * active.len() as f32).max(0.0);
+
+    let mut out = Vec::with_capacity(active.len());
+    let mut x = bar_rect.min.x;
+    for (pos, (_, label, count, color)) in active.iter().enumerate() {
+        let share = clamped_min + extra * (*count as f32 / colored_count as f32);
+        let right = if pos + 1 == active.len() && breakdown.queued == 0 {
+            bar_rect.max.x
+        } else {
+            (x + share).min(bar_rect.max.x)
+        };
+        if right > x {
+            out.push((
+                *label,
+                *count,
+                *color,
+                egui::Rect::from_min_max(
+                    egui::pos2(x, bar_rect.min.y),
+                    egui::pos2(right, bar_rect.max.y),
+                ),
+            ));
+        }
+        x = right + gap;
+    }
+    out
+}
+
+fn segmented_progress_bar(
+    ui: &mut egui::Ui,
+    breakdown: StageBreakdown,
+    width: f32,
+    height: f32,
+    message: &str,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width.max(12.0), height), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, 2.0, STAGE_TRACK_BG);
+        let inner = rect.shrink(1.0);
+        for (_, _, color, seg_rect) in compute_stage_segment_rects(breakdown, inner) {
+            painter.rect_filled(seg_rect, 0.0, color);
+        }
+        painter.rect_stroke(
+            rect,
+            2.0,
+            egui::Stroke::new(1.0, STAGE_TRACK_BORDER),
+            egui::StrokeKind::Inside,
+        );
+    }
+    response.on_hover_ui(|ui| {
+        if !message.is_empty() {
+            ui.label(message);
+            ui.separator();
+        }
+        for (label, count, color) in breakdown.segments() {
+            if count == 0 {
+                continue;
+            }
+            ui.horizontal(|ui| {
+                let (dot_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().rect_filled(dot_rect, 1.5, color);
+                if label == "Skipped" && breakdown.cancelled > 0 {
+                    if breakdown.skipped == 0 {
+                        ui.label(format!("Cancelled: {}", breakdown.cancelled));
+                    } else {
+                        ui.label(format!(
+                            "Skipped: {} ({} cancelled)",
+                            count, breakdown.cancelled
+                        ));
+                    }
+                } else {
+                    ui.label(format!("{label}: {count}"));
+                }
+            });
+        }
+        if breakdown.queued > 0 {
+            ui.horizontal(|ui| {
+                let (dot_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().rect_filled(dot_rect, 1.5, STAGE_TRACK_BORDER);
+                ui.label(format!("Queued: {}", breakdown.queued));
+            });
+        }
+    })
+}
+
 struct CachedDock {
     case: String,
     source: Option<String>,
@@ -128,10 +305,12 @@ struct CachedDock {
     sources_fp: u64,
     with_details: bool,
     current_idx: Option<usize>,
+    current_stages: StageBreakdown,
     active: usize,
     parent_count: usize,
     sorted_parents: Vec<usize>,
     parent_has_children: Vec<bool>,
+    parent_stages: Vec<StageBreakdown>,
     visible_children: Vec<Vec<usize>>,
 }
 
@@ -328,7 +507,21 @@ fn build_dock_cache(
         }
     }
 
+    let mut current_stages = StageBreakdown::default();
+    if let Some(c_idx) = current_idx {
+        let cur = &jobs[c_idx];
+        for j in jobs {
+            if j.case_id == case
+                && j.data_source_id == cur.data_source_id
+                && j.parent_job_id.as_deref() == Some(cur.id.as_str())
+            {
+                current_stages.record(j);
+            }
+        }
+    }
+
     let mut parent_has_children = Vec::new();
+    let mut parent_stages = Vec::new();
     let mut visible_children = Vec::new();
     if with_details && !sorted_parents.is_empty() {
         sorted_parents.sort_by_key(|&idx| job_priority(&jobs[idx]));
@@ -342,12 +535,14 @@ fn build_dock_cache(
                 .or_default();
         }
         let mut has_child_keys: HashSet<(&str, &str)> = HashSet::new();
+        let mut stages_by_parent: HashMap<(&str, &str), StageBreakdown> = HashMap::new();
         for (idx, j) in jobs.iter().enumerate() {
             if j.case_id == case
                 && let Some(parent_id) = j.parent_job_id.as_deref()
             {
                 let key = (j.data_source_id.as_str(), parent_id);
                 has_child_keys.insert(key);
+                stages_by_parent.entry(key).or_default().record(j);
                 if let Some(list) = by_parent.get_mut(&key) {
                     list.push(idx);
                 }
@@ -361,6 +556,16 @@ fn build_dock_cache(
             .map(|&p_idx| {
                 let p = &jobs[p_idx];
                 has_child_keys.contains(&(p.data_source_id.as_str(), p.id.as_str()))
+            })
+            .collect();
+        parent_stages = sorted_parents
+            .iter()
+            .map(|&p_idx| {
+                let p = &jobs[p_idx];
+                stages_by_parent
+                    .get(&(p.data_source_id.as_str(), p.id.as_str()))
+                    .copied()
+                    .unwrap_or_default()
             })
             .collect();
         visible_children = sorted_parents[..visible]
@@ -386,10 +591,12 @@ fn build_dock_cache(
         sources_fp,
         with_details,
         current_idx,
+        current_stages,
         active,
         parent_count,
         sorted_parents,
         parent_has_children,
+        parent_stages,
         visible_children,
     }
 }
@@ -659,9 +866,14 @@ impl ProgressView {
                 case, source, sources, jobs, jobs_fp, sources_fp, self.open,
             ));
         }
-        let (current_idx, active, parent_count) = {
+        let (current_idx, current_stages, active, parent_count) = {
             let cache = self.dock_cache.as_ref().expect("dock cache populated");
-            (cache.current_idx, cache.active, cache.parent_count)
+            (
+                cache.current_idx,
+                cache.current_stages,
+                cache.active,
+                cache.parent_count,
+            )
         };
         let Some(current_idx) = current_idx else {
             self.clear();
@@ -753,12 +965,13 @@ impl ProgressView {
                     let message = current.error.as_ref().unwrap_or(&current.message);
                     // Missing totals have no meaningful percentage. Avoid a misleading
                     // empty bar on a completed job; use the space for its status instead.
+                    let has_stage_bar = current_stages.total() > 0;
                     let toggled = if width >= 48. {
-                        if total.is_some() {
-                            let show_msg = active > 0 && !message.is_empty() && width >= 260.;
+                        if has_stage_bar || total.is_some() {
+                            let show_msg = active > 0 && !message.is_empty() && width >= 300.;
                             let mut clicked = false;
                             let bar_width = if show_msg {
-                                let msg_w = (width * 0.52).min(360.);
+                                let msg_w = (width * 0.36).min(260.);
                                 let msg_resp = ui
                                     .add_sized(
                                         [msg_w, 20.],
@@ -776,8 +989,10 @@ impl ProgressView {
                             } else {
                                 width
                             };
-                            let bar_resp = ui
-                                .add(
+                            let bar_resp = if has_stage_bar {
+                                segmented_progress_bar(ui, current_stages, bar_width, 11., message)
+                            } else {
+                                ui.add(
                                     egui::ProgressBar::new(fraction)
                                         .corner_radius(0)
                                         .desired_width(bar_width)
@@ -787,7 +1002,8 @@ impl ProgressView {
                                 .interact(egui::Sense::click())
                                 .on_hover_ui(|ui| {
                                     ui.label(message);
-                                });
+                                })
+                            };
                             clicked || bar_resp.clicked()
                         } else {
                             ui.add_sized(
@@ -897,7 +1113,10 @@ impl ProgressView {
                         let src_map = (total_rows > 8).then(|| build_source_map(sources));
                         let tech_map =
                             (visible_children_count > 8).then(|| build_technique_map(techniques));
-                        let mut attempt = |ui: &mut egui::Ui, job: &JobRecord, analysis: bool| {
+                        let mut attempt = |ui: &mut egui::Ui,
+                                           job: &JobRecord,
+                                           analysis: bool,
+                                           stages: StageBreakdown| {
                             let show_details = standalone;
                             let error_id = ui.scope_id().with(("attempt-error", &job.id));
                             let mut expanded =
@@ -925,7 +1144,15 @@ impl ProgressView {
                                 if self.history || visible > 1 || show_details {
                                     ui.label(&job.status);
                                     let (frac, text) = job_progress_display(job);
-                                    if matches!(job.status.as_str(), "running")
+                                    if stages.total() > 0 {
+                                        segmented_progress_bar(
+                                            ui,
+                                            stages,
+                                            130.,
+                                            9.,
+                                            job.error.as_deref().unwrap_or(&job.message),
+                                        );
+                                    } else if matches!(job.status.as_str(), "running")
                                         && job.total.is_some_and(|n| n > 0)
                                     {
                                         ui.add(
@@ -1076,7 +1303,8 @@ impl ProgressView {
                                 {
                                     let job = &jobs[p_idx];
                                     let analysis = dock_cache.parent_has_children[visible + offset];
-                                    attempt(ui, job, analysis);
+                                    let stages = dock_cache.parent_stages[visible + offset];
+                                    attempt(ui, job, analysis, stages);
                                 }
                                 ui.separator();
                             }
@@ -1085,13 +1313,14 @@ impl ProgressView {
                                 dock_cache.sorted_parents[..visible].iter().enumerate()
                             {
                                 let parent = &jobs[p_idx];
+                                let stages = dock_cache.parent_stages[p_pos];
                                 if standalone {
                                     // The header already established this job has no children.
-                                    attempt(ui, parent, false);
+                                    attempt(ui, parent, false, stages);
                                     continue;
                                 }
                                 let children = &dock_cache.visible_children[p_pos];
-                                attempt(ui, parent, !children.is_empty());
+                                attempt(ui, parent, !children.is_empty(), stages);
                                 if !children.is_empty() {
                                     let running: Vec<usize> = children
                                         .iter()
@@ -2540,5 +2769,39 @@ mod tests {
             texts.contains(&"Cancel technique"),
             "missing Cancel technique in {texts:?}"
         );
+    }
+
+    #[test]
+    fn segmented_progress_bar_orders_waiting_failed_skipped_running_finished() {
+        let breakdown = StageBreakdown {
+            waiting: 4,
+            failed: 1,
+            skipped: 3,
+            cancelled: 1,
+            running: 2,
+            finished: 9,
+            queued: 5,
+        };
+        let bar = egui::Rect::from_min_size(egui::pos2(10.0, 2.0), egui::vec2(250.0, 10.0));
+        let rects = compute_stage_segment_rects(breakdown, bar);
+        let labels: Vec<&str> = rects.iter().map(|(label, _, _, _)| *label).collect();
+        assert_eq!(
+            labels,
+            vec!["Waiting", "Failed", "Skipped", "Running", "Finished"]
+        );
+        // Each segment is distinct, non-overlapping, left-to-right, and visibly wide.
+        for pair in rects.windows(2) {
+            assert!(pair[0].3.width() >= 3.0);
+            assert!(pair[0].3.max.x < pair[1].3.min.x);
+        }
+        assert!(rects.last().unwrap().3.max.x < bar.max.x);
+        // When no queued techniques remain, segments span cleanly to bar.max.x.
+        let complete = StageBreakdown {
+            queued: 0,
+            ..breakdown
+        };
+        let full = compute_stage_segment_rects(complete, bar);
+        assert_eq!(full.len(), 5);
+        assert!((full.last().unwrap().3.max.x - bar.max.x).abs() < 0.01);
     }
 }
