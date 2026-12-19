@@ -67,6 +67,8 @@ const MAX_STAGING_PARENT_CACHE_HANDLES: usize = 64;
 const EARLY_TECHNIQUE_INPUTS: usize = 1024;
 const STAGING_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 mod capacity;
+pub mod perf_metrics;
+pub mod perf_routes;
 const EXECUTION_PARENT_LIMIT: usize = 8;
 const EXECUTION_QUANTUM_BYTES: u64 = 256 * 1024 * 1024;
 const LIGHT_EXECUTION_BYTES: u64 = 32 * 1024 * 1024;
@@ -1535,6 +1537,20 @@ impl IngestService {
         HashMap<String, Vec<TechniqueCandidate>>,
         HashMap<String, u64>,
     )> {
+        let perf_t0 = Instant::now();
+        let res = self.collect_indexed_candidates_inner(source, techniques);
+        perf_metrics::add_selection(perf_t0.elapsed().as_nanos() as u64);
+        res
+    }
+
+    fn collect_indexed_candidates_inner(
+        &self,
+        source: &DataSourceRecord,
+        techniques: &[ScheduledTechnique],
+    ) -> AppResult<(
+        HashMap<String, Vec<TechniqueCandidate>>,
+        HashMap<String, u64>,
+    )> {
         let file_techniques = techniques
             .iter()
             .filter(|technique| {
@@ -2422,6 +2438,22 @@ impl IngestService {
     }
 
     fn run_selected_techniques(
+        &self,
+        root: Option<&Path>,
+        source: &DataSourceRecord,
+        techniques: &mut [ScheduledTechnique],
+        candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
+        overflow: &HashMap<String, u64>,
+    ) -> TechniqueOutcome {
+        perf_metrics::mark_run_start();
+        let route = perf_routes::ExecutionRoute::from_env();
+        if route != perf_routes::ExecutionRoute::Baseline {
+            return self.run_experimental_route(route, root, source, techniques, candidates, overflow);
+        }
+        self.run_selected_techniques_baseline(root, source, techniques, candidates, overflow)
+    }
+
+    fn run_selected_techniques_baseline(
         &self,
         root: Option<&Path>,
         source: &DataSourceRecord,
@@ -3657,9 +3689,11 @@ impl IngestService {
                 }
                 Err(error) => failed = Some(format!("Technique worker failed: {error}")),
             }
+            let t_clean = Instant::now();
             if let Err(error) = fs::remove_dir_all(&stage_root) {
                 tracing::warn!(path = %stage_root.display(), error = %error, "could not remove technique staging batch");
             }
+            perf_metrics::add_cleanup(t_clean.elapsed().as_nanos() as u64);
             if failed.is_some() || self.execution_mode {
                 break;
             }
@@ -4821,6 +4855,7 @@ impl IngestService {
         candidates: &[TechniqueCandidate],
         batch_index: usize,
     ) -> AppResult<ImageStageOutcome> {
+        let stage_perf_t0 = Instant::now();
         // Pin once for the whole batch. A source pathname may be replaced while
         // workers are preparing inputs; never reopen evidence by pathname.
         let evidence_root =
@@ -6411,6 +6446,11 @@ impl IngestService {
         evidence_root
             .verify_root()
             .map_err(map_staging_evidence_error)?;
+        perf_metrics::add_staging(
+            stage_perf_t0.elapsed().as_nanos() as u64,
+            staged.len() as u64,
+            staged_bytes,
+        );
         Ok(ImageStageOutcome {
             stage_root,
             staged,
@@ -15498,6 +15538,7 @@ impl IngestService {
             .map(|input| (input.input_id.clone(), input.clone()))
             .collect::<HashMap<_, _>>();
         let mut ready = false;
+        let mut spawn_recorded = false;
         let mut stdout_done = false;
         let mut outcome = TechniqueOutcome::default();
         let mut artifacts = PendingArtifacts::default();
@@ -15536,6 +15577,7 @@ impl IngestService {
                 .recv_timeout(Duration::from_millis(50))
             {
                 Ok(ProtocolRead::Frame(frame)) => {
+                    let was_ready = ready;
                     if let Err(error) = self.handle_protocol_frame(
                         source,
                         technique,
@@ -15551,6 +15593,10 @@ impl IngestService {
                         fatal_error = Some(error.to_string());
                         let _ = child.kill();
                         break;
+                    }
+                    if !was_ready && ready && !spawn_recorded {
+                        perf_metrics::add_spawn(started.elapsed().as_nanos() as u64);
+                        spawn_recorded = true;
                     }
                 }
                 Ok(ProtocolRead::Fatal(message)) => {
@@ -16111,6 +16157,7 @@ impl IngestService {
     ) -> AppResult<()> {
         let batch_rows = std::mem::take(rows);
         let sequence = self.artifact_batch_sequence.fetch_add(1, Ordering::AcqRel);
+        let perf_t0 = Instant::now();
         let commit = self.analytics.append_artifact_batch(&ArtifactBatch {
             case_id: source.case_id.clone(),
             source_id: source.id.clone(),
@@ -16119,6 +16166,10 @@ impl IngestService {
             module_run_id: Some(technique.run.id.clone()),
             technique_id: Some(technique.run.technique_id.clone()),
         })?;
+        perf_metrics::add_duckdb_append(perf_t0.elapsed().as_nanos() as u64);
+        if commit.rows > 0 {
+            perf_metrics::record_first_artifact();
+        }
         technique.run.artifact_count += commit.rows as u64;
         if commit.rows > 0
             && technique.definition.manifest.mode == TechniqueMode::File
@@ -16145,6 +16196,7 @@ impl IngestService {
     }
 
     fn persist_technique(&self, technique: &ScheduledTechnique) {
+        let perf_t0 = Instant::now();
         if let Err(error) = self
             .events
             .persist_technique_progress(&technique.job, &technique.run)
@@ -16156,6 +16208,7 @@ impl IngestService {
                 "could not persist technique progress and durable events"
             );
         }
+        perf_metrics::add_sqlite_persist(perf_t0.elapsed().as_nanos() as u64);
     }
 
     fn finish_technique(
@@ -16189,6 +16242,7 @@ impl IngestService {
         let mut final_message = message.to_owned();
         let mut final_error = error;
         if status == "complete" {
+            let perf_t0 = Instant::now();
             let promotion = self.analytics.promote_artifact_run(
                 &technique.run.case_id,
                 &technique.run.data_source_id,
@@ -16196,6 +16250,7 @@ impl IngestService {
                 &technique.run.technique_version,
                 &technique.run.id,
             );
+            perf_metrics::add_duckdb_promote(perf_t0.elapsed().as_nanos() as u64);
             self.analytics.set_live_run(&technique.run, false);
             match promotion {
                 Ok(commit) => self.publish_nonfatal(
