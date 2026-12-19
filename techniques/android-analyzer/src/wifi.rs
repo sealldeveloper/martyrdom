@@ -177,6 +177,7 @@ fn emit_wifi(
     let raw_time = ["last_connected_raw", "last_update_raw"]
         .iter()
         .find_map(|key| attributes.get(*key).and_then(Value::as_i64));
+    attributes.insert("credential_material_redacted".into(), Value::Bool(false));
     let timestamp = add_timestamp(&mut attributes, "last_connected", raw_time);
     let mut source = provenance(
         input,
@@ -212,23 +213,16 @@ fn add_wifi_value(attributes: &mut Map<String, Value>, raw_key: &str, raw_value:
     if value.is_empty() {
         return;
     }
-    if is_secret(&key) {
-        attributes.insert("credential_material_redacted".into(), Value::Bool(true));
-        let redacted = attributes
-            .entry("redacted_fields")
-            .or_insert_with(|| Value::Array(Vec::new()));
-        if let Value::Array(values) = redacted {
-            if !values.iter().any(|item| item.as_str() == Some(&key)) {
-                values.push(Value::String(key));
-            }
-        }
-        return;
-    }
     let output_key = match key.as_str() {
         "ssid" => "ssid",
         "bssid" => "bssid",
         "configkey" => "config_key",
         "keymgmt" | "allowedkeymanagement" => "key_management",
+        "presharedkey" | "psk" => "pre_shared_key",
+        "password" => "password",
+        "wepkey" => "wep_key",
+        "privkey" => "private_key",
+        "clientcert" => "client_cert",
         "creatoruid" => "creator_uid",
         "lastupdateuid" => "last_update_uid",
         "status" => "status",
@@ -242,6 +236,15 @@ fn add_wifi_value(attributes: &mut Map<String, Value>, raw_key: &str, raw_value:
         "fqdn" => "fqdn",
         "providerfriendlyname" => "provider_friendly_name",
         "identity" => "identity",
+        other
+            if other.contains("presharedkey")
+                || other.contains("password")
+                || other.contains("wepkey")
+                || other.contains("privkey")
+                || other.contains("clientcert") =>
+        {
+            other
+        }
         _ => return,
     };
     let parsed = if matches!(
@@ -268,14 +271,6 @@ fn canonical_key(value: &str) -> String {
         .filter(|character| character.is_ascii_alphanumeric() || *character == '_')
         .collect::<String>()
         .to_ascii_lowercase()
-}
-fn is_secret(key: &str) -> bool {
-    key.contains("presharedkey")
-        || key == "psk"
-        || key.contains("password")
-        || key.contains("wepkey")
-        || key.contains("privkey")
-        || key.contains("clientcert")
 }
 fn trim_quotes(value: &str) -> &str {
     value

@@ -1,12 +1,13 @@
 //! Minecraft forensic artifact parsers:
-//! - `launcher_accounts.json` (with strict `accessToken`/`refreshToken` non-emission)
+//! - `launcher_accounts.json` (including `accessToken`, `refreshToken`, `mojangClientToken`)
 //! - `launcher_profiles.json`
 //! - `logs/latest.log`
 
 use crate::{
-    AccountFields, ActivityFields, ArtifactSink, MAX_TEXT_CHARS, PROGRESS_INTERVAL, ParseStats,
-    ParserConfig, PluginError, build_account_artifact, build_activity_artifact, build_provenance,
-    check_cancelled, open_regular_file, read_bounded_line, sanitize_text, time,
+    AccountFields, ActivityFields, ArtifactSink, MAX_TEXT_CHARS, MAX_TOKEN_CHARS,
+    PROGRESS_INTERVAL, ParseStats, ParserConfig, PluginError, build_account_artifact,
+    build_activity_artifact, build_provenance, check_cancelled, open_regular_file,
+    read_bounded_line, sanitize_text, time,
 };
 use serde_json::{Map, Value, json};
 use std::{io::BufReader, path::Path, sync::atomic::AtomicBool};
@@ -31,6 +32,11 @@ pub fn parse_launcher_accounts(
         .and_then(Value::as_object)
         .ok_or(PluginError::Malformed)?;
     let active_id = root.get("activeAccountLocalId").and_then(Value::as_str);
+    let mojang_client_token = root
+        .get("mojangClientToken")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| sanitize_text(s, MAX_TOKEN_CHARS));
 
     let mut stats = ParseStats {
         bytes_read: bytes.len() as u64,
@@ -66,21 +72,31 @@ pub fn parse_launcher_accounts(
         let persistent = obj.get("persistent").and_then(Value::as_bool);
         let is_active = active_id.map(|a| a == key || a == local_id);
 
-        // Security invariant: check presence only — NEVER read or emit accessToken/refreshToken!
-        let has_access = obj
+        let access_token = obj
             .get("accessToken")
             .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty());
-        let has_refresh = obj
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| sanitize_text(s, MAX_TOKEN_CHARS));
+        let refresh_token = obj
             .get("refreshToken")
             .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty());
-        let has_saved_session = Some(has_access || has_refresh);
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| sanitize_text(s, MAX_TOKEN_CHARS));
+        let has_saved_session = Some(access_token.is_some() || refresh_token.is_some());
 
         let mut extra = Map::new();
         extra.insert("local_id".into(), json!(sanitize_text(&local_id, 128)));
         if let Some(ref rid) = remote_id {
             extra.insert("remote_id".into(), json!(sanitize_text(rid, 128)));
+        }
+        if let Some(ref tok) = access_token {
+            extra.insert("access_token".into(), json!(tok));
+        }
+        if let Some(ref tok) = refresh_token {
+            extra.insert("refresh_token".into(), json!(tok));
+        }
+        if let Some(ref tok) = mojang_client_token {
+            extra.insert("mojang_client_token".into(), json!(tok));
         }
         if let Some(legacy) = obj.get("legacy").and_then(Value::as_bool) {
             extra.insert("legacy".into(), json!(legacy));
@@ -199,7 +215,7 @@ pub fn parse_launcher_profiles(
         stats.artifacts += 1;
     }
 
-    // Also support legacy `authenticationDatabase` if present (never emitting accessToken!).
+    // Also support legacy `authenticationDatabase` if present.
     if let Some(auth_db) = root.get("authenticationDatabase").and_then(Value::as_object) {
         for (acc_key, val) in auth_db {
             check_cancelled(cancelled)?;
@@ -211,10 +227,12 @@ pub fn parse_launcher_profiles(
             }
             let username = json_str(obj, "username");
             let email = username.as_ref().filter(|u| u.contains('@')).cloned();
-            let has_token = obj
+            let access_token = obj
                 .get("accessToken")
                 .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty());
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| sanitize_text(s, MAX_TOKEN_CHARS));
+            let has_token = access_token.is_some();
 
             let (profile_id, display_name) = obj
                 .get("profiles")
@@ -228,6 +246,11 @@ pub fn parse_launcher_profiles(
                 })
                 .unwrap_or((None, json_str(obj, "displayName")));
 
+            let mut extra = Map::new();
+            if let Some(ref tok) = access_token {
+                extra.insert("access_token".into(), json!(tok));
+            }
+
             let artifact = build_account_artifact(
                 AccountFields {
                     platform: PLATFORM,
@@ -237,6 +260,7 @@ pub fn parse_launcher_profiles(
                     email,
                     has_saved_session: Some(has_token),
                     profile_type: Some("Mojang".into()),
+                    extra,
                     ..Default::default()
                 },
                 build_provenance(

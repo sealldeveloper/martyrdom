@@ -708,11 +708,7 @@ fn insert_safe_label(labels: &mut BTreeMap<String, String>, key: &str, val: &str
     if clean_key.is_empty() {
         return;
     }
-    let clean_val = if crate::docker::is_secret_env_key(&clean_key) {
-        "[REDACTED]".to_owned()
-    } else {
-        sanitize_bounded(val, 512)
-    };
+    let clean_val = sanitize_bounded(val, 512);
     labels.insert(clean_key, clean_val);
 }
 
@@ -1475,7 +1471,10 @@ mod tests {
 
         // Page 5 (`containers`): inline sub-bucket for container `ctr-001`
         let rt_inline = inline_bucket_val(&[(b"name", b"io.containerd.runc.v2", false)]);
-        let lbl_inline = inline_bucket_val(&[(b"io.kubernetes.pod.name", b"web-0", false)]);
+        let lbl_inline = inline_bucket_val(&[
+            (b"app.api_token", b"bolt_secret_token_value", false),
+            (b"io.kubernetes.pod.name", b"web-0", false),
+        ]);
         let ctr_val = inline_bucket_val(&[
             (b"createdat", b"2026-12-18T11:00:00Z", false),
             (b"image", b"registry.k8s.io/pause:3.9", false),
@@ -1526,6 +1525,10 @@ mod tests {
         assert_eq!(ctr.attributes["container_runtime"], "io.containerd.runc.v2");
         assert_eq!(ctr.attributes["bolt_txid"], 7);
         assert_eq!(ctr.attributes["labels"]["io.kubernetes.pod.name"], "web-0");
+        assert_eq!(
+            ctr.attributes["labels"]["app.api_token"],
+            "bolt_secret_token_value"
+        );
 
         let img_rec = sink
             .artifacts

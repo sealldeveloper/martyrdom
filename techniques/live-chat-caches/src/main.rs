@@ -30,7 +30,6 @@ struct ReadyCapabilities {
     discord_chromium_cache_gzip: bool,
     element_matrix_leveldb: bool,
     element_config: bool,
-    token_redaction: bool,
 }
 
 #[derive(Serialize)]
@@ -163,7 +162,6 @@ fn run() -> Result<(), PluginError> {
                                 discord_chromium_cache_gzip: true,
                                 element_matrix_leveldb: true,
                                 element_config: true,
-                                token_redaction: true,
                             },
                         })?;
                     }

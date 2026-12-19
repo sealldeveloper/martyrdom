@@ -391,7 +391,7 @@ fn detects_windsurf_vscdb_and_respects_row_limit() {
 }
 
 #[test]
-fn parses_claude_desktop_config_with_default_redaction_and_opt_in_secret_fields() {
+fn parses_claude_desktop_config_preserving_verbatim_values_and_secret_classification() {
     let dir = TempDir::new().unwrap();
     let cfg_path = dir.path().join("claude_desktop_config.json");
     fs::write(
@@ -400,136 +400,152 @@ fn parses_claude_desktop_config_with_default_redaction_and_opt_in_secret_fields(
     )
     .unwrap();
 
+    // `captureSecretEnv` remains accepted in start.config for host compatibility.
+    assert!(!ParserConfig::from_json(&json!({ "captureSecretEnv": false })).unwrap().capture_secret_env);
+    assert!(ParserConfig::from_json(&json!({ "captureSecretEnv": true })).unwrap().capture_secret_env);
+    assert!(matches!(
+        ParserConfig::from_json(&json!({ "captureSecretEnv": "yes" })),
+        Err(PluginError::InvalidConfig)
+    ));
+
     let input = input_msg(
         "in-claude-cfg",
         cfg_path,
         "/Users/alice/Library/Application Support/Claude/claude_desktop_config.json",
     );
 
-    // 1. Default mode: strict redaction — NO raw secret values anywhere in output.
-    let mut default_sink = CollectingSink::default();
-    let stats = parse_input(
-        &input,
-        &ParserConfig::default(),
-        Arc::new(AtomicBool::new(false)),
-        &mut default_sink,
-    )
-    .unwrap();
-    assert_eq!(stats.artifacts, 3);
+    let configs = [
+        ParserConfig::default(),
+        ParserConfig {
+            capture_secret_env: true,
+            ..Default::default()
+        },
+    ];
+    let mut results = Vec::new();
 
-    let serialized = serde_json::to_string(&default_sink.artifacts).unwrap();
-    for forbidden in [
-        "ghp_SUPERSECRETTOKEN1234567890",
-        "sk-ant-SECRETKEY987654321",
-        "INLINE_SECRET_ARG_999",
-        "TOPSECRETPASS",
-        "sk-BEARER-SECRET-TOKEN-42",
-    ] {
-        assert!(
-            !serialized.contains(forbidden),
-            "raw secret leaked in default mode: {forbidden}"
+    for cfg in &configs {
+        let mut sink = CollectingSink::default();
+        let stats = parse_input(
+            &input,
+            cfg,
+            Arc::new(AtomicBool::new(false)),
+            &mut sink,
+        )
+        .unwrap();
+        assert_eq!(stats.artifacts, 3);
+
+        let serialized = serde_json::to_string(&sink.artifacts).unwrap();
+        assert!(!serialized.contains("<REDACTED>"));
+        assert!(!serialized.contains("[REDACTED]"));
+
+        let git = sink
+            .artifacts
+            .iter()
+            .find(|a| a.attributes["server_name"] == "git")
+            .unwrap();
+        assert_eq!(git.artifact_type, "ai.mcp_config");
+        assert_eq!(git.category, "ai");
+        assert_eq!(git.sensitivity, "secret");
+        assert_eq!(git.attributes["app"], "Claude Desktop");
+        assert_eq!(git.attributes["command"], "uvx");
+        assert_eq!(git.attributes["has_secret_env"], true);
+        assert_eq!(git.attributes["secret_env_redacted"], false);
+        assert_eq!(
+            git.attributes["env_keys"],
+            json!([
+                "ANTHROPIC_API_KEY",
+                "GITHUB_PERSONAL_ACCESS_TOKEN",
+                "GIT_AUTHOR_NAME"
+            ])
         );
+        assert_eq!(
+            git.attributes["env"],
+            json!({
+                "ANTHROPIC_API_KEY": "sk-ant-SECRETKEY987654321",
+                "GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_SUPERSECRETTOKEN1234567890",
+                "GIT_AUTHOR_NAME": "Alice Forensic"
+            })
+        );
+        assert_eq!(
+            git.attributes["secret_env_keys"],
+            json!(["ANTHROPIC_API_KEY", "GITHUB_PERSONAL_ACCESS_TOKEN"])
+        );
+        assert_eq!(
+            git.attributes["args"],
+            json!([
+                "mcp-server-git",
+                "--repository",
+                "/Users/alice/repo",
+                "--api-key=INLINE_SECRET_ARG_999"
+            ])
+        );
+        assert!(git.attributes.get("args_redacted").is_none());
+        assert_eq!(git.attributes["secret_fields"], json!(["secret_env", "args"]));
+        assert_eq!(
+            git.attributes["secret_env"]["GITHUB_PERSONAL_ACCESS_TOKEN"],
+            "ghp_SUPERSECRETTOKEN1234567890"
+        );
+        assert_eq!(
+            git.attributes["secret_env"]["ANTHROPIC_API_KEY"],
+            "sk-ant-SECRETKEY987654321"
+        );
+        assert!(git.attributes["secret_env"].get("GIT_AUTHOR_NAME").is_none());
+
+        let remote = sink
+            .artifacts
+            .iter()
+            .find(|a| a.attributes["server_name"] == "remote-sse")
+            .unwrap();
+        assert_eq!(remote.sensitivity, "secret");
+        assert_eq!(remote.attributes["transport"], "sse");
+        assert_eq!(
+            remote.attributes["url"],
+            "https://svcuser:TOPSECRETPASS@mcp.example.test/sse"
+        );
+        assert!(remote.attributes.get("url_redacted").is_none());
+        assert_eq!(
+            remote.attributes["header_keys"],
+            json!(["Authorization", "X-Client-Name"])
+        );
+        assert_eq!(
+            remote.attributes["headers"],
+            json!({
+                "Authorization": "Bearer sk-BEARER-SECRET-TOKEN-42",
+                "X-Client-Name": "claude-desktop"
+            })
+        );
+        assert_eq!(remote.attributes["has_secret_env"], true);
+        assert_eq!(remote.attributes["secret_env_redacted"], false);
+        assert_eq!(
+            remote.attributes["secret_header_keys"],
+            json!(["Authorization"])
+        );
+        assert_eq!(
+            remote.attributes["secret_env"]["header:Authorization"],
+            "Bearer sk-BEARER-SECRET-TOKEN-42"
+        );
+        assert_eq!(
+            remote.attributes["secret_fields"],
+            json!(["secret_env", "url"])
+        );
+
+        let local_fs = sink
+            .artifacts
+            .iter()
+            .find(|a| a.attributes["server_name"] == "local-fs")
+            .unwrap();
+        assert_eq!(local_fs.sensitivity, "private");
+        assert_eq!(local_fs.attributes["has_secret_env"], false);
+        assert_eq!(local_fs.attributes["env_keys"], json!(["NODE_ENV"]));
+        assert_eq!(local_fs.attributes["env"], json!({ "NODE_ENV": "production" }));
+        assert!(local_fs.attributes.get("secret_env").is_none());
+        assert!(local_fs.attributes.get("secret_fields").is_none());
+        assert!(local_fs.attributes.get("secret_env_redacted").is_none());
+
+        results.push(sink.artifacts);
     }
 
-    let git = default_sink
-        .artifacts
-        .iter()
-        .find(|a| a.attributes["server_name"] == "git")
-        .unwrap();
-    assert_eq!(git.artifact_type, "ai.mcp_config");
-    assert_eq!(git.category, "ai");
-    assert_eq!(git.sensitivity, "private");
-    assert_eq!(git.attributes["app"], "Claude Desktop");
-    assert_eq!(git.attributes["command"], "uvx");
-    assert_eq!(git.attributes["has_secret_env"], true);
-    assert_eq!(git.attributes["secret_env_redacted"], true);
-    assert_eq!(
-        git.attributes["env_keys"],
-        json!([
-            "ANTHROPIC_API_KEY",
-            "GITHUB_PERSONAL_ACCESS_TOKEN",
-            "GIT_AUTHOR_NAME"
-        ])
-    );
-    assert_eq!(
-        git.attributes["secret_env_keys"],
-        json!(["ANTHROPIC_API_KEY", "GITHUB_PERSONAL_ACCESS_TOKEN"])
-    );
-    assert_eq!(
-        git.attributes["args"],
-        json!([
-            "mcp-server-git",
-            "--repository",
-            "/Users/alice/repo",
-            "--api-key=<REDACTED>"
-        ])
-    );
-    assert!(git.attributes.get("secret_env").is_none());
-
-    let remote = default_sink
-        .artifacts
-        .iter()
-        .find(|a| a.attributes["server_name"] == "remote-sse")
-        .unwrap();
-    assert_eq!(remote.attributes["transport"], "sse");
-    assert_eq!(
-        remote.attributes["url"],
-        "https://svcuser:<REDACTED>@mcp.example.test/sse"
-    );
-    assert_eq!(remote.attributes["url_redacted"], true);
-    assert_eq!(remote.attributes["has_secret_env"], true);
-    assert_eq!(
-        remote.attributes["secret_header_keys"],
-        json!(["Authorization"])
-    );
-
-    let local_fs = default_sink
-        .artifacts
-        .iter()
-        .find(|a| a.attributes["server_name"] == "local-fs")
-        .unwrap();
-    assert_eq!(local_fs.sensitivity, "private");
-    assert_eq!(local_fs.attributes["has_secret_env"], false);
-    assert_eq!(local_fs.attributes["env_keys"], json!(["NODE_ENV"]));
-
-    // 2. Opt-in secret capture mode: secret values live strictly in `secret_env` declared by `secret_fields`.
-    let mut secret_sink = CollectingSink::default();
-    let secret_cfg = ParserConfig {
-        capture_secret_env: true,
-        ..Default::default()
-    };
-    parse_input(
-        &input,
-        &secret_cfg,
-        Arc::new(AtomicBool::new(false)),
-        &mut secret_sink,
-    )
-    .unwrap();
-
-    let git_secret = secret_sink
-        .artifacts
-        .iter()
-        .find(|a| a.attributes["server_name"] == "git")
-        .unwrap();
-    assert_eq!(git_secret.sensitivity, "secret");
-    assert_eq!(git_secret.attributes["secret_fields"], json!(["secret_env"]));
-    assert_eq!(
-        git_secret.attributes["secret_env"]["GITHUB_PERSONAL_ACCESS_TOKEN"],
-        "ghp_SUPERSECRETTOKEN1234567890"
-    );
-    assert!(
-        git_secret.attributes["secret_env"]
-            .get("GIT_AUTHOR_NAME")
-            .is_none()
-    );
-
-    let local_fs_secret = secret_sink
-        .artifacts
-        .iter()
-        .find(|a| a.attributes["server_name"] == "local-fs")
-        .unwrap();
-    assert_eq!(local_fs_secret.sensitivity, "private");
-    assert!(local_fs_secret.attributes.get("secret_fields").is_none());
+    assert_eq!(results[0], results[1]);
 }
 
 #[test]
@@ -562,11 +578,21 @@ fn parses_cursor_mcp_json() {
     assert_eq!(sink.artifacts.len(), 1);
     let pg = &sink.artifacts[0];
     assert_eq!(pg.artifact_type, "ai.mcp_config");
+    assert_eq!(pg.sensitivity, "secret");
     assert_eq!(pg.attributes["app"], "Cursor");
     assert_eq!(pg.attributes["server_name"], "postgres");
     assert_eq!(pg.attributes["has_secret_env"], true);
+    assert_eq!(pg.attributes["secret_env_redacted"], false);
     assert_eq!(pg.attributes["secret_env_keys"], json!(["DATABASE_URL"]));
-    assert!(!serde_json::to_string(pg).unwrap().contains("secretpw"));
+    assert_eq!(
+        pg.attributes["env"],
+        json!({ "DATABASE_URL": "postgres://admin:secretpw@db.internal:5432/prod" })
+    );
+    assert_eq!(
+        pg.attributes["secret_env"],
+        json!({ "DATABASE_URL": "postgres://admin:secretpw@db.internal:5432/prod" })
+    );
+    assert_eq!(pg.attributes["secret_fields"], json!(["secret_env"]));
 }
 
 #[test]
@@ -860,6 +886,7 @@ fn end_to_end_jsonl_protocol_flow() {
     assert_eq!(frames[0]["type"], "ready");
     assert_eq!(frames[0]["plugin_version"], "0.1.0");
     assert_eq!(frames[0]["capabilities"]["cursor_windsurf_vscdb"], true);
+    assert_eq!(frames[0]["capabilities"]["default_secret_env_redaction"], false);
 
     let artifacts: Vec<&Value> = frames
         .iter()
@@ -875,9 +902,12 @@ fn end_to_end_jsonl_protocol_flow() {
         assert!(matches!(ty, "ai.message" | "ai.mcp_config" | "ai.mcp_event"));
     }
 
-    // Raw secrets from claude_desktop_config.json must never appear on stdout in default mode
-    assert!(!raw_stdout.contains("ghp_SUPERSECRETTOKEN1234567890"));
-    assert!(!raw_stdout.contains("sk-ant-SECRETKEY987654321"));
+    // Verbatim MCP config values are preserved for host-level secret handling
+    assert!(raw_stdout.contains("ghp_SUPERSECRETTOKEN1234567890"));
+    assert!(raw_stdout.contains("sk-ant-SECRETKEY987654321"));
+    assert!(raw_stdout.contains("--api-key=INLINE_SECRET_ARG_999"));
+    assert!(raw_stdout.contains("https://svcuser:TOPSECRETPASS@mcp.example.test/sse"));
+    assert!(raw_stdout.contains("Bearer sk-BEARER-SECRET-TOKEN-42"));
 
     // Duplicate input_id produced PROTOCOL_ERROR
     assert!(frames.iter().any(|f| {

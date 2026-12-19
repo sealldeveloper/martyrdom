@@ -270,7 +270,7 @@ fn ls_val(s: &str) -> Vec<u8> {
 // ---------- Tests ----------
 
 #[test]
-fn slack_root_state_and_leveldb_extract_and_redact_tokens() {
+fn slack_root_state_and_leveldb_preserve_tokens_verbatim() {
     let dir = tempdir().unwrap();
     let slack_storage = dir.path().join("Slack/storage");
     fs::create_dir_all(&slack_storage).unwrap();
@@ -311,11 +311,6 @@ fn slack_root_state_and_leveldb_extract_and_redact_tokens() {
     )
     .unwrap();
     assert_eq!(stats.accounts, 2);
-    let serialized = serde_json::to_string(&sink.artifacts).unwrap();
-    assert!(!serialized.contains(xoxc_tok), "xoxc token leaked!");
-    assert!(!serialized.contains(xoxd_tok), "xoxd token leaked!");
-    assert!(!serialized.contains("xoxc-"));
-    assert!(!serialized.contains("xoxd-"));
 
     let acme = sink
         .artifacts
@@ -328,6 +323,8 @@ fn slack_root_state_and_leveldb_extract_and_redact_tokens() {
     assert_eq!(acme.attributes["app"], "Slack");
     assert_eq!(acme.attributes["email"], "alice@acme.example");
     assert_eq!(acme.attributes["has_auth_token"], true);
+    assert_eq!(acme.attributes["auth_token"], xoxc_tok);
+    assert_eq!(acme.attributes["auth_cookie"], xoxd_tok);
     assert_eq!(acme.timestamp.as_deref(), Some("2023-11-14T22:13:20Z"));
 
     // Now test Slack IndexedDB LevelDB (.ldb Snappy + .log with tombstone)
@@ -414,9 +411,6 @@ fn slack_root_state_and_leveldb_extract_and_redact_tokens() {
     assert_eq!(idb_stats.accounts, 1);
     assert_eq!(idb_stats.messages, 2);
 
-    let idb_json = serde_json::to_string(&idb_sink.artifacts).unwrap();
-    assert!(!idb_json.contains("xoxc-"), "Slack token leaked in message body!");
-
     let msg1 = idb_sink
         .artifacts
         .iter()
@@ -428,7 +422,11 @@ fn slack_root_state_and_leveldb_extract_and_redact_tokens() {
     assert_eq!(msg1.attributes["thread_id"], "1700000000.000100");
     assert_eq!(msg1.attributes["attachment_names"], json!(["triage-notes.pdf"]));
     assert_eq!(msg1.attributes["is_deleted"], false);
-    assert!(msg1.attributes["body"].as_str().unwrap().contains("[REDACTED]"));
+    assert_eq!(
+        msg1.attributes["body"],
+        format!("Captured indicator; do not share {xoxc_tok}")
+    );
+    assert!(!msg1.attributes["body"].as_str().unwrap().contains("[REDACTED]"));
 
     let del_msg = idb_sink
         .artifacts
@@ -439,7 +437,7 @@ fn slack_root_state_and_leveldb_extract_and_redact_tokens() {
 }
 
 #[test]
-fn discord_sentry_leveldb_and_gzip_cache_with_snowflake_and_zero_token_leak() {
+fn discord_sentry_leveldb_and_gzip_cache_with_snowflake_and_verbatim_tokens() {
     let dir = tempdir().unwrap();
 
     // 1. Sentry scope_v3.json
@@ -491,7 +489,7 @@ fn discord_sentry_leveldb_and_gzip_cache_with_snowflake_and_zero_token_leak() {
     assert_eq!(acct.timestamp.as_deref(), Some("2016-04-30T11:18:25.796Z"));
     assert_eq!(acct.attributes["os_metadata"]["name"], "Linux");
 
-    // 2. Discord Local Storage LevelDB with synthetic tokens -> MUST NOT LEAK
+    // 2. Discord Local Storage LevelDB with synthetic tokens -> preserved verbatim
     let ldb_dir = dir.path().join("discord/Local Storage/leveldb");
     fs::create_dir_all(&ldb_dir).unwrap();
     let current = ldb_dir.join("CURRENT");
@@ -595,11 +593,9 @@ fn discord_sentry_leveldb_and_gzip_cache_with_snowflake_and_zero_token_leak() {
     assert_eq!(ldb_stats.messages, 1);
 
     let serialized_ldb = serde_json::to_string(&ldb_sink.artifacts).unwrap();
-    assert!(!serialized_ldb.contains(synthetic_mfa), "MFA token leaked!");
-    assert!(!serialized_ldb.contains(synthetic_std), "Discord 3-part token leaked!");
-    assert!(!serialized_ldb.contains("mfa."));
-    assert!(!serialized_ldb.contains("SyntheticSecretDiscord"));
-    assert!(!serialized_ldb.contains("SyntheticDiscordHmac"));
+    assert!(serialized_ldb.contains(synthetic_mfa), "MFA token missing!");
+    assert!(serialized_ldb.contains(synthetic_std), "Discord 3-part token missing!");
+    assert!(!serialized_ldb.contains("[REDACTED]"));
 
     let bob_acct = ldb_sink
         .artifacts
@@ -607,6 +603,8 @@ fn discord_sentry_leveldb_and_gzip_cache_with_snowflake_and_zero_token_leak() {
         .find(|a| a.artifact_type == "chat.account")
         .unwrap();
     assert_eq!(bob_acct.attributes["has_auth_token"], true);
+    assert_eq!(bob_acct.attributes["auth_token"], synthetic_mfa);
+    assert_eq!(bob_acct.attributes["additional_auth_tokens"], json!([synthetic_std]));
     assert_eq!(bob_acct.attributes["account_id"], "175928847299117063");
 
     let draft_msg = ldb_sink
@@ -730,7 +728,7 @@ fn discord_sentry_leveldb_and_gzip_cache_with_snowflake_and_zero_token_leak() {
 }
 
 #[test]
-fn element_matrix_config_and_leveldb_extract_with_zero_token_leak() {
+fn element_matrix_config_and_leveldb_extract_with_verbatim_tokens() {
     let dir = tempdir().unwrap();
 
     // 1. Element/config.json
@@ -888,10 +886,9 @@ fn element_matrix_config_and_leveldb_extract_with_zero_token_leak() {
     assert_eq!(el_stats.messages, 3); // m.room.message + m.room.member + draft
 
     let serialized = serde_json::to_string(&el_sink.artifacts).unwrap();
-    assert!(!serialized.contains(mx_access), "mx_access_token leaked!");
-    assert!(!serialized.contains(mx_refresh), "mx_refresh_token leaked!");
-    assert!(!serialized.contains("syt_"));
-    assert!(!serialized.contains("syr_"));
+    assert!(serialized.contains(mx_access), "mx_access_token missing!");
+    assert!(serialized.contains(mx_refresh), "mx_refresh_token missing!");
+    assert!(!serialized.contains("[REDACTED]"));
 
     let acct = el_sink
         .artifacts
@@ -901,6 +898,8 @@ fn element_matrix_config_and_leveldb_extract_with_zero_token_leak() {
     assert_eq!(acct.attributes["account_id"], "@alice:example.org");
     assert_eq!(acct.attributes["device_id"], "DEVICEXYZ1");
     assert_eq!(acct.attributes["has_auth_token"], true);
+    assert_eq!(acct.attributes["auth_token"], mx_access);
+    assert_eq!(acct.attributes["refresh_token"], mx_refresh);
 
     let room = el_sink
         .artifacts
@@ -994,7 +993,7 @@ fn cancellation_and_config_allowlist_are_enforced() {
 }
 
 #[test]
-fn subprocess_protocol_jsonl_end_to_end_and_zero_secret_leak() {
+fn subprocess_protocol_jsonl_end_to_end_and_verbatim_tokens() {
     let bin = Path::new(env!("CARGO_BIN_EXE_martyrdom-live-chat-caches"));
     let dir = tempdir().unwrap();
 
@@ -1155,11 +1154,12 @@ fn subprocess_protocol_jsonl_end_to_end_and_zero_secret_leak() {
     let status = child.wait().unwrap();
     assert!(status.success(), "worker exited with error: {status:?}");
 
-    // Assert zero secret leakage across stdout and stderr
-    assert!(!raw_stdout.contains(slack_tok), "Slack token leaked on stdout!");
-    assert!(!raw_stdout.contains(mx_tok), "Matrix token leaked on stdout!");
-    assert!(!stderr_str.contains(slack_tok), "Slack token leaked on stderr!");
-    assert!(!stderr_str.contains(mx_tok), "Matrix token leaked on stderr!");
+    // Assert extracted tokens are preserved verbatim in stdout artifacts and never printed to stderr
+    assert!(raw_stdout.contains(slack_tok), "Slack token missing on stdout!");
+    assert!(raw_stdout.contains(mx_tok), "Matrix token missing on stdout!");
+    assert!(!raw_stdout.contains("[REDACTED]"));
+    assert!(!stderr_str.contains(slack_tok), "Slack token printed on stderr!");
+    assert!(!stderr_str.contains(mx_tok), "Matrix token printed on stderr!");
 
     assert!(frames.iter().any(|f| f["type"] == "ready" && f["plugin_version"] == "0.1.0"));
 
@@ -1169,6 +1169,7 @@ fn subprocess_protocol_jsonl_end_to_end_and_zero_secret_leak() {
         f["input_id"] == "in-slack"
             && f["artifact"]["type"] == "chat.account"
             && f["artifact"]["attributes"]["has_auth_token"] == true
+            && f["artifact"]["attributes"]["auth_token"] == slack_tok
     }));
     assert!(artifacts.iter().any(|f| {
         f["input_id"] == "in-discord-cache"
@@ -1180,6 +1181,7 @@ fn subprocess_protocol_jsonl_end_to_end_and_zero_secret_leak() {
             && f["artifact"]["type"] == "chat.account"
             && f["artifact"]["attributes"]["account_id"] == "@carol:corp.example"
             && f["artifact"]["attributes"]["has_auth_token"] == true
+            && f["artifact"]["attributes"]["auth_token"] == mx_tok
     }));
 
     // Verify cancel frame caused in-after-cancel to report CANCELLED + stats.cancelled == true

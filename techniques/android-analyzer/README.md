@@ -6,11 +6,11 @@ Read-only, bounded Android artifact parser for `martyrdom.plugin/v1`. It is the 
 
 | Input | Output | Notes |
 |---|---|---|
-| `accounts.db`, `accounts_ce.db`, `accounts_de.db` | `mobile.account` | Account name/type and non-secret metadata. Passwords, auth tokens, grants, and extras values are never queried or emitted. |
+| `accounts.db`, `accounts_ce.db`, `accounts_de.db` | `mobile.account` | Account name/type, metadata, and readable `password`, `authtokens`, and `extras` values emitted verbatim (bounded). |
 | `mmssms.db`, `telephony.db` | `communications.message` | SMS plus MMS PDU/address/part metadata. MMS binary payloads are omitted; text parts are bounded. |
 | `calllog.db`, `call_log.db`, `logs.db`, supported call tables in contacts DBs | `communications.call` | Number, direction, time, duration, cached contact/location and subscription metadata. |
 | `contacts.db`, `contacts2.db` | `communications.contact` | Modern `contacts`/`data`/`mimetypes` and legacy `people`/`phones`/`contact_methods` layouts. |
-| `WifiConfigStore.xml`, `wpa_supplicant.conf` | `network.wifi` | SSID/BSSID/configuration metadata. PSKs, WEP keys, passwords and private-key/certificate material are redacted. |
+| `WifiConfigStore.xml`, `wpa_supplicant.conf` | `network.wifi` | SSID/BSSID/configuration metadata and readable PSKs, WEP keys, passwords, and private-key/certificate fields emitted verbatim (bounded). |
 | `packages.xml` (text XML or ABX v0), `packages.list`, Play Store `library.db` | `software.package` | Registered package metadata or Play ownership/purchase metadata; not proof of execution or runtime install state. |
 | `notification_policy.xml` (**ABX v0 only**) | `mobile.notification_policy` | Stored DND/global/package/channel/group settings with validated package/component context and opaque source-scoped joins; not runtime effectiveness, delivery or installation proof. See [the dedicated contract](docs/notification-policy.md). |
 | `browser.db`, `browser2.db` | `web.history`, `web.bookmark` | AOSP Browser combined and split history/bookmark layouts. |
@@ -46,7 +46,7 @@ Validate `technique.json` against `../manifest.schema.json` before catalog integ
 
 - This is not exhaustive and does not run aLEAPP. App-specific WhatsApp, Signal, Facebook, Viber, Skype, Line, vendor dialer/messaging, protobuf, backup, and cloud formats remain separate techniques.
 - No device acquisition, rooting, ADB access, filesystem mounting, credential decryption, Android Keystore access, deleted-row/WAL carving, or network lookup is performed.
-- `accounts` secrets, Wi-Fi keys, MMS payload BLOBs, contact photos, browser favicon/thumbnail BLOBs, and opaque SQLite BLOBs are never emitted.
+- MMS payload BLOBs, contact photos, browser favicon/thumbnail BLOBs, and opaque SQLite BLOBs are omitted; readable account credentials (`password`, `authtokens`, `extras`) and Wi-Fi credential fields are preserved verbatim (bounded).
 - MMS layouts that store relationships outside the standard `pdu`/`addr`/`part` tables, modern RCS, encrypted messaging databases, and vendor-specific schemas may yield partial-schema warnings.
 - Package parsing is metadata-only. packages.xml support covers root-level `package` attributes, not nested signing certificates/keys, permission grants/policy, per-user package restrictions, shared-user definitions or renamed/updated-package history. APK manifests, signatures, permissions, and native code require dedicated file/APK techniques.
 - Google Maps destinations indicate a selected/planned destination, not proof that the device traveled there. `cache.wifi`/`cache.cell` are legacy network-provider caches and are not expected on modern Android versions.

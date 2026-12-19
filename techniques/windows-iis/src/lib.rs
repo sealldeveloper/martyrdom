@@ -332,9 +332,9 @@ pub fn parse(
             "date_raw":date,"time_raw":time,"time_basis":if timestamp.is_some(){"W3C UTC convention; server clock not verified"}else{"unresolved"},
             "method":method,"server_ip":ip("s-ip"),"client_ip":ip("c-ip"),"server_port":numeric("s-port").filter(|n|*n<=65535),
             "status":status,"substatus":numeric("sc-substatus"),"win32_status":numeric("sc-win32-status"),"duration_ms":numeric("time-taken"),
-            "uri_path":uri_path,"host":privacy::host(get("cs-host")),"account":privacy::account(get("cs-username")),"query":privacy::query(get("cs-uri-query")),"user_agent":privacy::user_agent(get("cs(user-agent)")),"referer":privacy::referer(get("cs(referer)")),
-            "uri_path_bytes":get("cs-uri-stem").map(str::len),"query_present":present("cs-uri-query"),"cookie_present":present("cs(cookie)"),"username_present":present("cs-username"),"user_agent_present":present("cs(user-agent)"),"referer_present":present("cs(referer)"),
-            "redaction_policy":"preserve_bounded_path_host_account_query_user_agent_referer; omit_cookie_authorization_unknown_columns",
+            "uri_path":uri_path,"host":privacy::host(get("cs-host")),"account":privacy::account(get("cs-username")),"query":privacy::query(get("cs-uri-query")),"user_agent":privacy::user_agent(get("cs(user-agent)")),"referer":privacy::referer(get("cs(referer)")),"cookie":privacy::cookie(get("cs(cookie)")),"authorization":privacy::authorization(get("cs(authorization)")),
+            "uri_path_bytes":get("cs-uri-stem").map(str::len),"query_present":present("cs-uri-query"),"cookie_present":present("cs(cookie)"),"authorization_present":present("cs(authorization)"),"username_present":present("cs-username"),"user_agent_present":present("cs(user-agent)"),"referer_present":present("cs(referer)"),
+            "redaction_policy":"preserve_bounded_path_host_account_query_user_agent_referer_cookie_authorization; omit_unknown_columns",
             "field_count":fields.len(),"fields_line":fields_line,"fields_byte_offset":fields_offset
         });
         // Only known names may leave the parser; custom field names are untrusted text.
@@ -377,6 +377,7 @@ const KNOWN: &[&str] = &[
     "cs-username",
     "cs(user-agent)",
     "cs(cookie)",
+    "cs(authorization)",
     "cs(referer)",
     "sc-status",
     "sc-substatus",

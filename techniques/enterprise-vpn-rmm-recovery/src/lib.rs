@@ -866,7 +866,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_anydesk_conf_connection_trace_and_ad_trace_without_leaking_hash() {
+    fn parses_anydesk_conf_connection_trace_and_ad_trace_preserving_hash_and_salt() {
         let dir = tempdir().unwrap();
 
         let raw_hash = "deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567";
@@ -909,9 +909,11 @@ mod tests {
             art.attributes["recent_peers"],
             json!(["222333444 (ops@ad)", "333444555 (db@ad)"])
         );
+        assert_eq!(art.attributes["pwd_hash"], raw_hash);
+        assert_eq!(art.attributes["pwd_salt"], raw_salt);
         let serialized = serde_json::to_string(art).unwrap();
-        assert!(!serialized.contains(raw_hash));
-        assert!(!serialized.contains(raw_salt));
+        assert!(serialized.contains(raw_hash));
+        assert!(serialized.contains(raw_salt));
         assert!(art.attributes.get("password").is_none());
 
         // connection_trace.txt
@@ -1159,7 +1161,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_globalprotect_log_with_zero_saml_or_cookie_leakage() {
+    fn parses_globalprotect_log_preserving_saml_cookie_jwt_and_password() {
         let dir = tempdir().unwrap();
         let saml_secret = "SUPER_SECRET_SAML_ASSERTION_BASE64_VALUE_XYZ123";
         let cookie_secret = "PORTAL_COOKIE_SECRET_998877665544332211";
@@ -1203,11 +1205,11 @@ mod tests {
         assert_eq!(sink.artifacts[4].attributes["event_type"], "auth_failed");
 
         let dumped = serde_json::to_string(&sink.artifacts).unwrap();
-        assert!(!dumped.contains(saml_secret));
-        assert!(!dumped.contains(cookie_secret));
-        assert!(!dumped.contains(jwt_secret));
-        assert!(!dumped.contains("LeakedPassword123!"));
-        assert!(dumped.contains("[REDACTED]"));
+        assert!(dumped.contains(saml_secret));
+        assert!(dumped.contains(cookie_secret));
+        assert!(dumped.contains(jwt_secret));
+        assert!(dumped.contains("LeakedPassword123!"));
+        assert!(!dumped.contains("[REDACTED"));
     }
 
     #[test]

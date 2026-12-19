@@ -1,4 +1,4 @@
-//! Secret classification, header/URL redaction, Base64 decoding, and UTC timestamp formatting.
+//! Secret classification, URL credential extraction, Base64 decoding, and UTC timestamp formatting.
 
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -11,7 +11,8 @@ pub struct ClassifiedCredential {
     pub secret: Zeroizing<String>,
 }
 
-/// Sanitized URL result with extracted hostname and any credentials stripped from userinfo or query.
+/// Parsed URL result preserving the verbatim trimmed URL along with extracted hostname
+/// and any classified credentials found in userinfo or query parameters.
 pub struct SanitizedUrl {
     pub sanitized_url: String,
     pub host: Option<String>,
@@ -463,8 +464,8 @@ fn classify_authorization_value(
     }
 }
 
-/// Sanitize a URL by extracting `host`, redacting any `user:pass@` credentials,
-/// and redacting sensitive query parameter values.
+/// Parse a URL by preserving its full verbatim value while extracting `host`
+/// and classifying any `user:pass@` userinfo credentials or sensitive query parameter values.
 pub fn sanitize_url(raw: &str) -> SanitizedUrl {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -478,7 +479,7 @@ pub fn sanitize_url(raw: &str) -> SanitizedUrl {
     let mut credentials = Vec::new();
 
     // Split fragment `#...`
-    let (before_frag, fragment) = match trimmed.split_once('#') {
+    let (before_frag, _fragment) = match trimmed.split_once('#') {
         Some((l, r)) => (l, Some(r)),
         None => (trimmed, None),
     };
@@ -489,45 +490,34 @@ pub fn sanitize_url(raw: &str) -> SanitizedUrl {
         None => (before_frag, None),
     };
 
-    // Parse scheme + authority + path
-    let (sanitized_base, host) = if let Some(scheme_pos) = base_part.find("://") {
-        let scheme = &base_part[..scheme_pos];
+    // Parse scheme + authority + path to extract host and classify any inline credentials.
+    let host = if let Some(scheme_pos) = base_part.find("://") {
         let after_scheme = &base_part[scheme_pos + 3..];
-        let (authority, path) = match after_scheme.find('/') {
-            Some(slash) => (&after_scheme[..slash], &after_scheme[slash..]),
-            None => (after_scheme, ""),
+        let authority = match after_scheme.find('/') {
+            Some(slash) => &after_scheme[..slash],
+            None => after_scheme,
         };
-        let (sanitized_auth, host) = sanitize_authority(authority, &mut credentials);
-        (format!("{scheme}://{sanitized_auth}{path}"), host)
+        extract_authority_host_and_credentials(authority, &mut credentials)
     } else {
         // URL without scheme (e.g. `{{baseUrl}}/v1/users` or `api.example.com/v1`)
-        let host = extract_schemeless_host(base_part);
-        (base_part.to_owned(), host)
+        extract_schemeless_host(base_part)
     };
 
-    let sanitized_query = query_part.map(|q| sanitize_query(q, &mut credentials));
-
-    let mut out = sanitized_base;
-    if let Some(q) = sanitized_query {
-        out.push('?');
-        out.push_str(&q);
-    }
-    if let Some(f) = fragment {
-        out.push('#');
-        out.push_str(f);
+    if let Some(q) = query_part {
+        extract_query_credentials(q, &mut credentials);
     }
 
     SanitizedUrl {
-        sanitized_url: out,
+        sanitized_url: trimmed.to_owned(),
         host,
         credentials,
     }
 }
 
-fn sanitize_authority(
+fn extract_authority_host_and_credentials(
     authority: &str,
     credentials: &mut Vec<ClassifiedCredential>,
-) -> (String, Option<String>) {
+) -> Option<String> {
     let (userinfo, hostport) = match authority.rsplit_once('@') {
         Some((u, hp)) => (Some(u), hp),
         None => (None, authority),
@@ -535,23 +525,19 @@ fn sanitize_authority(
 
     let host = extract_host_from_hostport(hostport);
 
-    if let Some(ui) = userinfo {
-        if let Some((user, pass)) = ui.split_once(':') {
-            if !is_template_placeholder(pass) {
-                credentials.push(ClassifiedCredential {
-                    credential_kind: "url_credential",
-                    key_name: Some("url_userinfo".into()),
-                    username: (!user.is_empty()).then(|| user.to_owned()),
-                    secret: Zeroizing::new(pass.to_owned()),
-                });
-                return (format!("{user}:[REDACTED]@{hostport}"), host);
-            }
-            return (format!("{user}:{pass}@{hostport}"), host);
-        }
-        return (format!("{ui}@{hostport}"), host);
+    if let Some(ui) = userinfo
+        && let Some((user, pass)) = ui.split_once(':')
+        && !is_template_placeholder(pass)
+    {
+        credentials.push(ClassifiedCredential {
+            credential_kind: "url_credential",
+            key_name: Some("url_userinfo".into()),
+            username: (!user.is_empty()).then(|| user.to_owned()),
+            secret: Zeroizing::new(pass.to_owned()),
+        });
     }
 
-    (authority.to_owned(), host)
+    host
 }
 
 fn extract_host_from_hostport(hostport: &str) -> Option<String> {
@@ -591,28 +577,20 @@ fn extract_schemeless_host(base: &str) -> Option<String> {
     extract_host_from_hostport(first)
 }
 
-fn sanitize_query(query: &str, credentials: &mut Vec<ClassifiedCredential>) -> String {
-    let mut parts = Vec::new();
+fn extract_query_credentials(query: &str, credentials: &mut Vec<ClassifiedCredential>) {
     for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            if (is_sensitive_query_param(k) || looks_like_secret_value(v))
-                && !is_template_placeholder(v)
-            {
-                credentials.push(ClassifiedCredential {
-                    credential_kind: "query_secret",
-                    key_name: Some(k.to_owned()),
-                    username: None,
-                    secret: Zeroizing::new(v.to_owned()),
-                });
-                parts.push(format!("{k}=[REDACTED]"));
-            } else {
-                parts.push(pair.to_owned());
-            }
-        } else {
-            parts.push(pair.to_owned());
+        if let Some((k, v)) = pair.split_once('=')
+            && (is_sensitive_query_param(k) || looks_like_secret_value(v))
+            && !is_template_placeholder(v)
+        {
+            credentials.push(ClassifiedCredential {
+                credential_kind: "query_secret",
+                key_name: Some(k.to_owned()),
+                username: None,
+                secret: Zeroizing::new(v.to_owned()),
+            });
         }
     }
-    parts.join("&")
 }
 
 /// Pure-Rust strict Base64 decoder (standard or URL-safe alphabet) returning UTF-8 string in `Zeroizing`.
@@ -806,17 +784,13 @@ mod tests {
     }
 
     #[test]
-    fn url_sanitization_strips_userinfo_and_sensitive_query_params() {
-        let s = sanitize_url(
-            "https://alice:s3cr3tPass@api.example.com:8443/v1/items?api_key=ak_live_999&page=2#top",
-        );
+    fn url_parsing_preserves_verbatim_url_and_extracts_credentials() {
+        let raw =
+            "https://alice:s3cr3tPass@api.example.com:8443/v1/items?api_key=ak_live_999&page=2#top";
+        let s = sanitize_url(raw);
         assert_eq!(s.host.as_deref(), Some("api.example.com"));
-        assert_eq!(
-            s.sanitized_url,
-            "https://alice:[REDACTED]@api.example.com:8443/v1/items?api_key=[REDACTED]&page=2#top"
-        );
-        assert!(!s.sanitized_url.contains("s3cr3tPass"));
-        assert!(!s.sanitized_url.contains("ak_live_999"));
+        assert_eq!(s.sanitized_url, raw);
+        assert!(!s.sanitized_url.contains("[REDACTED]"));
         assert_eq!(s.credentials.len(), 2);
         assert_eq!(s.credentials[0].credential_kind, "url_credential");
         assert_eq!(s.credentials[0].username.as_deref(), Some("alice"));

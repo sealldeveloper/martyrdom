@@ -54,7 +54,7 @@ fn run_protocol(messages: &[Value]) -> Vec<Value> {
 }
 
 #[test]
-fn fake_backend_emits_report_selected_artifacts_timeline_and_secret_safe_provenance() {
+fn fake_backend_emits_report_selected_artifacts_timeline_and_verbatim_fields() {
     let temp = tempdir().unwrap();
     let backend = fake_backend(temp.path());
     let input = temp.path().join("android-logical.zip");
@@ -124,7 +124,12 @@ fn fake_backend_emits_report_selected_artifacts_timeline_and_secret_safe_provena
     assert_eq!(message["artifact"]["attributes"]["message"], "fixture text");
     assert_eq!(
         message["artifact"]["attributes"]["fields"]["access_token"],
-        "[REDACTED]"
+        "do-not-emit"
+    );
+    assert!(
+        message["artifact"]["attributes"]
+            .get("redacted_columns")
+            .is_none()
     );
     assert_eq!(message["artifact"]["sensitivity"], "restricted");
     assert_eq!(
@@ -152,11 +157,12 @@ fn fake_backend_emits_report_selected_artifacts_timeline_and_secret_safe_provena
     assert_eq!(timeline["artifact"]["provenance"]["rowid"], 1);
     assert_eq!(
         timeline["artifact"]["attributes"]["fields"]["Auth"]["Refresh Token"],
-        "[REDACTED]"
+        "do-not-emit-nested"
     );
-    assert_eq!(
-        timeline["artifact"]["attributes"]["redacted_columns"][0],
-        "Auth.Refresh Token"
+    assert!(
+        timeline["artifact"]["attributes"]
+            .get("redacted_columns")
+            .is_none()
     );
 
     let account = frames
@@ -165,7 +171,7 @@ fn fake_backend_emits_report_selected_artifacts_timeline_and_secret_safe_provena
         .unwrap();
     assert_eq!(
         account["artifact"]["attributes"]["fields"]["refresh_token"],
-        "[REDACTED]"
+        "do-not-emit-account-token"
     );
     let report = frames
         .iter()
@@ -176,9 +182,11 @@ fn fake_backend_emits_report_selected_artifacts_timeline_and_secret_safe_provena
         report["artifact"]["attributes"]["contains_unredacted_evidence"],
         true
     );
+    assert_eq!(
+        report["artifact"]["attributes"]["normalized_secret_columns_redacted"],
+        false
+    );
 
-    let serialized = serde_json::to_string(&frames).unwrap();
-    assert!(!serialized.contains("do-not-emit"));
     let derived = frames
         .iter()
         .find(|frame| frame["type"] == "derived_file")

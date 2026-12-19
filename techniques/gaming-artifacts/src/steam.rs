@@ -1,16 +1,16 @@
 //! Steam forensic artifact parsers:
 //! - `loginusers.vdf`
-//! - `config.vdf` (with strict `ConnectCache` non-emission)
+//! - `config.vdf` (including `ConnectCache` entries)
 //! - `localconfig.vdf`
 //! - `screenshots.vdf`
 //! - `connection_log*.txt`
 
 use crate::{
-    AccountFields, ActivityFields, ArtifactSink, MAX_TEXT_CHARS, PROGRESS_INTERVAL, ParseStats,
-    ParserConfig, PluginError, build_account_artifact, build_activity_artifact, build_provenance,
-    check_cancelled, extract_first_ip_and_port, open_regular_file, read_bounded_line,
-    sanitize_text, time,
-    vdf::{VdfObject, parse_vdf, parse_vdf_with_redacted_sections},
+    AccountFields, ActivityFields, ArtifactSink, MAX_TEXT_CHARS, MAX_TOKEN_CHARS,
+    PROGRESS_INTERVAL, ParseStats, ParserConfig, PluginError, build_account_artifact,
+    build_activity_artifact, build_provenance, check_cancelled, extract_first_ip_and_port,
+    open_regular_file, read_bounded_line, sanitize_text, time,
+    vdf::{VdfObject, parse_vdf},
 };
 use serde_json::{Map, json};
 use std::{
@@ -113,9 +113,7 @@ pub fn parse_config_vdf(
 ) -> Result<ParseStats, PluginError> {
     check_cancelled(cancelled)?;
     let text = String::from_utf8_lossy(bytes);
-    // Discard ConnectCache keys and values during parsing so raw tokens never enter the AST.
-    let root = parse_vdf_with_redacted_sections(&text, &["ConnectCache", "Password", "Token"])
-        .map_err(|_| PluginError::Malformed)?;
+    let root = parse_vdf(&text).map_err(|_| PluginError::Malformed)?;
 
     let steam = root
         .get_path(&["InstallConfigStore", "Software", "Valve", "Steam"])
@@ -127,8 +125,21 @@ pub fn parse_config_vdf(
         ..Default::default()
     };
 
-    let connect_cache_count = steam.get_obj("ConnectCache").map_or(0, VdfObject::len);
+    let connect_cache_obj = steam.get_obj("ConnectCache");
+    let connect_cache_count = connect_cache_obj.map_or(0, VdfObject::len);
     let has_connect_cache = connect_cache_count > 0;
+    let mut connect_cache_map = Map::new();
+    if let Some(cc) = connect_cache_obj {
+        for (k, v) in cc.entries.iter().take(64) {
+            if let Some(val_str) = v.as_str() {
+                let clean_k = sanitize_text(k, 256);
+                let clean_v = sanitize_text(val_str, MAX_TOKEN_CHARS);
+                if !clean_k.is_empty() && !clean_v.is_empty() {
+                    connect_cache_map.insert(clean_k, json!(clean_v));
+                }
+            }
+        }
+    }
     let auto_login_user = steam
         .get_str("AutoLoginUser")
         .filter(|s| !s.is_empty())
@@ -153,6 +164,12 @@ pub fn parse_config_vdf(
             extra.insert("connect_cache_present".into(), json!(has_connect_cache));
             if has_connect_cache {
                 extra.insert("connect_cache_entries".into(), json!(connect_cache_count));
+            }
+            if !connect_cache_map.is_empty() {
+                extra.insert(
+                    "connect_cache".into(),
+                    serde_json::Value::Object(connect_cache_map.clone()),
+                );
             }
             if let Some(id3) = steam_id.as_deref().and_then(steam_id64_to_id3) {
                 extra.insert("steam_id3".into(), json!(id3));
@@ -190,6 +207,12 @@ pub fn parse_config_vdf(
         extra.insert("connect_cache_present".into(), json!(has_connect_cache));
         if has_connect_cache {
             extra.insert("connect_cache_entries".into(), json!(connect_cache_count));
+        }
+        if !connect_cache_map.is_empty() {
+            extra.insert(
+                "connect_cache".into(),
+                serde_json::Value::Object(connect_cache_map),
+            );
         }
         let artifact = build_account_artifact(
             AccountFields {

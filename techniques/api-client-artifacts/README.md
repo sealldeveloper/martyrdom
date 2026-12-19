@@ -18,8 +18,8 @@ Standalone, opt-in offline forensic technique for extracting saved API endpoints
 
 ## Outputs
 
-- `dev.api_request` (`category: "developer"`, `sensitivity: "private"`): client, storage format, record kind, name, HTTP method, sanitized URL (userinfo passwords and sensitive query params redacted), `url_host`, `header_names` (names only, never values), `auth_type`, `has_credentials`, UTC `timestamp`, and full `provenance`. Never contains raw secret values.
-- `app.credential` (`category: "credential-access"`, `sensitivity: "secret"`): `attributes.secret_fields: ["secret"]`, `client`, `credential_kind`, sanitized `target_url`, `key_name`, `username`, `secret`, and full `provenance`.
+- `dev.api_request` (`category: "developer"`, `sensitivity: "private"`): client, storage format, record kind, name, HTTP method, verbatim `url`, `url_host`, `header_names` (names only), `auth_type`, `has_credentials`, UTC `timestamp`, and full `provenance`.
+- `app.credential` (`category: "credential-access"`, `sensitivity: "secret"`): `attributes.secret_fields: ["secret"]`, `client`, `credential_kind`, verbatim `target_url`, `key_name`, `username`, `secret`, and full `provenance`.
 
 ## Configuration (`start.config`)
 
@@ -33,5 +33,5 @@ All keys are optional:
 
 - Offline read-only parser (`network: false`); never modifies inputs or opens Martyrdom databases.
 - Rejects symlinks for primary inputs and companions.
-- Zeroizes extracted secrets in memory after serialization and never emits secret values into `dev.api_request` artifacts, error frames, or stderr.
+- Zeroizes extracted secrets in memory after serialization and never reflects secret values into error frames or stderr.
 - Bounded output (32 MiB), bounded Snappy decompression, bounded recursion depth, and responsive `cancel` handling.

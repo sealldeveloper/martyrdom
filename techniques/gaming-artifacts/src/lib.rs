@@ -1,10 +1,10 @@
 //! Opt-in offline forensic parser for desktop gaming platforms (Steam, Epic Games,
 //! Minecraft, and Roblox) for Martyrdom.
 //!
-//! Security invariant: raw authentication and session secrets (`ConnectCache`,
-//! Epic `[RememberMe]` `Data=`, Minecraft `accessToken`/`refreshToken`/`mojangClientToken`,
-//! Roblox `.ROBLOSECURITY`, HTTP `Bearer` tokens) are held only in `Zeroizing` buffers
-//! or discarded during parsing and are NEVER emitted in artifacts, errors, or stderr.
+//! Preserves parsed configuration, log, and session token values (`ConnectCache`,
+//! Epic `[RememberMe]` `Data=` / `eg1~`, Minecraft `accessToken`/`refreshToken`/
+//! `mojangClientToken`, Roblox `.ROBLOSECURITY`, HTTP `Bearer` tokens) verbatim
+//! within bounded field lengths.
 
 pub mod epic;
 pub mod minecraft;
@@ -40,6 +40,7 @@ pub const DEFAULT_MAX_LINE_BYTES: usize = 64 * 1024;
 pub const HARD_MAX_LINE_BYTES: usize = 256 * 1024;
 
 pub(crate) const MAX_TEXT_CHARS: usize = 1024;
+pub(crate) const MAX_TOKEN_CHARS: usize = 4096;
 pub(crate) const PROGRESS_INTERVAL: u64 = 2_048;
 
 #[derive(Clone, Deserialize)]
@@ -671,15 +672,14 @@ fn opt_bool(v: Option<bool>) -> Value {
     }
 }
 
-/// Sanitize text by removing control characters, redacting any embedded auth/session tokens,
-/// and bounding character length.
+/// Sanitize text by replacing control characters with spaces and bounding character length
+/// while preserving evidence text and tokens verbatim.
 pub fn sanitize_text(raw: &str, max_chars: usize) -> String {
     let cleaned: String = raw
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    let redacted = redact_secrets(&cleaned);
-    let trimmed = redacted.trim();
+    let trimmed = cleaned.trim();
     if trimmed.chars().count() > max_chars {
         let mut out: String = trimmed.chars().take(max_chars).collect();
         out.push_str("...");
@@ -687,170 +687,6 @@ pub fn sanitize_text(raw: &str, max_chars: usize) -> String {
     } else {
         trimmed.to_owned()
     }
-}
-
-/// Redact bearer tokens, Roblox security cookies, Epic/Minecraft/Steam auth tokens,
-/// and common `key=value` secret assignments from arbitrary text.
-pub fn redact_secrets(input: &str) -> String {
-    let mut s = input.to_owned();
-
-    // 1. Roblox security cookie warning prefix (`_|WARNING:-DO-NOT-SHARE-THIS...`).
-    s = redact_prefix_token(&s, "_|WARNING:-DO-NOT-SHARE-THIS", "[REDACTED_TOKEN]");
-
-    // 2. Epic Games `eg1~<jwt>` tokens.
-    s = redact_prefix_token(&s, "eg1~", "[REDACTED_TOKEN]");
-
-    // 3. Case-insensitive `Bearer <token>` and `Basic <token>`.
-    s = redact_auth_scheme(&s, "bearer ");
-    s = redact_auth_scheme(&s, "basic ");
-
-    // 4. Case-insensitive `key=value` / `key: value` / `"key":"value"` secret fields.
-    for key in [
-        ".roblosecurity",
-        "roblosecurity",
-        "accesstoken",
-        "access_token",
-        "refreshtoken",
-        "refresh_token",
-        "id_token",
-        "idtoken",
-        "exchange_code",
-        "authticket",
-        "auth_ticket",
-        "connectcache",
-        "mojangclienttoken",
-        "clienttoken",
-        "sessiontoken",
-        "session_token",
-        "authorization",
-    ] {
-        s = redact_named_secret(&s, key);
-    }
-
-    s
-}
-
-fn redact_prefix_token(input: &str, prefix: &str, replacement: &str) -> String {
-    let mut result = input.to_owned();
-    let mut search_from = 0;
-    while search_from < result.len() {
-        let Some(rel) = result[search_from..].find(prefix) else {
-            break;
-        };
-        let pos = search_from + rel;
-        let end = result[pos..]
-            .find(|c: char| {
-                c.is_whitespace() || matches!(c, '"' | '\'' | ';' | ',' | '}' | ']' | ')')
-            })
-            .map_or(result.len(), |r| pos + r);
-        result.replace_range(pos..end, replacement);
-        search_from = pos + replacement.len();
-    }
-    result
-}
-
-fn redact_auth_scheme(input: &str, scheme_lower: &str) -> String {
-    let mut result = input.to_owned();
-    let mut search_from = 0;
-    while search_from < result.len() {
-        let lower = result.to_ascii_lowercase();
-        let Some(rel) = lower[search_from..].find(scheme_lower) else {
-            break;
-        };
-        let pos = search_from + rel;
-        // Require start-of-string or non-alphanumeric boundary before scheme.
-        if pos > 0 && result.as_bytes()[pos - 1].is_ascii_alphanumeric() {
-            search_from = pos + scheme_lower.len();
-            continue;
-        }
-        let val_start = pos + scheme_lower.len();
-        let ws_skip = result[val_start..]
-            .bytes()
-            .take_while(|b| *b == b' ' || *b == b'\t')
-            .count();
-        let tok_start = val_start + ws_skip;
-        if result[tok_start..].starts_with("[REDACTED]") {
-            search_from = tok_start + "[REDACTED]".len();
-            continue;
-        }
-        let tok_end = result[tok_start..]
-            .find(|c: char| {
-                c.is_whitespace() || matches!(c, '"' | '\'' | ';' | ',' | '}' | ']' | ')')
-            })
-            .map_or(result.len(), |r| tok_start + r);
-        if tok_end > tok_start {
-            result.replace_range(tok_start..tok_end, "[REDACTED]");
-            search_from = tok_start + "[REDACTED]".len();
-        } else {
-            search_from = tok_start;
-        }
-    }
-    result
-}
-
-fn redact_named_secret(input: &str, key_lower: &str) -> String {
-    let mut result = input.to_owned();
-    let mut search_from = 0;
-    while search_from < result.len() {
-        let lower = result.to_ascii_lowercase();
-        let Some(rel) = lower[search_from..].find(key_lower) else {
-            break;
-        };
-        let pos = search_from + rel;
-        if pos > 0 {
-            let prev = result.as_bytes()[pos - 1];
-            if prev.is_ascii_alphanumeric() || prev == b'_' {
-                search_from = pos + key_lower.len();
-                continue;
-            }
-        }
-        let mut idx = pos + key_lower.len();
-        let bytes = result.as_bytes();
-        // Optional closing quote after key in JSON.
-        if idx < bytes.len() && (bytes[idx] == b'"' || bytes[idx] == b'\'') {
-            idx += 1;
-        }
-        while idx < bytes.len() && (bytes[idx] == b' ' || bytes[idx] == b'\t') {
-            idx += 1;
-        }
-        if idx >= bytes.len() || (bytes[idx] != b'=' && bytes[idx] != b':') {
-            search_from = pos + key_lower.len();
-            continue;
-        }
-        idx += 1;
-        while idx < bytes.len() && (bytes[idx] == b' ' || bytes[idx] == b'\t') {
-            idx += 1;
-        }
-        let quote = if idx < bytes.len() && (bytes[idx] == b'"' || bytes[idx] == b'\'') {
-            let q = bytes[idx];
-            idx += 1;
-            Some(q)
-        } else {
-            None
-        };
-        if result[idx..].starts_with("[REDACTED]") {
-            search_from = idx + "[REDACTED]".len();
-            continue;
-        }
-        let val_end = if let Some(q) = quote {
-            result[idx..]
-                .find(q as char)
-                .map_or(result.len(), |r| idx + r)
-        } else {
-            result[idx..]
-                .find(|c: char| {
-                    c.is_whitespace() || matches!(c, '"' | '\'' | ';' | ',' | '&' | '}' | ']' | ')')
-                })
-                .map_or(result.len(), |r| idx + r)
-        };
-        if val_end > idx {
-            result.replace_range(idx..val_end, "[REDACTED]");
-            search_from = idx + "[REDACTED]".len();
-        } else {
-            search_from = idx;
-        }
-    }
-    result
 }
 
 /// Extract the first IP/socket address (or `host:port`) from a log line fragment.
@@ -1057,12 +893,10 @@ mod tests {
     }
 
     #[test]
-    fn redacts_tokens_and_cookies() {
-        let raw = "Authorization: Bearer eyJhbGci.SECRET_PAYLOAD.SIG cookie=.ROBLOSECURITY=_|WARNING:-DO-NOT-SHARE-THIS.--abc123; access_token=tok999";
-        let out = redact_secrets(raw);
-        assert!(!out.contains("SECRET_PAYLOAD"));
-        assert!(!out.contains("abc123"));
-        assert!(!out.contains("tok999"));
-        assert!(out.contains("[REDACTED]"));
+    fn sanitize_text_preserves_tokens_and_cookies_verbatim() {
+        let raw = "Authorization: Bearer eyJhbGci.SECRET_PAYLOAD.SIG cookie=.ROBLOSECURITY=_|WARNING:-DO-NOT-SHARE-THIS.--abc123; eg1~jwt.body.sig access_token=tok999";
+        let out = sanitize_text(raw, MAX_TEXT_CHARS);
+        assert_eq!(out, raw);
+        assert!(!out.contains("[REDACTED"));
     }
 }

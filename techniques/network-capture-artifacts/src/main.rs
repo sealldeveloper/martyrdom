@@ -191,7 +191,7 @@ fn run() -> Result<(), PluginError> {
                                 har_parsing: true,
                                 saz_parsing: true,
                                 ja3_fingerprinting: true,
-                                credential_redaction: true,
+                                credential_redaction: false,
                             },
                         })?;
                     }

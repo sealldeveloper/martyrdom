@@ -33,7 +33,7 @@ fn run_protocol(frames: &[Value]) -> (std::process::ExitStatus, Vec<Value>, Stri
 }
 
 #[test]
-fn protocol_emits_safe_wlan_profile() {
+fn protocol_emits_wlan_profile_with_key_material() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/wlan-profile.xml");
     let (status, frames, stderr) = run_protocol(&[
         json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"fixture","config":{}}),
@@ -47,9 +47,17 @@ fn protocol_emits_safe_wlan_profile() {
         .find(|frame| frame["type"] == "artifact")
         .unwrap();
     assert_eq!(artifact["artifact"]["type"], "network.wifi");
-    let encoded = serde_json::to_string(&frames).unwrap();
-    assert!(!encoded.contains("NEVER-EMIT-WLAN-SECRET"));
-    assert!(!encoded.contains("keyMaterial"));
+    assert_eq!(
+        artifact["artifact"]["attributes"]["key_material"],
+        "NEVER-EMIT-WLAN-SECRET"
+    );
+    assert_eq!(artifact["artifact"]["attributes"]["key_type"], "passPhrase");
+    assert_eq!(artifact["artifact"]["attributes"]["key_protected"], false);
+    assert_eq!(
+        artifact["artifact"]["attributes"]["credential_material_emitted"],
+        true
+    );
+    assert_eq!(artifact["artifact"]["attributes"]["secrets_omitted"], false);
     assert!(
         frames
             .iter()

@@ -147,3 +147,41 @@ fn homebrew_receipt_uses_cellar_directory_as_install_path() {
         Some("2024-03-09T16:00:00+00:00")
     );
 }
+
+#[test]
+fn webloc_and_recent_items_preserve_urls_with_credentials_and_query_params_verbatim() {
+    let url = "https://alice:hunter2@portal.example.test/auth?token=tok_123&api_key=key_456";
+    let plist_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>URL</key><string>{}</string>
+</dict></plist>"#,
+        url.replace('&', "&amp;")
+    );
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), plist_xml).unwrap();
+    let msg = InputMessage {
+        input_id: "webloc".into(),
+        object_id: Some(json!(7)),
+        staged_path: file.path().into(),
+        companions: Vec::new(),
+        metadata: Map::from_iter([(
+            "source_path".into(),
+            Value::String("/Users/analyst/Desktop/portal.webloc".into()),
+        )]),
+    };
+    let mut sink = CollectingSink::default();
+    parse_input(
+        &msg,
+        ParseConfig::default(),
+        &AtomicBool::new(false),
+        &mut sink,
+    )
+    .unwrap();
+    assert_eq!(sink.artifacts.len(), 1);
+    let art = &sink.artifacts[0];
+    assert_eq!(art.artifact_type, "os.recent_item");
+    assert_eq!(art.attributes["target"], url);
+    assert!(!art.attributes.contains_key("target_redacted"));
+    assert!(!art.attributes.contains_key("redaction_reason"));
+}

@@ -10,10 +10,9 @@ Standalone, opt-in offline forensic technique for parsing modern AI coding IDE s
    - Emits `ai.message` artifacts (`category: "ai"`, `sensitivity: "private"`).
 
 2. **MCP Server Configurations (`claude_desktop_config.json`, `mcp.json`)**:
-   - Parses `mcpServers` (and fallback `servers`) entries, extracting `server_name`, `command`, `args`, `url`, `transport`, `env_keys` (key names only), `header_keys`, `secret_env_keys`, and `has_secret_env`.
-   - Classifies sensitive environment keys (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASS*`, `*AUTH*`, `*CREDENTIAL*`, `*PRIVATE*`, `*BEARER*`, `*COOKIE*`, `*PWD*`, or secret-shaped values) and sensitive HTTP headers.
-   - By default (`captureSecretEnv: false`), raw secret values are never emitted; sensitive CLI flag values and URL credentials are also redacted, and artifacts emit `sensitivity: "private"` with `has_secret_env: true` and `secret_env_redacted: true`.
-   - When `start.config.captureSecretEnv: true` is explicitly enabled and sensitive values are present, captured values are emitted solely under `attributes.secret_env` with `attributes.secret_fields: ["secret_env"]` and `sensitivity: "secret"`.
+   - Parses `mcpServers` (and fallback `servers`) entries, preserving verbatim `server_name`, `command`, `args`, `url`, `transport`, `env` (key-to-value map), `headers` (key-to-value map), `env_keys`, `header_keys`, `secret_env_keys`, `secret_header_keys`, and `has_secret_env`.
+   - Classifies sensitive environment keys (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASS*`, `*AUTH*`, `*CREDENTIAL*`, `*PRIVATE*`, `*BEARER*`, `*COOKIE*`, `*PWD*`, or secret-shaped values), sensitive HTTP headers, inline secret CLI arguments, and URL credentials without worker-level redaction.
+   - When sensitive values are detected, captured env/header secrets are also indexed under `attributes.secret_env`, sensitive attribute paths are declared in `attributes.secret_fields` (`secret_env`, `args`, `url` as applicable), `secret_env_redacted` is `false`, and `sensitivity` is `"secret"`.
    - Emits `ai.mcp_config` artifacts (`category: "ai"`).
 
 3. **Claude Desktop MCP & Main Logs (`logs/mcp*.log`, `logs/main.log`)**:
@@ -24,7 +23,7 @@ Standalone, opt-in offline forensic technique for parsing modern AI coding IDE s
 
 All keys are optional:
 
-- `captureSecretEnv` (bool, default `false`): when `true`, emit sensitive MCP env/header values inside `attributes.secret_env` declared via `attributes.secret_fields: ["secret_env"]` with `sensitivity: "secret"`. When `false`, raw secret values are never emitted.
+- `captureSecretEnv` (bool, default `false`): accepted for host configuration compatibility; MCP `url`, `args`, `env`, and `headers` values are always preserved verbatim and classified via `secret_env` / `secret_fields` regardless of this flag.
 - `maxSqliteBytes` (u64, <= 1 GiB): override bounded size limit for `state.vscdb` and its companions.
 - `maxConfigBytes` (u64, <= 16 MiB): override bounded size limit for JSON MCP configuration files.
 - `maxLogBytes` (u64, <= 64 MiB): override bounded size limit for Claude log files.
@@ -36,4 +35,4 @@ All keys are optional:
 
 - Offline read-only parser (`network: false`); never modifies staged inputs or opens Martyrdom databases directly.
 - Rejects symlinks and non-regular files for primary inputs and SQLite companions; enforces same-directory companion boundaries.
-- Never reflects raw secret env values in logs, error messages, or default artifact attributes.
+- Never reflects raw secret env values in logs or error messages; host-side presentation redaction and explicit reveal are driven by `sensitivity` and `secret_fields`.

@@ -81,9 +81,7 @@ pub fn dock(
     config: ParseConfig,
 ) -> Option<Artifact> {
     let get = |key: &str| attrs.get(key).and_then(Value::as_str);
-    if attrs.contains_key("redacted_fields")
-        || !matches!(get("tile_type"), None | Some("file-tile"))
-    {
+    if !matches!(get("tile_type"), None | Some("file-tile")) {
         return None;
     }
     let id = get("bundle_identifier").filter(|s| identifier(s));

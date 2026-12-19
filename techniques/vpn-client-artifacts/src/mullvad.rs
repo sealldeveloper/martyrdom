@@ -1,13 +1,13 @@
 //! Offline Mullvad VPN `settings.json` and `daemon.log` parser.
 //!
-//! Security invariant: raw WireGuard/OpenVPN private keys, passwords, and Mullvad account
-//! numbers/tokens are NEVER emitted into artifact attributes, errors, or logs; only boolean
-//! presence flags and SHA-256 fingerprints are recorded.
+//! Preserves WireGuard/OpenVPN private keys, passwords, and Mullvad account numbers/tokens
+//! verbatim (within bounded limits) along with presence booleans and SHA-256 fingerprints.
 
 use crate::{
-    Artifact, ArtifactSink, ParseStats, PluginError, build_event_artifact, build_provenance,
-    check_cancelled, extract_first_ip_and_port, opt_str, push_unique, read_bounded_line,
-    sanitize_log_message, sha256_hex, time::parse_leading_timestamp,
+    Artifact, ArtifactSink, MAX_SECRET_CHARS, ParseStats, PluginError, bound_text,
+    build_event_artifact, build_provenance, check_cancelled, extract_first_ip_and_port, opt_str,
+    push_unique, read_bounded_line, sanitize_log_message, sha256_hex,
+    time::parse_leading_timestamp,
 };
 use serde_json::{Map, Value, json};
 use std::{
@@ -17,7 +17,6 @@ use std::{
     path::Path,
     sync::atomic::AtomicBool,
 };
-use zeroize::Zeroizing;
 
 #[derive(Default)]
 struct LocationConstraint {
@@ -65,8 +64,10 @@ pub fn parse_settings_file(
     let mut routes: Vec<String> = Vec::new();
     let mut custom_dns: Vec<String> = Vec::new();
     let mut has_private_key = false;
+    let mut private_keys: BTreeMap<String, String> = BTreeMap::new();
     let mut private_key_fingerprints: BTreeMap<String, String> = BTreeMap::new();
     let mut has_account_token = false;
+    let mut account_token: Option<String> = None;
     let mut account_token_sha256: Option<String> = None;
 
     if let Some(rs) = obj.get("relay_settings").and_then(Value::as_object) {
@@ -107,12 +108,16 @@ pub fn parse_settings_file(
                     }
                     if let Some(tun) = wg.get("tunnel").and_then(Value::as_object) {
                         if let Some(pk) = tun.get("private_key").and_then(Value::as_str) {
-                            let secret = Zeroizing::new(pk.trim().to_owned());
-                            if !secret.is_empty() {
+                            let trimmed = pk.trim();
+                            if !trimmed.is_empty() {
                                 has_private_key = true;
+                                private_keys.insert(
+                                    "wireguard_private_key".to_owned(),
+                                    bound_text(trimmed, MAX_SECRET_CHARS),
+                                );
                                 private_key_fingerprints.insert(
                                     "wireguard_private_key_sha256".to_owned(),
-                                    sha256_hex(secret.as_bytes()),
+                                    sha256_hex(trimmed.as_bytes()),
                                 );
                             }
                         }
@@ -149,12 +154,16 @@ pub fn parse_settings_file(
                         push_unique(&mut endpoints, ep.trim().to_owned());
                     }
                     if let Some(pw) = ovpn.get("password").and_then(Value::as_str) {
-                        let secret = Zeroizing::new(pw.trim().to_owned());
-                        if !secret.is_empty() {
+                        let trimmed = pw.trim();
+                        if !trimmed.is_empty() {
                             has_private_key = true;
+                            private_keys.insert(
+                                "openvpn_password".to_owned(),
+                                bound_text(trimmed, MAX_SECRET_CHARS),
+                            );
                             private_key_fingerprints.insert(
                                 "openvpn_password_sha256".to_owned(),
-                                sha256_hex(secret.as_bytes()),
+                                sha256_hex(trimmed.as_bytes()),
                             );
                         }
                     }
@@ -209,13 +218,14 @@ pub fn parse_settings_file(
         }
     }
 
-    // Account / device metadata (never leak raw account tokens/numbers).
+    // Account / device metadata.
     for acct_key in ["account_token", "account_number"] {
         if let Some(tok) = obj.get(acct_key).and_then(Value::as_str) {
-            let secret = Zeroizing::new(tok.trim().to_owned());
-            if !secret.is_empty() {
+            let trimmed = tok.trim();
+            if !trimmed.is_empty() {
                 has_account_token = true;
-                account_token_sha256 = Some(sha256_hex(secret.as_bytes()));
+                account_token = Some(bound_text(trimmed, MAX_SECRET_CHARS));
+                account_token_sha256 = Some(sha256_hex(trimmed.as_bytes()));
             }
         }
     }
@@ -316,8 +326,14 @@ pub fn parse_settings_file(
         attrs.insert("device_id".into(), json!(v));
     }
     attrs.insert("has_account_token".into(), json!(has_account_token));
+    if let Some(ref tok) = account_token {
+        attrs.insert("account_token".into(), json!(tok));
+    }
     if let Some(ref fp) = account_token_sha256 {
         attrs.insert("account_token_sha256".into(), json!(fp));
+    }
+    if !private_keys.is_empty() {
+        attrs.insert("private_keys".into(), json!(private_keys));
     }
     if !private_key_fingerprints.is_empty() {
         attrs.insert(

@@ -1,11 +1,9 @@
 //! Element / Matrix Desktop offline cache parser:
 //! - `Element/config.json` (default homeserver URL / server name, brand metadata)
 //! - `Element/IndexedDB/**/CURRENT` & `Element/Local Storage/leveldb/CURRENT`
-//!   (`mx_user_id`, `mx_device_id`, `mx_hs_url`, room IDs/names/aliases/topics,
-//!   decrypted/plaintext `m.room.message` and `m.room.member` events, composer drafts)
-//!
-//! NEVER emits `mx_access_token`, `mx_refresh_token`, or `mx_crypto_pickle_key` —
-//! sets `has_auth_token: true` only.
+//!   (`mx_user_id`, `mx_device_id`, `mx_hs_url`, `mx_access_token`, `mx_refresh_token`,
+//!   `mx_crypto_pickle_key`, room IDs/names/aliases/topics, decrypted/plaintext
+//!   `m.room.message` and `m.room.member` events, composer drafts)
 
 use std::{
     collections::{HashMap, HashSet},
@@ -70,7 +68,8 @@ pub fn parse_config_json(
         build_map.insert("identity_server_url".into(), Value::String(is_url));
     }
 
-    let has_auth_token = object_has_token_recursive(obj, 0);
+    let auth_token = extract_token_recursive(obj, 0);
+    let has_auth_token = auth_token.is_some();
 
     let mut out = ParsedOutput::default();
     if workspace_or_homeserver.is_some() || !build_map.is_empty() {
@@ -84,6 +83,11 @@ pub fn parse_config_json(
                 workspace_or_homeserver,
                 device_id: first_str(obj, &["device_id", "mx_device_id"]),
                 has_auth_token,
+                auth_token,
+                refresh_token: None,
+                auth_cookie: None,
+                crypto_pickle_key: None,
+                additional_auth_tokens: Vec::new(),
                 timestamp: None,
                 os_metadata: None,
                 build_metadata: if build_map.is_empty() {
@@ -122,6 +126,9 @@ struct ElementState {
     display_name: Option<String>,
     email: Option<String>,
     has_auth_token: bool,
+    auth_token: Option<String>,
+    refresh_token: Option<String>,
+    crypto_pickle_key: Option<String>,
     account_member: Option<String>,
     account_format: &'static str,
     member_names: HashMap<String, String>,
@@ -143,7 +150,7 @@ pub fn parse_element_leveldb(
 
     let mut decoded_entries: Vec<(&LevelDbEntry, String, Option<String>, Vec<Value>)> = Vec::new();
 
-    // Pass 1: gather Local Storage identity keys, token presence flags (NEVER raw values!),
+    // Pass 1: gather Local Storage identity keys, auth/refresh tokens,
     // room state metadata, and member display names.
     for entry in entries {
         check(cancelled)?;
@@ -156,7 +163,6 @@ pub fn parse_element_leveldb(
             crate::leveldb::LevelDbContainer::Table => "element_leveldb_table",
         };
 
-        // Token keys: NEVER store or emit raw values!
         if matches!(
             key_lower.as_str(),
             "mx_access_token"
@@ -167,9 +173,21 @@ pub fn parse_element_leveldb(
                 | "refresh_token"
         ) {
             if let Some(ref s) = str_val {
-                let cleaned = s.trim().trim_matches('"');
+                let cleaned = s.trim().trim_matches('"').trim();
                 if !cleaned.is_empty() && cleaned != "false" && cleaned != "null" {
                     state.has_auth_token = true;
+                    match key_lower.as_str() {
+                        "mx_access_token" | "access_token" => {
+                            state.auth_token = Some(cleaned.to_owned());
+                        }
+                        "mx_refresh_token" | "refresh_token" => {
+                            state.refresh_token = Some(cleaned.to_owned());
+                        }
+                        "mx_crypto_pickle_key" => {
+                            state.crypto_pickle_key = Some(cleaned.to_owned());
+                        }
+                        _ => {}
+                    }
                     state.account_member.get_or_insert_with(|| entry.member_name.clone());
                     state.account_format = storage_format;
                 }
@@ -264,6 +282,11 @@ pub fn parse_element_leveldb(
                 workspace_or_homeserver: homeserver,
                 device_id: state.device_id.clone(),
                 has_auth_token: state.has_auth_token,
+                auth_token: state.auth_token.clone(),
+                refresh_token: state.refresh_token.clone(),
+                auth_cookie: None,
+                crypto_pickle_key: state.crypto_pickle_key.clone(),
+                additional_auth_tokens: Vec::new(),
                 timestamp: None,
                 os_metadata: None,
                 build_metadata: None,
@@ -385,11 +408,25 @@ fn collect_element_context(
             }
         }
         Value::Object(obj) => {
-            // Check token keys (flag only, NEVER read raw value into state)
+            // Capture token keys verbatim when present.
             for (k, v) in obj {
                 if is_sensitive_token_key(k) {
-                    if v.as_str().is_some_and(|s| !s.trim().is_empty() && s.trim() != "null") {
-                        state.has_auth_token = true;
+                    if let Some(s) = v.as_str().map(str::trim) {
+                        if !s.is_empty() && s != "null" {
+                            state.has_auth_token = true;
+                            let kl = k.to_ascii_lowercase();
+                            if kl.contains("refresh") {
+                                if state.refresh_token.is_none() {
+                                    state.refresh_token = Some(s.to_owned());
+                                }
+                            } else if kl.contains("pickle_key") {
+                                if state.crypto_pickle_key.is_none() {
+                                    state.crypto_pickle_key = Some(s.to_owned());
+                                }
+                            } else if state.auth_token.is_none() {
+                                state.auth_token = Some(s.to_owned());
+                            }
+                        }
                     }
                 }
             }
@@ -520,9 +557,6 @@ fn collect_element_context(
 
             // Recurse into nested objects, propagating map keys that look like `!room:domain`!
             for (k, child) in obj {
-                if is_sensitive_token_key(k) {
-                    continue;
-                }
                 if matches!(child, Value::Object(_) | Value::Array(_)) {
                     let next_room = if looks_like_matrix_room_id(k) {
                         ensure_room(state, k, storage_format, member_name);
@@ -633,9 +667,6 @@ fn extract_element_events(
             }
 
             for (k, child) in obj {
-                if is_sensitive_token_key(k) {
-                    continue;
-                }
                 if matches!(child, Value::Object(_) | Value::Array(_)) {
                     let next_room = if looks_like_matrix_room_id(k) {
                         Some(k.as_str())
@@ -922,22 +953,24 @@ fn extract_room_id_from_str(s: &str) -> Option<String> {
     }
 }
 
-fn object_has_token_recursive(obj: &Map<String, Value>, depth: usize) -> bool {
+fn extract_token_recursive(obj: &Map<String, Value>, depth: usize) -> Option<String> {
     if depth > 8 {
-        return false;
+        return None;
     }
     for (k, v) in obj {
         if is_sensitive_token_key(k) {
-            if v.as_str().is_some_and(|s| !s.trim().is_empty() && s.trim() != "null") {
-                return true;
+            if let Some(s) = v.as_str().map(str::trim) {
+                if !s.is_empty() && s != "null" {
+                    return Some(s.to_owned());
+                }
             }
         } else if let Some(child) = v.as_object() {
-            if object_has_token_recursive(child, depth + 1) {
-                return true;
+            if let Some(tok) = extract_token_recursive(child, depth + 1) {
+                return Some(tok);
             }
         }
     }
-    false
+    None
 }
 
 fn first_str(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {

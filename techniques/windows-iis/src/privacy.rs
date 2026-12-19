@@ -79,6 +79,20 @@ pub fn referer(s: Option<&str>) -> Value {
     }
 }
 
+pub fn cookie(s: Option<&str>) -> Value {
+    match validate_bounded(s, MAX_FIELD_BYTES) {
+        Ok(value) => json!({"value": value, "reason": "preserved"}),
+        Err(reason) => json!({"value": null, "reason": reason}),
+    }
+}
+
+pub fn authorization(s: Option<&str>) -> Value {
+    match validate_bounded(s, MAX_FIELD_BYTES) {
+        Ok(value) => json!({"value": value, "reason": "preserved"}),
+        Err(reason) => json!({"value": null, "reason": reason}),
+    }
+}
+
 pub fn query(s: Option<&str>) -> Value {
     let value = match validate_bounded(s, MAX_FIELD_BYTES) {
         Ok(v) => v,
@@ -231,6 +245,14 @@ mod tests {
         let raw_ua = user_agent(Some("Cookie/SECRET Authorization/SECRET"));
         assert_eq!(raw_ua["value"], "Cookie/SECRET Authorization/SECRET");
         assert_eq!(raw_ua["reason"], "preserved");
+
+        let ck = cookie(Some("sid=COOKIE_SECRET_123; theme=dark"));
+        assert_eq!(ck["value"], "sid=COOKIE_SECRET_123; theme=dark");
+        assert_eq!(ck["reason"], "preserved");
+
+        let auth = authorization(Some("Bearer+JWT_SECRET_456"));
+        assert_eq!(auth["value"], "Bearer+JWT_SECRET_456");
+        assert_eq!(auth["reason"], "preserved");
     }
 
     #[test]
@@ -251,6 +273,18 @@ mod tests {
         assert_eq!(host(Some("bad\rhost"))["reason"], "invalid_control_chars");
         assert_eq!(account(Some("bad\tuser"))["reason"], "invalid_control_chars");
         assert_eq!(referer(Some("bad\x1bref"))["reason"], "invalid_control_chars");
+        assert_eq!(cookie(None)["reason"], "missing");
+        assert_eq!(cookie(Some("bad\ncookie"))["reason"], "invalid_control_chars");
+        assert_eq!(cookie(Some(&"c".repeat(2049)))["reason"], "oversize");
+        assert_eq!(authorization(None)["reason"], "missing");
+        assert_eq!(
+            authorization(Some("bad\x00auth"))["reason"],
+            "invalid_control_chars"
+        );
+        assert_eq!(
+            authorization(Some(&"a".repeat(2049)))["reason"],
+            "oversize"
+        );
 
         let bad_q = query(Some("a=1\nb=2"));
         assert!(bad_q["value"].is_null());

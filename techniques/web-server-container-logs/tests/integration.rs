@@ -162,6 +162,7 @@ fn build_synthetic_containerd_meta_db() -> Vec<u8> {
     // Page 6: `ctr-alpha` with inline sub-buckets + Go binary timestamp
     let rt_inline = inline_bucket(&[(b"name", b"io.containerd.runc.v2", false)]);
     let lbl_inline = inline_bucket(&[
+        (b"app.secret_key", b"bolt_secret_value_123", false),
         (b"io.kubernetes.pod.name", b"payments-0", false),
         (b"io.kubernetes.pod.namespace", b"prod", false),
     ]);
@@ -254,11 +255,11 @@ fn parses_all_web_and_proxy_access_logs() {
     assert_eq!(sink.artifacts[1].attributes["timestamp"], "2026-12-18T17:35:00Z");
     assert_eq!(sink.artifacts[1].attributes["forwarded_for"], "203.0.113.77");
 
-    // 2. Caddy JSON log with Authorization & Cookie redaction
+    // 2. Caddy JSON log preserving Authorization, Cookie, X-Api-Key & Set-Cookie verbatim
     let caddy_path = dir.path().join("caddy.log");
     fs::write(
         &caddy_path,
-        "{\"level\":\"info\",\"ts\":1797597296.25,\"request\":{\"remote_ip\":\"203.0.113.8\",\"remote_port\":\"60123\",\"client_ip\":\"203.0.113.8\",\"proto\":\"HTTP/2.0\",\"method\":\"GET\",\"host\":\"vault.example.com\",\"uri\":\"/api/secrets\",\"headers\":{\"User-Agent\":[\"Go-http-client/2.0\"],\"Authorization\":[\"Bearer VERY_SECRET_BEARER_TOKEN_999\"],\"Cookie\":[\"sid=VERY_SECRET_COOKIE_888\"]}},\"resp_headers\":{\"Set-Cookie\":[\"sid=VERY_SECRET_SET_COOKIE_777\"]},\"duration\":0.014,\"size\":1024,\"status\":200}\n",
+        "{\"level\":\"info\",\"ts\":1797597296.25,\"request\":{\"remote_ip\":\"203.0.113.8\",\"remote_port\":\"60123\",\"client_ip\":\"203.0.113.8\",\"proto\":\"HTTP/2.0\",\"method\":\"GET\",\"host\":\"vault.example.com\",\"uri\":\"/api/secrets\",\"headers\":{\"User-Agent\":[\"Go-http-client/2.0\"],\"Authorization\":[\"Bearer VERY_SECRET_BEARER_TOKEN_999\"],\"Cookie\":[\"sid=VERY_SECRET_COOKIE_888\"],\"X-Api-Key\":[\"VERY_SECRET_API_KEY_666\"]}},\"resp_headers\":{\"Set-Cookie\":[\"sid=VERY_SECRET_SET_COOKIE_777\"]},\"duration\":0.014,\"size\":1024,\"status\":200}\n",
     )
     .unwrap();
     let mut sink = CollectingSink::default();
@@ -270,15 +271,27 @@ fn parses_all_web_and_proxy_access_logs() {
     )
     .unwrap();
     assert_eq!(stats.artifacts, 1);
-    let caddy_json = serde_json::to_string(&sink.artifacts[0]).unwrap();
-    assert!(!caddy_json.contains("VERY_SECRET_BEARER_TOKEN_999"));
-    assert!(!caddy_json.contains("VERY_SECRET_COOKIE_888"));
-    assert!(!caddy_json.contains("VERY_SECRET_SET_COOKIE_777"));
     assert_eq!(sink.artifacts[0].attributes["server_type"], "caddy");
     assert_eq!(sink.artifacts[0].attributes["status_code"], 200);
     assert_eq!(sink.artifacts[0].attributes["user_agent"], "Go-http-client/2.0");
+    assert_eq!(
+        sink.artifacts[0].attributes["headers"]["Authorization"],
+        "Bearer VERY_SECRET_BEARER_TOKEN_999"
+    );
+    assert_eq!(
+        sink.artifacts[0].attributes["headers"]["Cookie"],
+        "sid=VERY_SECRET_COOKIE_888"
+    );
+    assert_eq!(
+        sink.artifacts[0].attributes["headers"]["X-Api-Key"],
+        "VERY_SECRET_API_KEY_666"
+    );
+    assert_eq!(
+        sink.artifacts[0].attributes["response_headers"]["Set-Cookie"],
+        json!(["sid=VERY_SECRET_SET_COOKIE_777"])
+    );
 
-    // 3. HAProxy HTTP log
+    // 3. HAProxy HTTP log preserving captured cookies verbatim
     let haproxy_path = dir.path().join("haproxy.log");
     fs::write(
         &haproxy_path,
@@ -294,14 +307,19 @@ fn parses_all_web_and_proxy_access_logs() {
     )
     .unwrap();
     assert_eq!(stats.artifacts, 1);
-    let ha_str = serde_json::to_string(&sink.artifacts[0]).unwrap();
-    assert!(!ha_str.contains("RAW_HAPROXY_REQ_COOKIE"));
-    assert!(!ha_str.contains("RAW_HAPROXY_RESP_COOKIE"));
     assert_eq!(sink.artifacts[0].attributes["server_type"], "haproxy");
     assert_eq!(sink.artifacts[0].attributes["backend"], "api_pool");
     assert_eq!(sink.artifacts[0].attributes["server"], "node2");
     assert_eq!(sink.artifacts[0].attributes["termination_state"], "----");
     assert_eq!(sink.artifacts[0].attributes["method"], "DELETE");
+    assert_eq!(
+        sink.artifacts[0].attributes["request_cookie"],
+        "RAW_HAPROXY_REQ_COOKIE"
+    );
+    assert_eq!(
+        sink.artifacts[0].attributes["response_cookie"],
+        "RAW_HAPROXY_RESP_COOKIE"
+    );
 
     // 4. Squid native access.log
     let squid_path = dir.path().join("squid_access.log");
@@ -411,10 +429,15 @@ fn parses_docker_configs_and_logs_and_k8s_cri_logs() {
             "SERVICE_AUTH_TOKEN"
         ])
     );
-    let rec_str = serde_json::to_string(rec).unwrap();
-    assert!(!rec_str.contains("DO_NOT_LEAK_POSTGRES_PW"));
-    assert!(!rec_str.contains("DO_NOT_LEAK_AWS_KEY"));
-    assert!(!rec_str.contains("DO_NOT_LEAK_AUTH_TOKEN"));
+    assert_eq!(
+        rec.attributes["env"],
+        json!([
+            "LOG_LEVEL=info",
+            "POSTGRES_PASSWORD=DO_NOT_LEAK_POSTGRES_PW",
+            "AWS_SECRET_ACCESS_KEY=DO_NOT_LEAK_AWS_KEY",
+            "SERVICE_AUTH_TOKEN=DO_NOT_LEAK_AUTH_TOKEN"
+        ])
+    );
 
     // Standalone hostconfig.json
     let mut hc_sink = CollectingSink::default();
@@ -532,6 +555,10 @@ fn parses_synthetic_containerd_bolt_meta_db() {
     assert_eq!(alpha.attributes["container_runtime"], "io.containerd.runc.v2");
     assert_eq!(alpha.attributes["created_at"], "2026-12-18T12:34:56.5Z");
     assert_eq!(alpha.attributes["labels"]["io.kubernetes.pod.name"], "payments-0");
+    assert_eq!(
+        alpha.attributes["labels"]["app.secret_key"],
+        "bolt_secret_value_123"
+    );
 
     let beta = sink
         .artifacts

@@ -1,6 +1,6 @@
-//! Bounded HTTP Archive (`.har`) JSON parser with strict header and query redaction.
+//! Bounded HTTP Archive (`.har`) JSON parser preserving verbatim URLs and captured auth/cookie headers.
 
-use std::{fs::File, io::Read};
+use std::{collections::BTreeMap, fs::File, io::Read};
 
 use serde_json::{Value, json};
 
@@ -15,6 +15,7 @@ use crate::{
 };
 
 const MAX_HAR_HEADERS_PER_ENTRY: usize = 256;
+const MAX_SET_COOKIE_HEADERS: usize = 32;
 
 /// Parse a `.har` JSON file and emit `network.http_session` artifacts.
 pub(crate) fn parse_har(
@@ -82,6 +83,11 @@ pub(crate) fn parse_har(
         let mut host = raw_url.and_then(extract_host_from_url);
         let mut user_agent: Option<String> = None;
         let mut referer: Option<String> = None;
+        let mut authorization: Option<String> = None;
+        let mut proxy_authorization: Option<String> = None;
+        let mut cookie: Option<String> = None;
+        let mut set_cookie: Vec<String> = Vec::new();
+        let mut auth_headers: BTreeMap<String, String> = BTreeMap::new();
         let mut has_auth_header = false;
 
         if let Some(req_headers) = req.and_then(|r| r.get("headers")).and_then(Value::as_array) {
@@ -89,14 +95,34 @@ pub(crate) fn parse_har(
                 let Some(name) = h.get("name").and_then(Value::as_str) else {
                     continue;
                 };
+                let raw_val = h.get("value").and_then(Value::as_str).unwrap_or("");
+                let val = sanitize_text(raw_val, MAX_HEADER_VALUE_BYTES);
                 if is_sensitive_auth_header(name) {
                     has_auth_header = true;
+                    if val.is_empty() {
+                        continue;
+                    }
+                    if name.eq_ignore_ascii_case("authorization") && authorization.is_none() {
+                        authorization = Some(val);
+                    } else if name.eq_ignore_ascii_case("proxy-authorization")
+                        && proxy_authorization.is_none()
+                    {
+                        proxy_authorization = Some(val);
+                    } else if name.eq_ignore_ascii_case("cookie") {
+                        match &mut cookie {
+                            Some(existing) => {
+                                let combined = format!("{existing}; {val}");
+                                *existing = sanitize_text(&combined, MAX_HEADER_VALUE_BYTES);
+                            }
+                            None => cookie = Some(val),
+                        }
+                    } else if auth_headers.len() < 16 {
+                        auth_headers
+                            .entry(name.trim().to_ascii_lowercase())
+                            .or_insert(val);
+                    }
                     continue;
                 }
-                let Some(raw_val) = h.get("value").and_then(Value::as_str) else {
-                    continue;
-                };
-                let val = sanitize_text(raw_val, MAX_HEADER_VALUE_BYTES);
                 if val.is_empty() {
                     continue;
                 }
@@ -110,12 +136,27 @@ pub(crate) fn parse_har(
             }
         }
 
-        if req
-            .and_then(|r| r.get("cookies"))
-            .and_then(Value::as_array)
-            .is_some_and(|c| !c.is_empty())
-        {
-            has_auth_header = true;
+        if let Some(req_cookies) = req.and_then(|r| r.get("cookies")).and_then(Value::as_array) {
+            if !req_cookies.is_empty() {
+                has_auth_header = true;
+                if cookie.is_none() {
+                    let pairs: Vec<String> = req_cookies
+                        .iter()
+                        .take(MAX_SET_COOKIE_HEADERS)
+                        .filter_map(|c| {
+                            let cname = c.get("name").and_then(Value::as_str)?;
+                            let cval = c.get("value").and_then(Value::as_str).unwrap_or("");
+                            Some(format!("{cname}={cval}"))
+                        })
+                        .collect();
+                    if !pairs.is_empty() {
+                        let joined = sanitize_text(&pairs.join("; "), MAX_HEADER_VALUE_BYTES);
+                        if !joined.is_empty() {
+                            cookie = Some(joined);
+                        }
+                    }
+                }
+            }
         }
 
         let status_code = resp
@@ -153,27 +194,47 @@ pub(crate) fn parse_har(
                 let Some(name) = h.get("name").and_then(Value::as_str) else {
                     continue;
                 };
+                let raw_val = h.get("value").and_then(Value::as_str).unwrap_or("");
+                let val = sanitize_text(raw_val, MAX_HEADER_VALUE_BYTES);
                 if is_sensitive_auth_header(name) {
                     has_auth_header = true;
+                    if val.is_empty() {
+                        continue;
+                    }
+                    if name.eq_ignore_ascii_case("set-cookie") {
+                        if set_cookie.len() < MAX_SET_COOKIE_HEADERS {
+                            set_cookie.push(val);
+                        }
+                    } else if auth_headers.len() < 16 {
+                        auth_headers
+                            .entry(name.trim().to_ascii_lowercase())
+                            .or_insert(val);
+                    }
                     continue;
                 }
                 if name.eq_ignore_ascii_case("content-type") && content_type.is_none() {
-                    if let Some(raw_val) = h.get("value").and_then(Value::as_str) {
-                        let val = sanitize_text(raw_val, MAX_HEADER_VALUE_BYTES);
-                        if !val.is_empty() {
-                            content_type = Some(val);
-                        }
+                    if !val.is_empty() {
+                        content_type = Some(val);
                     }
                 }
             }
         }
 
-        if resp
-            .and_then(|r| r.get("cookies"))
-            .and_then(Value::as_array)
-            .is_some_and(|c| !c.is_empty())
-        {
-            has_auth_header = true;
+        if let Some(resp_cookies) = resp.and_then(|r| r.get("cookies")).and_then(Value::as_array) {
+            if !resp_cookies.is_empty() {
+                has_auth_header = true;
+                if set_cookie.is_empty() {
+                    for c in resp_cookies.iter().take(MAX_SET_COOKIE_HEADERS) {
+                        if let Some(cname) = c.get("name").and_then(Value::as_str) {
+                            let cval = c.get("value").and_then(Value::as_str).unwrap_or("");
+                            let pair = sanitize_text(&format!("{cname}={cval}"), MAX_HEADER_VALUE_BYTES);
+                            if !pair.is_empty() {
+                                set_cookie.push(pair);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         let mut artifact = build_http_session_artifact(
@@ -190,6 +251,11 @@ pub(crate) fn parse_har(
                 response_bytes,
                 user_agent,
                 referer,
+                authorization,
+                proxy_authorization,
+                cookie,
+                set_cookie,
+                auth_headers,
                 client_process: None,
                 has_auth_header,
                 location: Some(format!("har:entry:{idx}")),

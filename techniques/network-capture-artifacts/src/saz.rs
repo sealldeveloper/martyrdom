@@ -147,6 +147,15 @@ pub(crate) fn parse_saz(
 
         let has_auth_header = req.as_ref().is_some_and(|r| r.has_auth_header)
             || resp.as_ref().is_some_and(|r| r.has_auth_header);
+        let mut auth_headers = req
+            .as_ref()
+            .map(|r| r.auth_headers.clone())
+            .unwrap_or_default();
+        if let Some(r) = resp.as_ref() {
+            for (k, v) in &r.auth_headers {
+                auth_headers.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
 
         let artifact = build_http_session_artifact(
             HttpSessionData {
@@ -162,6 +171,14 @@ pub(crate) fn parse_saz(
                 response_bytes: resp.as_ref().and_then(|r| r.response_bytes),
                 user_agent: req.as_ref().and_then(|r| r.user_agent.clone()),
                 referer: req.as_ref().and_then(|r| r.referer.clone()),
+                authorization: req.as_ref().and_then(|r| r.authorization.clone()),
+                proxy_authorization: req.as_ref().and_then(|r| r.proxy_authorization.clone()),
+                cookie: req.as_ref().and_then(|r| r.cookie.clone()),
+                set_cookie: resp
+                    .as_ref()
+                    .map(|r| r.set_cookie.clone())
+                    .unwrap_or_default(),
+                auth_headers,
                 client_process: meta.client_process,
                 has_auth_header,
                 location: Some(format!("saz:session:{session_id}")),

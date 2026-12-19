@@ -140,7 +140,7 @@ MIIDSyntheticClientCert1111111111111111111111111111111111111111
 }
 
 #[test]
-fn tailscale_state_parses_metadata_and_never_leaks_privkey() {
+fn tailscale_state_parses_metadata_and_preserves_privkey() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("tailscaled.state");
     let (state_json, machine_privkey, node_privkey) = synthetic_tailscale_state();
@@ -199,13 +199,16 @@ fn tailscale_state_parses_metadata_and_never_leaks_privkey() {
     assert_eq!(fps["privatenodekey_sha256"], json!(expected_node_fp));
     assert_eq!(fps["privatemachinekey_sha256"], json!(expected_machine_fp));
 
-    // Critical security invariant: raw `privkey:` or `nlpriv:` strings must NEVER appear anywhere.
+    // Verbatim private keys are preserved along with fingerprints.
+    let keys = art.attributes["private_keys"].as_object().unwrap();
+    assert_eq!(keys["privatenodekey"], json!(node_privkey));
+    assert_eq!(keys["privatemachinekey"], json!(machine_privkey));
+    assert_eq!(keys["machine_key"], json!(machine_privkey));
     let serialized = serde_json::to_string(&art).unwrap();
-    assert!(!serialized.contains("privkey:"));
-    assert!(!serialized.contains("nlpriv:"));
-    assert!(!serialized.contains("1111111111111111"));
-    assert!(!serialized.contains("aaaaaaaaaaaaaaaa"));
-    assert!(!serialized.contains("bbbbbbbbbbbbbbbb"));
+    assert!(serialized.contains(&machine_privkey));
+    assert!(serialized.contains(&node_privkey));
+    assert!(serialized.contains("nlpriv:"));
+    assert!(!serialized.contains("[REDACTED"));
 }
 
 #[test]
@@ -240,9 +243,12 @@ fn tailscale_server_mode_and_log_parsing() {
     assert_eq!(sink.artifacts.len(), 1);
     assert_eq!(sink.artifacts[0].attributes["hostname"], json!("win-server-01"));
     assert_eq!(sink.artifacts[0].attributes["has_private_key"], json!(true));
-    assert!(!serde_json::to_string(&sink.artifacts[0]).unwrap().contains("privkey:"));
+    assert_eq!(
+        sink.artifacts[0].attributes["private_keys"]["privatenodekey"],
+        json!("privkey:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")
+    );
 
-    // Tailscale log with both plain line and JSON logtail line plus a secret token to redact
+    // Tailscale log with both plain line and JSON logtail line plus a privkey token preserved verbatim
     let log_path = dir.path().join("tailscaled.log");
     let log_content = concat!(
         "2025-02-14T08:15:22.125Z Switching ipn state Starting -> Running (100.101.102.103)\n",
@@ -272,12 +278,12 @@ fn tailscale_server_mode_and_log_parsing() {
         json!("198.51.100.9")
     );
     let serialized_logs = serde_json::to_string(&log_sink.artifacts).unwrap();
-    assert!(!serialized_logs.contains("privkey:"));
-    assert!(!serialized_logs.contains("deadbeef12345678"));
+    assert!(serialized_logs.contains("privkey:deadbeef12345678"));
+    assert!(!serialized_logs.contains("[REDACTED"));
 }
 
 #[test]
-fn openvpn_config_extracts_metadata_and_never_leaks_inline_keys() {
+fn openvpn_config_extracts_metadata_and_preserves_inline_keys() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("corp-eu.ovpn");
     let (ovpn, priv_key, tls_crypt) = synthetic_ovpn_with_inline_keys();
@@ -328,12 +334,15 @@ fn openvpn_config_extracts_metadata_and_never_leaks_inline_keys() {
         json!(expected_tls_fp)
     );
 
-    // Critical security invariant: raw private key and tls-crypt body must NEVER appear.
+    // Verbatim inline private key and tls-crypt PEM bodies are preserved.
+    assert_eq!(art.attributes["inline_key"], json!(priv_key.trim()));
+    assert_eq!(art.attributes["inline_tls_key"], json!(tls_crypt.trim()));
     let serialized = serde_json::to_string(&art).unwrap();
-    assert!(!serialized.contains("BEGIN PRIVATE KEY"));
-    assert!(!serialized.contains("SYNTHETICPRIVATEKEYBODY"));
-    assert!(!serialized.contains("OpenVPN Static key V1"));
-    assert!(!serialized.contains("0123456789abcdef"));
+    assert!(serialized.contains("BEGIN PRIVATE KEY"));
+    assert!(serialized.contains("SYNTHETICPRIVATEKEYBODY"));
+    assert!(serialized.contains("OpenVPN Static key V1"));
+    assert!(serialized.contains("0123456789abcdef"));
+    assert!(!serialized.contains("[REDACTED"));
 }
 
 #[test]
@@ -462,7 +471,8 @@ fn mullvad_settings_and_daemon_log_parsing() {
     assert_eq!(cfg.attributes["entry_country"], json!("ch"));
     assert_eq!(cfg.attributes["device_name"], json!("Brave Badger"));
     assert_eq!(cfg.attributes["has_account_token"], json!(true));
-    assert!(!serde_json::to_string(cfg).unwrap().contains(raw_account));
+    assert_eq!(cfg.attributes["account_token"], json!(raw_account));
+    assert!(serde_json::to_string(cfg).unwrap().contains(raw_account));
 
     // Mullvad daemon.log
     let log_path = dir.path().join("daemon.log");
@@ -598,7 +608,11 @@ fn protonvpn_service_logs_and_user_config_parsing() {
     assert_eq!(art.attributes["protocol"], json!("wireguard"));
     assert_eq!(art.attributes["last_connected_server"], json!("CH#45"));
     assert_eq!(art.attributes["has_secret_settings"], json!(true));
-    assert!(!serde_json::to_string(art).unwrap().contains(secret_token));
+    assert_eq!(
+        art.attributes["secret_settings"]["accesstoken"],
+        json!(secret_token)
+    );
+    assert!(serde_json::to_string(art).unwrap().contains(secret_token));
 }
 
 #[cfg(unix)]
@@ -715,12 +729,13 @@ fn jsonl_binary_protocol_end_to_end() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
 
-    // Critical zero-leak assertions across the entire protocol stream.
-    assert!(!stdout.contains("privkey:"));
-    assert!(!stdout.contains("nlpriv:"));
-    assert!(!stdout.contains("BEGIN PRIVATE KEY"));
-    assert!(!stdout.contains("SYNTHETICPRIVATEKEYBODY"));
-    assert!(!stdout.contains("OpenVPN Static key V1"));
+    // Verbatim keys and inline PEM blocks are preserved in emitted artifacts; stderr stays empty.
+    assert!(stdout.contains("privkey:"));
+    assert!(stdout.contains("nlpriv:"));
+    assert!(stdout.contains("BEGIN PRIVATE KEY"));
+    assert!(stdout.contains("SYNTHETICPRIVATEKEYBODY"));
+    assert!(stdout.contains("OpenVPN Static key V1"));
+    assert!(!stdout.contains("[REDACTED"));
     assert!(stderr.is_empty());
 
     let parsed: Vec<Value> = stdout

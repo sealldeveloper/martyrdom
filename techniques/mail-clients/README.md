@@ -6,7 +6,7 @@
 
 ### Mozilla Thunderbird
 
-- `prefs.js`: extracts the allowlisted account/server/identity graph (`mail.account.*`, `mail.server.*`, and `mail.identity.*`). Preference keys containing password, OAuth, token, credential, secret, or authentication material are never emitted.
+- `prefs.js`: extracts the account/server/identity graph (`mail.account.*`, `mail.server.*`, and `mail.identity.*`) and emits all parsed mail preference values verbatim (bounded by `maxTextChars`), including password, OAuth, token, credential, secret, and authentication keys.
 - `global-messages-db.sqlite`: reads Gloda message, identity, and folder metadata with SQLite row provenance. WAL/SHM companions are copied into a private temporary directory when the coordinator stages them.
 - MBOX/MBX: parses bounded mboxrd messages and MIME attachments. Common extensionless Thunderbird mailboxes are accepted when the coordinator identifies them as `application/mbox` or an examiner selects/renames them with an MBOX extension. The manifest intentionally does **not** select every extensionless file below `Mail/` or `ImapMail/`, because doing so would stage arbitrary attachments and unrelated files.
 - `.msf`: maps the client/profile/account/folder and emits an explicit metadata-only warning. It does not pretend that the Mork index is the authoritative message body store.
@@ -45,7 +45,7 @@ Within one MBOX or SQLite input, duplicate Message-IDs are emitted once and all 
 - Network access is disabled.
 - Message bodies default to **off**. `includeBodies=true` enables bounded text/HTML fields; they remain marked `sensitive`. Body SHA-256 and character counts remain available when bodies are off.
 - DKIM, Authentication-Results, authorization, credential, token, and arbitrary headers are not emitted.
-- Attachment bytes and authentication material are never emitted.
+- Attachment bytes are never emitted. Parsed Thunderbird `mail.*` preferences are emitted verbatim (bounded by `maxTextChars`).
 - SQLite is copied and opened read-only with `query_only`, `trusted_schema=OFF`, a cancellation progress hook, row bounds, and text/blob omission.
 - Inputs must be allocated regular files when the coordinator supplies those metadata flags. Symlinks are rejected before reads/copies.
 - Decimal string fields are used for file sizes, row/message counts, offsets, and client-native integer state. Timestamp evidence retains raw value, epoch, unit, and normalized UTC only when conversion succeeds.

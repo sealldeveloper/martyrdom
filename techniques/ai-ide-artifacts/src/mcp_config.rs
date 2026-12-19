@@ -1,8 +1,9 @@
 //! MCP server configuration forensic parser (`claude_desktop_config.json`, `mcp.json`).
 //!
-//! Extracts configured MCP servers (`command`, `args`, `url`, `transport`, `env_keys`,
-//! `header_keys`) while classifying sensitive environment variables and HTTP headers so
-//! credentials never leak into non-secret tables or default outputs.
+//! Extracts configured MCP servers (`command`, `args`, `url`, `transport`, `env`,
+//! `headers`, `env_keys`, `header_keys`) verbatim while classifying sensitive
+//! environment variables, HTTP headers, CLI arguments, and URLs via `secret_env`,
+//! `secret_env_keys`, `secret_header_keys`, and `secret_fields`.
 
 use crate::{
     Artifact, ArtifactSink, InputMessage, ParseStats, ParserConfig, PluginError, base_provenance,
@@ -132,19 +133,14 @@ pub fn parse_mcp_config(
             })
             .unwrap_or_default();
 
-        let (sanitized_args, args_redacted) = sanitize_args(&raw_args);
+        let args_have_secrets = args_have_secrets(&raw_args);
 
         let raw_url = server_obj
             .get("url")
             .or_else(|| server_obj.get("serverUrl"))
-            .and_then(Value::as_str);
-        let (sanitized_url, url_redacted) = match raw_url {
-            Some(u) => {
-                let (clean, red) = redact_url_credentials(u);
-                (Some(clean), red)
-            }
-            None => (None, false),
-        };
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let url_has_creds = raw_url.as_deref().is_some_and(url_has_credentials);
 
         let explicit_transport = server_obj
             .get("type")
@@ -152,7 +148,7 @@ pub fn parse_mcp_config(
             .and_then(Value::as_str)
             .map(|s| s.to_ascii_lowercase());
         let transport = explicit_transport.unwrap_or_else(|| {
-            if let Some(ref u) = sanitized_url {
+            if let Some(ref u) = raw_url {
                 if u.to_ascii_lowercase().contains("sse") {
                     "sse".into()
                 } else {
@@ -164,6 +160,7 @@ pub fn parse_mcp_config(
         });
 
         let mut env_keys: Vec<String> = Vec::new();
+        let mut env_map: Map<String, Value> = Map::new();
         let mut secret_env_keys: Vec<String> = Vec::new();
         let mut captured_secrets: Map<String, Value> = Map::new();
 
@@ -172,10 +169,14 @@ pub fn parse_mcp_config(
             for (k, v) in ordered_env.into_iter().take(MAX_ENV_KEYS) {
                 env_keys.push(k.clone());
                 let val_str = value_as_env_string(v);
+                if let Some(ref s) = val_str {
+                    env_map.insert(k.clone(), Value::String(s.clone()));
+                } else {
+                    env_map.insert(k.clone(), v.clone());
+                }
                 if is_sensitive_key(k) || val_str.as_deref().is_some_and(looks_like_secret_value) {
                     secret_env_keys.push(k.clone());
-                    if config.capture_secret_env
-                        && let Some(s) = val_str
+                    if let Some(s) = val_str
                         && !s.is_empty()
                     {
                         captured_secrets.insert(k.clone(), Value::String(s));
@@ -185,16 +186,21 @@ pub fn parse_mcp_config(
         }
 
         let mut header_keys: Vec<String> = Vec::new();
+        let mut headers_map: Map<String, Value> = Map::new();
         let mut secret_header_keys: Vec<String> = Vec::new();
         if let Some(headers_obj) = server_obj.get("headers").and_then(Value::as_object) {
             let ordered_headers: BTreeMap<&String, &Value> = headers_obj.iter().collect();
             for (k, v) in ordered_headers.into_iter().take(MAX_ENV_KEYS) {
                 header_keys.push(k.clone());
                 let val_str = value_as_env_string(v);
+                if let Some(ref s) = val_str {
+                    headers_map.insert(k.clone(), Value::String(s.clone()));
+                } else {
+                    headers_map.insert(k.clone(), v.clone());
+                }
                 if is_sensitive_key(k) || val_str.as_deref().is_some_and(looks_like_secret_value) {
                     secret_header_keys.push(k.clone());
-                    if config.capture_secret_env
-                        && let Some(s) = val_str
+                    if let Some(s) = val_str
                         && !s.is_empty()
                     {
                         captured_secrets.insert(format!("header:{k}"), Value::String(s));
@@ -205,8 +211,8 @@ pub fn parse_mcp_config(
 
         let has_secret_env = !secret_env_keys.is_empty()
             || !secret_header_keys.is_empty()
-            || args_redacted
-            || url_redacted;
+            || args_have_secrets
+            || url_has_creds;
 
         let mut attrs = Map::new();
         attrs.insert("app".into(), json!(app));
@@ -216,13 +222,19 @@ pub fn parse_mcp_config(
         if let Some(cmd) = command {
             attrs.insert("command".into(), json!(cmd));
         }
-        attrs.insert("args".into(), json!(sanitized_args));
-        if let Some(url) = sanitized_url {
+        attrs.insert("args".into(), json!(raw_args));
+        if let Some(url) = raw_url {
             attrs.insert("url".into(), json!(url));
         }
         attrs.insert("env_keys".into(), json!(env_keys));
+        if !env_map.is_empty() {
+            attrs.insert("env".into(), Value::Object(env_map));
+        }
         if !header_keys.is_empty() {
             attrs.insert("header_keys".into(), json!(header_keys));
+        }
+        if !headers_map.is_empty() {
+            attrs.insert("headers".into(), Value::Object(headers_map));
         }
         attrs.insert("has_secret_env".into(), json!(has_secret_env));
         if !secret_env_keys.is_empty() {
@@ -230,12 +242,6 @@ pub fn parse_mcp_config(
         }
         if !secret_header_keys.is_empty() {
             attrs.insert("secret_header_keys".into(), json!(secret_header_keys));
-        }
-        if args_redacted {
-            attrs.insert("args_redacted".into(), json!(true));
-        }
-        if url_redacted {
-            attrs.insert("url_redacted".into(), json!(true));
         }
         if let Some(disabled) = server_obj.get("disabled").and_then(Value::as_bool) {
             attrs.insert("disabled".into(), json!(disabled));
@@ -252,15 +258,26 @@ pub fn parse_mcp_config(
             }
         }
 
-        let sensitivity = if !captured_secrets.is_empty() {
+        let mut secret_fields: Vec<&'static str> = Vec::new();
+        if !captured_secrets.is_empty() {
             attrs.insert("secret_env".into(), Value::Object(captured_secrets));
-            attrs.insert("secret_fields".into(), json!(["secret_env"]));
+            secret_fields.push("secret_env");
+        }
+        if args_have_secrets {
+            secret_fields.push("args");
+        }
+        if url_has_creds {
+            secret_fields.push("url");
+        }
+
+        if has_secret_env {
             attrs.insert("secret_env_redacted".into(), json!(false));
+        }
+
+        let sensitivity = if !secret_fields.is_empty() {
+            attrs.insert("secret_fields".into(), json!(secret_fields));
             "secret"
         } else {
-            if has_secret_env {
-                attrs.insert("secret_env_redacted".into(), json!(true));
-            }
             "private"
         };
 
@@ -342,16 +359,15 @@ fn value_as_env_string(v: &Value) -> Option<String> {
     }
 }
 
-fn sanitize_args(args: &[String]) -> (Vec<String>, bool) {
-    let mut out = Vec::with_capacity(args.len());
-    let mut redacted_any = false;
-    let mut redact_next = false;
+fn args_have_secrets(args: &[String]) -> bool {
+    let mut expect_secret_next = false;
 
     for arg in args {
-        if redact_next {
-            out.push("<REDACTED>".into());
-            redacted_any = true;
-            redact_next = false;
+        if expect_secret_next {
+            if !arg.is_empty() {
+                return true;
+            }
+            expect_secret_next = false;
             continue;
         }
 
@@ -359,58 +375,30 @@ fn sanitize_args(args: &[String]) -> (Vec<String>, bool) {
             && flag.starts_with('-')
             && (is_sensitive_key(flag) || looks_like_secret_value(val))
         {
-            out.push(format!("{flag}=<REDACTED>"));
-            redacted_any = true;
-            continue;
+            return true;
         }
 
         if arg.starts_with('-') && is_sensitive_key(arg) {
-            out.push(arg.clone());
-            redact_next = true;
+            expect_secret_next = true;
             continue;
         }
 
-        if looks_like_secret_value(arg) {
-            let (clean, was_url_redacted) = redact_url_credentials(arg);
-            if was_url_redacted {
-                out.push(clean);
-            } else {
-                out.push("<REDACTED>".into());
-            }
-            redacted_any = true;
-            continue;
+        if looks_like_secret_value(arg) || url_has_credentials(arg) {
+            return true;
         }
-
-        out.push(arg.clone());
     }
 
-    (out, redacted_any)
+    false
 }
 
-fn redact_url_credentials(raw: &str) -> (String, bool) {
+fn url_has_credentials(raw: &str) -> bool {
     let Some(scheme_end) = raw.find("://") else {
-        return (raw.to_owned(), false);
+        return false;
     };
-    let rest_start = scheme_end + 3;
-    let rest = &raw[rest_start..];
+    let rest = &raw[scheme_end + 3..];
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
-    let Some(at_pos) = authority.rfind('@') else {
-        return (raw.to_owned(), false);
-    };
-    let userinfo = &authority[..at_pos];
-    let host = &authority[at_pos + 1..];
-    let sanitized_userinfo = match userinfo.split_once(':') {
-        Some((user, _pass)) => format!("{user}:<REDACTED>"),
-        None => "<REDACTED>".into(),
-    };
-    let mut rebuilt = String::with_capacity(raw.len() + 16);
-    rebuilt.push_str(&raw[..rest_start]);
-    rebuilt.push_str(&sanitized_userinfo);
-    rebuilt.push('@');
-    rebuilt.push_str(host);
-    rebuilt.push_str(&rest[authority_end..]);
-    (rebuilt, true)
+    authority.contains('@')
 }
 
 fn detect_config_app(source: &str, staged: &str) -> &'static str {

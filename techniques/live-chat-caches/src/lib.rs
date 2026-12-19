@@ -47,6 +47,7 @@ pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 16 * 1024;
 pub const HARD_MAX_MESSAGE_BYTES: usize = 16 * 1024;
 pub const MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SHORT_FIELD_BYTES: usize = 1_024;
+const MAX_TOKEN_FIELD_BYTES: usize = 4_096;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InputMessage {
@@ -286,6 +287,11 @@ pub struct ExtractedAccount {
     pub workspace_or_homeserver: Option<String>,
     pub device_id: Option<String>,
     pub has_auth_token: bool,
+    pub auth_token: Option<String>,
+    pub refresh_token: Option<String>,
+    pub auth_cookie: Option<String>,
+    pub crypto_pickle_key: Option<String>,
+    pub additional_auth_tokens: Vec<String>,
     pub timestamp: Option<String>,
     pub os_metadata: Option<Value>,
     pub build_metadata: Option<Value>,
@@ -806,6 +812,43 @@ fn build_account_artifact(
     );
     attrs.insert("device_id".into(), opt_sanitized(acct.device_id, 256));
     attrs.insert("has_auth_token".into(), Value::Bool(acct.has_auth_token));
+    if let Some(tok) = acct.auth_token {
+        let clean = sanitize_short(&tok, MAX_TOKEN_FIELD_BYTES);
+        if !clean.is_empty() {
+            attrs.insert("auth_token".into(), Value::String(clean));
+        }
+    }
+    if let Some(tok) = acct.refresh_token {
+        let clean = sanitize_short(&tok, MAX_TOKEN_FIELD_BYTES);
+        if !clean.is_empty() {
+            attrs.insert("refresh_token".into(), Value::String(clean));
+        }
+    }
+    if let Some(cookie) = acct.auth_cookie {
+        let clean = sanitize_short(&cookie, MAX_TOKEN_FIELD_BYTES);
+        if !clean.is_empty() {
+            attrs.insert("auth_cookie".into(), Value::String(clean));
+        }
+    }
+    if let Some(key) = acct.crypto_pickle_key {
+        let clean = sanitize_short(&key, MAX_TOKEN_FIELD_BYTES);
+        if !clean.is_empty() {
+            attrs.insert("crypto_pickle_key".into(), Value::String(clean));
+        }
+    }
+    if !acct.additional_auth_tokens.is_empty() {
+        let extras: Vec<Value> = acct
+            .additional_auth_tokens
+            .into_iter()
+            .take(16)
+            .map(|t| sanitize_short(&t, MAX_TOKEN_FIELD_BYTES))
+            .filter(|t| !t.is_empty())
+            .map(Value::String)
+            .collect();
+        if !extras.is_empty() {
+            attrs.insert("additional_auth_tokens".into(), Value::Array(extras));
+        }
+    }
     attrs.insert(
         "timestamp".into(),
         ts_clean.clone().map_or(Value::Null, Value::String),
@@ -902,14 +945,11 @@ fn build_channel_artifact(
 
 fn sanitize_json_value(v: Value) -> Value {
     match v {
-        Value::String(s) => Value::String(sanitize_short(&s, 512)),
+        Value::String(s) => Value::String(sanitize_short(&s, MAX_TOKEN_FIELD_BYTES)),
         Value::Array(items) => Value::Array(items.into_iter().take(32).map(sanitize_json_value).collect()),
         Value::Object(map) => {
             let mut out = Map::new();
             for (k, val) in map {
-                if redact::is_sensitive_token_key(&k) {
-                    continue;
-                }
                 out.insert(sanitize_short(&k, 128), sanitize_json_value(val));
             }
             Value::Object(out)

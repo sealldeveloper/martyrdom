@@ -1,12 +1,13 @@
 //! Offline ProtonVPN `app-logs.txt`, `service-logs.txt`, `*.log`, and `user.config` parser.
 //!
-//! Security invariant: authentication tokens, passwords, and private keys present in
-//! `user.config` or logs are NEVER emitted in artifact attributes, errors, or logs.
+//! Preserves authentication tokens, passwords, and private keys present in `user.config`
+//! or logs verbatim within bounded field lengths.
 
 use crate::{
-    Artifact, ArtifactSink, ParseStats, PluginError, build_event_artifact, build_provenance,
-    check_cancelled, extract_first_ip_and_port, opt_str, push_unique, read_bounded_line,
-    sanitize_log_message, sha256_hex, time::parse_leading_timestamp,
+    Artifact, ArtifactSink, MAX_SECRET_CHARS, ParseStats, PluginError, bound_text,
+    build_event_artifact, build_provenance, check_cancelled, extract_first_ip_and_port, opt_str,
+    push_unique, read_bounded_line, sanitize_log_message, sha256_hex,
+    time::parse_leading_timestamp,
 };
 use serde_json::{Map, Value, json};
 use std::{
@@ -16,7 +17,6 @@ use std::{
     path::Path,
     sync::atomic::AtomicBool,
 };
-use zeroize::Zeroizing;
 
 const MAX_XML_SETTINGS: usize = 2048;
 
@@ -109,6 +109,7 @@ pub fn parse_user_config(
     let mut custom_dns: Vec<String> = Vec::new();
     let mut has_private_key = false;
     let mut has_secret_settings = false;
+    let mut secret_settings: BTreeMap<String, String> = BTreeMap::new();
     let mut secret_fingerprints: BTreeMap<String, String> = BTreeMap::new();
 
     for (name, raw_val) in settings {
@@ -120,14 +121,15 @@ pub fn parse_user_config(
         }
 
         if is_sensitive_setting(&nl) {
-            let secret = Zeroizing::new(val.to_owned());
             has_secret_settings = true;
             if nl.contains("private") && nl.contains("key") {
                 has_private_key = true;
             }
+            let base_key = sanitize_setting_key(&nl);
+            secret_settings.insert(base_key.clone(), bound_text(val, MAX_SECRET_CHARS));
             secret_fingerprints.insert(
-                format!("{}_sha256", sanitize_setting_key(&nl)),
-                sha256_hex(secret.as_bytes()),
+                format!("{base_key}_sha256"),
+                sha256_hex(val.as_bytes()),
             );
             continue;
         }
@@ -201,6 +203,9 @@ pub fn parse_user_config(
         attrs.insert("custom_dns_servers".into(), json!(custom_dns));
     }
     attrs.insert("has_secret_settings".into(), json!(has_secret_settings));
+    if !secret_settings.is_empty() {
+        attrs.insert("secret_settings".into(), json!(secret_settings));
+    }
     if !secret_fingerprints.is_empty() {
         attrs.insert(
             "secret_setting_fingerprints".into(),

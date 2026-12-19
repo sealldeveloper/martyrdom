@@ -1,13 +1,13 @@
 //! Offline OpenVPN configuration (`*.ovpn`, `*.conf`) and connection log (`openvpn*.log`) parser.
 //!
-//! Security invariant: inline `<key>`, `<tls-auth>`, `<tls-crypt>`, `<tls-crypt-v2>`,
-//! `<secret>`, and `<pkcs12>` block bodies are buffered in `Zeroizing` memory solely to
-//! compute SHA-256 fingerprints and are NEVER emitted in artifact attributes, errors, or logs.
+//! Preserves inline `<ca>`, `<cert>`, `<key>`, `<tls-auth>`, `<tls-crypt>`, `<tls-crypt-v2>`,
+//! `<secret>`, and `<pkcs12>` block bodies verbatim (within bounded limits) along with
+//! SHA-256 fingerprints.
 
 use crate::{
-    Artifact, ArtifactSink, ParseStats, PluginError, build_event_artifact, build_provenance,
-    check_cancelled, extract_first_ip_and_port, opt_str, push_unique, read_bounded_line,
-    sanitize_log_message, sha256_hex, time::parse_leading_timestamp,
+    Artifact, ArtifactSink, ParseStats, PluginError, bound_text, build_event_artifact,
+    build_provenance, check_cancelled, extract_first_ip_and_port, opt_str, push_unique,
+    read_bounded_line, sanitize_log_message, sha256_hex, time::parse_leading_timestamp,
 };
 use serde_json::{Map, Value, json};
 use std::{
@@ -17,10 +17,10 @@ use std::{
     path::Path,
     sync::atomic::AtomicBool,
 };
-use zeroize::Zeroizing;
 
 const MAX_CONFIG_LINES: usize = 32_768;
 const MAX_INLINE_BLOCK_BYTES: usize = 2 * 1024 * 1024;
+const MAX_INLINE_EMIT_CHARS: usize = 64 * 1024;
 const MAX_REMOTES: usize = 256;
 const MAX_ROUTES: usize = 512;
 
@@ -74,10 +74,15 @@ pub fn parse_config_file(
     let mut inline_cert_sha256: Option<String> = None;
     let mut inline_key_sha256: Option<String> = None;
     let mut inline_tls_key_sha256: Option<String> = None;
+    let mut inline_ca: Option<String> = None;
+    let mut inline_cert: Option<String> = None;
+    let mut inline_key: Option<String> = None;
+    let mut inline_tls_key: Option<String> = None;
+    let mut inline_pkcs12: Option<String> = None;
     let mut inline_tls_key_types: Vec<String> = Vec::new();
 
     let mut active_tag: Option<String> = None;
-    let mut block_buf = Zeroizing::new(String::new());
+    let mut block_buf = String::new();
     let mut directive_count: usize = 0;
     let mut warnings: u64 = 0;
 
@@ -99,23 +104,34 @@ pub fn parse_config_file(
                 } else {
                     Some(sha256_hex(normalized.as_bytes()))
                 };
+                let body_val = if normalized.is_empty() {
+                    None
+                } else {
+                    Some(bound_text(&normalized, MAX_INLINE_EMIT_CHARS))
+                };
                 match tag.as_str() {
                     "ca" => {
                         has_inline_ca = true;
                         inline_ca_sha256 = fp;
+                        inline_ca = body_val;
                     }
                     "cert" => {
                         has_inline_cert = true;
                         inline_cert_sha256 = fp;
+                        inline_cert = body_val;
                     }
                     "key" => {
                         has_inline_key = true;
                         inline_key_sha256 = fp;
+                        inline_key = body_val;
                     }
                     "tls-auth" | "tls-crypt" | "tls-crypt-v2" | "secret" => {
                         has_inline_tls_key = true;
                         if inline_tls_key_sha256.is_none() {
                             inline_tls_key_sha256 = fp;
+                        }
+                        if inline_tls_key.is_none() {
+                            inline_tls_key = body_val;
                         }
                         push_unique(&mut inline_tls_key_types, tag.clone());
                     }
@@ -123,6 +139,9 @@ pub fn parse_config_file(
                         has_inline_pkcs12 = true;
                         if inline_key_sha256.is_none() {
                             inline_key_sha256 = fp;
+                        }
+                        if inline_pkcs12.is_none() {
+                            inline_pkcs12 = body_val;
                         }
                     }
                     _ => {}
@@ -420,6 +439,21 @@ pub fn parse_config_file(
         "inline_tls_key_sha256".into(),
         opt_str(inline_tls_key_sha256.as_deref()),
     );
+    if let Some(ref body) = inline_ca {
+        attrs.insert("inline_ca".into(), json!(body));
+    }
+    if let Some(ref body) = inline_cert {
+        attrs.insert("inline_cert".into(), json!(body));
+    }
+    if let Some(ref body) = inline_key {
+        attrs.insert("inline_key".into(), json!(body));
+    }
+    if let Some(ref body) = inline_tls_key {
+        attrs.insert("inline_tls_key".into(), json!(body));
+    }
+    if let Some(ref body) = inline_pkcs12 {
+        attrs.insert("inline_pkcs12".into(), json!(body));
+    }
     if !inline_tls_key_types.is_empty() {
         attrs.insert("inline_tls_key_types".into(), json!(inline_tls_key_types));
     }
@@ -651,9 +685,9 @@ fn parse_open_inline_tag(trimmed: &str) -> Option<String> {
     }
 }
 
-fn normalize_block_for_hash(raw: &str) -> Zeroizing<String> {
+fn normalize_block_for_hash(raw: &str) -> String {
     let normalized = raw.replace("\r\n", "\n");
-    Zeroizing::new(normalized.trim().to_owned())
+    normalized.trim().to_owned()
 }
 
 /// Split an OpenVPN directive line into tokens respecting single/double quotes and inline `#`/`;` comments.

@@ -47,21 +47,25 @@ fn parse(path: &std::path::Path, source: &str) -> CollectingSink {
 }
 
 #[test]
-fn parses_accounts_without_reading_credentials() {
+fn parses_accounts_preserving_credentials_and_extras() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("accounts.db");
     let db = Connection::open(&path).unwrap();
-    db.execute_batch("CREATE TABLE accounts (_id INTEGER PRIMARY KEY,name TEXT,type TEXT,password TEXT,previous_name TEXT,last_password_entry_time_millis_epoch INTEGER);CREATE TABLE authtokens(accounts_id INTEGER,type TEXT,authtoken TEXT);INSERT INTO accounts VALUES(1,'alice@example.test','com.example','super-secret','old@example.test',1700000000123);INSERT INTO authtokens VALUES(1,'full','token-secret');").unwrap();
+    db.execute_batch("CREATE TABLE accounts (_id INTEGER PRIMARY KEY,name TEXT,type TEXT,password TEXT,previous_name TEXT,last_password_entry_time_millis_epoch INTEGER);CREATE TABLE authtokens(accounts_id INTEGER,type TEXT,authtoken TEXT);CREATE TABLE extras(accounts_id INTEGER,key TEXT,value TEXT);INSERT INTO accounts VALUES(1,'alice@example.test','com.example','super-secret','old@example.test',1700000000123);INSERT INTO authtokens VALUES(1,'full','token-secret');INSERT INTO extras VALUES(1,'oauth_scope','read-mail');").unwrap();
     drop(db);
     let sink = parse(&path, "data/system/users/0/accounts.db");
     assert_eq!(sink.artifacts.len(), 1);
     let artifact = &sink.artifacts[0];
     assert_eq!(artifact.artifact_type, "mobile.account");
     assert_eq!(artifact.attributes["account_name"], "alice@example.test");
-    let encoded = serde_json::to_string(artifact).unwrap();
-    assert!(!encoded.contains("super-secret"));
-    assert!(!encoded.contains("token-secret"));
-    assert_eq!(artifact.attributes["credential_material_redacted"], true);
+    assert_eq!(artifact.attributes["password"], "super-secret");
+    assert_eq!(artifact.attributes["authtokens"][0]["type"], "full");
+    assert_eq!(
+        artifact.attributes["authtokens"][0]["authtoken"],
+        "token-secret"
+    );
+    assert_eq!(artifact.attributes["extras"]["oauth_scope"], "read-mail");
+    assert_eq!(artifact.attributes["credential_material_redacted"], false);
     assert_eq!(
         artifact.timestamp.as_deref(),
         Some("2023-11-14T22:13:20.123Z")
@@ -128,13 +132,15 @@ fn wifi_xml_spans_cover_only_complete_network_elements() {
         let source = &artifact.provenance;
         assert_eq!(source.byte_offset, Some(xml.find(expected).unwrap() as u64));
         assert_eq!(source.byte_length, Some(expected.len() as u64));
-        assert_eq!(artifact.attributes["credential_material_redacted"], true);
-        assert!(!serde_json::to_string(artifact).unwrap().contains("hidden-"));
+        assert_eq!(artifact.attributes["credential_material_redacted"], false);
     }
+    assert_eq!(sink.artifacts[0].attributes["password"], "hidden-one");
+    assert_eq!(sink.artifacts[0].attributes["pre_shared_key"], "hidden-two");
+    assert_eq!(sink.artifacts[1].attributes["wep_key"], "hidden-three");
 }
 
 #[test]
-fn parses_wifi_and_packages_while_redacting_secrets() {
+fn parses_wifi_and_packages_preserving_credentials() {
     let temp = TempDir::new().unwrap();
     let wifi = temp.path().join("WifiConfigStore.xml");
     fs::copy(fixture("WifiConfigStore.xml"), &wifi).unwrap();
@@ -142,15 +148,14 @@ fn parses_wifi_and_packages_while_redacting_secrets() {
     assert_eq!(sink.artifacts.len(), 1);
     let artifact = &sink.artifacts[0];
     assert_eq!(artifact.attributes["ssid"], "Lab WiFi");
-    assert_eq!(artifact.attributes["credential_material_redacted"], true);
+    assert_eq!(artifact.attributes["credential_material_redacted"], false);
+    assert_eq!(
+        artifact.attributes["pre_shared_key"],
+        "fixture-secret-must-not-emit"
+    );
     assert_eq!(
         artifact.timestamp.as_deref(),
         Some("2023-11-14T22:13:20.123Z")
-    );
-    assert!(
-        !serde_json::to_string(artifact)
-            .unwrap()
-            .contains("fixture-secret-must-not-emit")
     );
 
     let supplicant = temp.path().join("wpa_supplicant.conf");
@@ -161,12 +166,11 @@ fn parses_wifi_and_packages_while_redacting_secrets() {
     assert_eq!(sink.artifacts[0].provenance.byte_length, None);
     assert_eq!(
         sink.artifacts[0].attributes["credential_material_redacted"],
-        true
+        false
     );
-    assert!(
-        !serde_json::to_string(&sink.artifacts[0])
-            .unwrap()
-            .contains("fixture-secret-must-not-emit")
+    assert_eq!(
+        sink.artifacts[0].attributes["pre_shared_key"],
+        "fixture-secret-must-not-emit"
     );
 
     let packages = temp.path().join("packages.xml");

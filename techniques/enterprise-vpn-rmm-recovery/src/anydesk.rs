@@ -1,8 +1,8 @@
 //! AnyDesk configuration (`service.conf`, `system.conf`, `user.conf`) and log
 //! (`connection_trace.txt`, `ad.trace`) forensic parsers.
 //!
-//! Security invariant: `ad.security.pwd_hash` and `ad.security.pwd_salt` are NEVER emitted
-//! in artifact attributes, errors, or logs. Only presence booleans are recorded.
+//! Preserves `ad.security.pwd_hash` and `ad.security.pwd_salt` verbatim (within bounded
+//! field lengths) along with presence booleans.
 
 use crate::{
     Artifact, ArtifactSink, ParseStats, PluginError, build_provenance, check,
@@ -33,6 +33,8 @@ pub fn parse_conf(
     let mut alias: Option<String> = None;
     let mut password_hash_present = false;
     let mut password_salt_present = false;
+    let mut pwd_hash: Option<String> = None;
+    let mut pwd_salt: Option<String> = None;
     let mut interactive_access: Option<String> = None;
     let mut acl_entries: Vec<String> = Vec::new();
     let mut recent_peers: Vec<String> = Vec::new();
@@ -73,11 +75,13 @@ pub fn parse_conf(
             "ad.security.pwd_hash" => {
                 if !val.is_empty() {
                     password_hash_present = true;
+                    pwd_hash = Some(sanitize_log_message(val));
                 }
             }
             "ad.security.pwd_salt" => {
                 if !val.is_empty() {
                     password_salt_present = true;
+                    pwd_salt = Some(sanitize_log_message(val));
                 }
             }
             "ad.security.interactive_access" => {
@@ -119,6 +123,12 @@ pub fn parse_conf(
     );
     attrs.insert("password_hash_present".into(), json!(password_hash_present));
     attrs.insert("password_salt_present".into(), json!(password_salt_present));
+    if let Some(ref h) = pwd_hash {
+        attrs.insert("pwd_hash".into(), json!(h));
+    }
+    if let Some(ref s) = pwd_salt {
+        attrs.insert("pwd_salt".into(), json!(s));
+    }
     attrs.insert(
         "interactive_access".into(),
         opt_str(interactive_access.as_deref()),

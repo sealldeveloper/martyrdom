@@ -3,7 +3,7 @@
 //! - `discord/settings.json` (desktop client profile metadata)
 //! - `discord/Local Storage/leveldb/CURRENT` (`SelectedChannelStore`, `UserStore`, `GuildStore`,
 //!   `DraftStore`, `MultiAccountStore`, `RecentMentions`, `user_id_cache`, `email_cache`,
-//!   token presence detection with ZERO raw token emission)
+//!   and auth token extraction)
 //! - Discord API JSON payloads from Chromium HTTP cache (`/api/v9/channels/.../messages`,
 //!   `/api/v9/users/@me`, channels, guilds) with Discord Snowflake UTC timestamp derivation.
 
@@ -63,9 +63,7 @@ pub fn parse_sentry_scope_json(
     let mut build_map = Map::new();
     if let Some(app_ctx) = contexts.and_then(|c| c.get("app")).and_then(Value::as_object) {
         for (k, v) in app_ctx {
-            if !is_sensitive_token_key(k) {
-                build_map.insert(k.clone(), v.clone());
-            }
+            build_map.insert(k.clone(), v.clone());
         }
     }
     if let Some(t) = tags {
@@ -114,7 +112,8 @@ pub fn parse_sentry_scope_json(
         .or_else(|| first_timestamp(scope, &["timestamp", "date"]))
         .or_else(|| account_id.as_deref().and_then(discord_snowflake_to_utc));
 
-    let has_auth_token = object_has_token_recursive(obj, 0);
+    let auth_token = extract_token_recursive(obj, 0);
+    let has_auth_token = auth_token.is_some();
 
     let mut out = ParsedOutput::default();
     if account_id.is_some()
@@ -133,6 +132,11 @@ pub fn parse_sentry_scope_json(
                 workspace_or_homeserver: release_channel,
                 device_id,
                 has_auth_token,
+                auth_token,
+                refresh_token: None,
+                auth_cookie: None,
+                crypto_pickle_key: None,
+                additional_auth_tokens: Vec::new(),
                 timestamp,
                 os_metadata,
                 build_metadata,
@@ -178,7 +182,8 @@ pub fn parse_settings_json(
         }
     }
 
-    let has_auth_token = object_has_token_recursive(obj, 0);
+    let auth_token = extract_token_recursive(obj, 0);
+    let has_auth_token = auth_token.is_some();
     let timestamp = account_id.as_deref().and_then(discord_snowflake_to_utc);
 
     let mut out = ParsedOutput::default();
@@ -192,6 +197,11 @@ pub fn parse_settings_json(
             workspace_or_homeserver: release_channel,
             device_id: None,
             has_auth_token,
+            auth_token,
+            refresh_token: None,
+            auth_cookie: None,
+            crypto_pickle_key: None,
+            additional_auth_tokens: Vec::new(),
             timestamp,
             os_metadata: None,
             build_metadata: if build_map.is_empty() {
@@ -213,7 +223,8 @@ struct DiscordLdbState {
     local_user_id: Option<String>,
     local_email: Option<String>,
     any_auth_token: bool,
-    token_user_ids: HashSet<String>,
+    local_auth_token: Option<String>,
+    user_tokens: HashMap<String, String>,
     guilds: HashMap<String, String>,
     channels: HashMap<String, (Option<String>, Option<String>)>,
     accounts: HashMap<String, ExtractedAccount>,
@@ -222,7 +233,6 @@ struct DiscordLdbState {
 }
 
 /// Parse Discord Desktop `Local Storage/leveldb` entries.
-/// NEVER emits raw Discord auth tokens; sets `has_auth_token: true` only.
 pub fn parse_discord_leveldb(
     entries: &[LevelDbEntry],
     config: &ParseConfig,
@@ -232,7 +242,7 @@ pub fn parse_discord_leveldb(
     let mut state = DiscordLdbState::default();
     let mut out = ParsedOutput::default();
 
-    // Pass 1: collect identity, token-presence flags, guilds, and channels.
+    // Pass 1: collect identity, auth tokens, guilds, and channels.
     let mut decoded_entries: Vec<(&LevelDbEntry, String, Option<String>, Vec<Value>)> = Vec::new();
 
     for entry in entries {
@@ -242,12 +252,12 @@ pub fn parse_discord_leveldb(
         let str_val = decode_chromium_string(&entry.value);
         let json_vals = decode_entry_json_values(&entry.value);
 
-        // Token keys: NEVER store or emit the token value; only record presence & safe user_id keys!
         if key_lower == "token" || key_lower == "auth_token" || key_lower == "access_token" {
             if let Some(ref s) = str_val {
-                let unquoted = s.trim().trim_matches('"');
+                let unquoted = s.trim().trim_matches('"').trim();
                 if !unquoted.is_empty() && unquoted != "null" {
                     state.any_auth_token = true;
+                    state.local_auth_token = Some(unquoted.to_owned());
                 }
             } else if !entry.value.is_empty() {
                 state.any_auth_token = true;
@@ -258,13 +268,14 @@ pub fn parse_discord_leveldb(
             for val in &json_vals {
                 if let Some(map) = val.as_object() {
                     for (uid, tok) in map {
-                        let non_empty = tok
-                            .as_str()
-                            .is_some_and(|s| !s.trim().is_empty() && s.trim() != "null");
-                        if non_empty {
-                            state.any_auth_token = true;
-                            if looks_like_snowflake(uid) {
-                                state.token_user_ids.insert(uid.clone());
+                        if let Some(tok_str) = tok.as_str().map(str::trim) {
+                            if !tok_str.is_empty() && tok_str != "null" {
+                                state.any_auth_token = true;
+                                if looks_like_snowflake(uid) {
+                                    state.user_tokens.insert(uid.clone(), tok_str.to_owned());
+                                } else if state.local_auth_token.is_none() {
+                                    state.local_auth_token = Some(tok_str.to_owned());
+                                }
                             }
                         }
                     }
@@ -393,7 +404,7 @@ pub fn parse_discord_leveldb(
         }
     }
 
-    // Reconcile local user_id_cache, email_cache, and token presence flags.
+    // Reconcile local user_id_cache, email_cache, and extracted auth tokens.
     if let Some(ref uid) = state.local_user_id {
         let entry = state.accounts.entry(uid.clone()).or_insert_with(|| ExtractedAccount {
             app: ChatApp::Discord,
@@ -404,6 +415,11 @@ pub fn parse_discord_leveldb(
             workspace_or_homeserver: Some("discord.com".into()),
             device_id: None,
             has_auth_token: false,
+            auth_token: None,
+            refresh_token: None,
+            auth_cookie: None,
+            crypto_pickle_key: None,
+            additional_auth_tokens: Vec::new(),
             timestamp: discord_snowflake_to_utc(uid),
             os_metadata: None,
             build_metadata: None,
@@ -414,12 +430,15 @@ pub fn parse_discord_leveldb(
         if entry.email.is_none() {
             entry.email = state.local_email.clone();
         }
-        if state.any_auth_token || state.token_user_ids.contains(uid) {
+        if state.any_auth_token || state.user_tokens.contains_key(uid) {
             entry.has_auth_token = true;
+        }
+        if let Some(ref tok) = state.local_auth_token {
+            record_account_token(entry, tok.clone());
         }
     }
 
-    for uid in &state.token_user_ids {
+    for (uid, tok) in &state.user_tokens {
         let entry = state.accounts.entry(uid.clone()).or_insert_with(|| ExtractedAccount {
             app: ChatApp::Discord,
             account_id: Some(uid.clone()),
@@ -429,6 +448,11 @@ pub fn parse_discord_leveldb(
             workspace_or_homeserver: Some("discord.com".into()),
             device_id: None,
             has_auth_token: true,
+            auth_token: None,
+            refresh_token: None,
+            auth_cookie: None,
+            crypto_pickle_key: None,
+            additional_auth_tokens: Vec::new(),
             timestamp: discord_snowflake_to_utc(uid),
             os_metadata: None,
             build_metadata: None,
@@ -437,6 +461,7 @@ pub fn parse_discord_leveldb(
             cache_url: None,
         });
         entry.has_auth_token = true;
+        record_account_token(entry, tok.clone());
     }
 
     if state.any_auth_token {
@@ -451,6 +476,11 @@ pub fn parse_discord_leveldb(
                     workspace_or_homeserver: Some("discord.com".into()),
                     device_id: None,
                     has_auth_token: true,
+                    auth_token: state.local_auth_token.clone(),
+                    refresh_token: None,
+                    auth_cookie: None,
+                    crypto_pickle_key: None,
+                    additional_auth_tokens: Vec::new(),
                     timestamp: None,
                     os_metadata: None,
                     build_metadata: None,
@@ -462,13 +492,16 @@ pub fn parse_discord_leveldb(
             )?;
         } else {
             for acct in state.accounts.values_mut() {
-                if state.token_user_ids.is_empty()
+                if state.user_tokens.is_empty()
                     || acct
                         .account_id
                         .as_deref()
-                        .is_some_and(|id| state.token_user_ids.contains(id))
+                        .is_some_and(|id| state.user_tokens.contains_key(id))
                 {
                     acct.has_auth_token = true;
+                    if let Some(ref tok) = state.local_auth_token {
+                        record_account_token(acct, tok.clone());
+                    }
                 }
             }
         }
@@ -527,8 +560,8 @@ fn collect_discord_lookup(val: &Value, depth: usize, state: &mut DiscordLdbState
                     }
                 }
             }
-            for (k, child) in obj {
-                if !is_sensitive_token_key(k) && matches!(child, Value::Object(_) | Value::Array(_)) {
+            for child in obj.values() {
+                if matches!(child, Value::Object(_) | Value::Array(_)) {
                     collect_discord_lookup(child, depth + 1, state);
                 }
             }
@@ -647,9 +680,6 @@ fn extract_draft_store(
 
     // Nested map `{ "<channel_id>": { "0": { "draft": "...", "timestamp": ... } } }` or `{ "<channel_id>": "text" }`
     for (k, v) in root {
-        if is_sensitive_token_key(k) {
-            continue;
-        }
         let cid = if looks_like_snowflake(k) {
             Some(k.clone())
         } else {
@@ -858,6 +888,7 @@ fn upsert_discord_account(
     let username = first_str(uobj, &["username"]);
     let display_name = first_str(uobj, &["global_name", "globalName", "displayName", "nick"]);
     let email = first_str(uobj, &["email"]);
+    let extracted_token = extract_object_token(uobj);
     let ts = first_timestamp(uobj, &["timestamp", "created_at"])
         .or_else(|| discord_snowflake_to_utc(&id));
 
@@ -870,6 +901,11 @@ fn upsert_discord_account(
         workspace_or_homeserver: Some("discord.com".into()),
         device_id: None,
         has_auth_token: false,
+        auth_token: None,
+        refresh_token: None,
+        auth_cookie: None,
+        crypto_pickle_key: None,
+        additional_auth_tokens: Vec::new(),
         timestamp: ts.clone(),
         os_metadata: None,
         build_metadata: None,
@@ -889,8 +925,11 @@ fn upsert_discord_account(
     if entry.timestamp.is_none() {
         entry.timestamp = ts;
     }
-    if has_token {
+    if has_token || extracted_token.is_some() {
         entry.has_auth_token = true;
+    }
+    if let Some(tok) = extracted_token {
+        record_account_token(entry, tok);
     }
 }
 
@@ -1012,10 +1051,14 @@ fn extract_discord_generic_value(
             }
             for (k, child) in obj {
                 if is_sensitive_token_key(k) {
-                    if child.as_str().is_some_and(|s| !s.trim().is_empty()) {
-                        state.any_auth_token = true;
+                    if let Some(s) = child.as_str().map(str::trim) {
+                        if !s.is_empty() && s != "null" {
+                            state.any_auth_token = true;
+                            if state.local_auth_token.is_none() {
+                                state.local_auth_token = Some(s.to_owned());
+                            }
+                        }
                     }
-                    continue;
                 }
                 if matches!(child, Value::Object(_) | Value::Array(_)) {
                     extract_discord_generic_value(
@@ -1167,6 +1210,8 @@ fn extract_discord_api_recursive(
                     let ts = first_timestamp(obj, &["timestamp"])
                         .or_else(|| id.as_deref().and_then(discord_snowflake_to_utc))
                         .or_else(|| fallback_timestamp.map(ToOwned::to_owned));
+                    let auth_token = extract_object_token(obj);
+                    let has_auth_token = auth_token.is_some();
                     out.push_account(
                         ExtractedAccount {
                             app: ChatApp::Discord,
@@ -1176,7 +1221,12 @@ fn extract_discord_api_recursive(
                             email: first_str(obj, &["email"]),
                             workspace_or_homeserver: Some("discord.com".into()),
                             device_id: None,
-                            has_auth_token: object_has_nonempty_token(obj),
+                            has_auth_token,
+                            auth_token,
+                            refresh_token: None,
+                            auth_cookie: None,
+                            crypto_pickle_key: None,
+                            additional_auth_tokens: Vec::new(),
                             timestamp: ts,
                             os_metadata: None,
                             build_metadata: None,
@@ -1190,10 +1240,7 @@ fn extract_discord_api_recursive(
                 return Ok(());
             }
             // Wrapper objects such as Discord search responses `{ "messages": [[...]], "channels": [...] }`
-            for (k, child) in obj {
-                if is_sensitive_token_key(k) {
-                    continue;
-                }
+            for child in obj.values() {
                 if matches!(child, Value::Object(_) | Value::Array(_)) {
                     extract_discord_api_recursive(
                         child,
@@ -1533,37 +1580,69 @@ pub(crate) fn looks_like_snowflake(s: &str) -> bool {
     (17..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn object_has_nonempty_token(obj: &Map<String, Value>) -> bool {
-    for (k, v) in obj {
-        if is_sensitive_token_key(k) {
-            if let Some(s) = v.as_str() {
-                if !s.trim().is_empty() && s.trim() != "null" {
-                    return true;
-                }
+fn record_account_token(acct: &mut ExtractedAccount, token: String) {
+    if token.is_empty() {
+        return;
+    }
+    match acct.auth_token {
+        None => acct.auth_token = Some(token),
+        Some(ref existing) if existing == &token => {}
+        Some(_) => {
+            if !acct.additional_auth_tokens.contains(&token) {
+                acct.additional_auth_tokens.push(token);
             }
         }
     }
-    false
 }
 
-fn object_has_token_recursive(obj: &Map<String, Value>, depth: usize) -> bool {
-    if depth > 8 {
-        return false;
+fn extract_object_token(obj: &Map<String, Value>) -> Option<String> {
+    if let Some(tok) = first_str(
+        obj,
+        &[
+            "token",
+            "auth_token",
+            "authToken",
+            "access_token",
+            "accessToken",
+            "session_token",
+            "sessionToken",
+        ],
+    ) {
+        if tok != "null" {
+            return Some(tok);
+        }
     }
     for (k, v) in obj {
         if is_sensitive_token_key(k) {
-            if let Some(s) = v.as_str() {
-                if !s.trim().is_empty() && s.trim() != "null" {
-                    return true;
+            if let Some(s) = v.as_str().map(str::trim) {
+                if !s.is_empty() && s != "null" {
+                    return Some(s.to_owned());
                 }
-            }
-        } else if let Some(child) = v.as_object() {
-            if object_has_token_recursive(child, depth + 1) {
-                return true;
             }
         }
     }
-    false
+    None
+}
+
+fn object_has_nonempty_token(obj: &Map<String, Value>) -> bool {
+    extract_object_token(obj).is_some()
+}
+
+fn extract_token_recursive(obj: &Map<String, Value>, depth: usize) -> Option<String> {
+    if depth > 8 {
+        return None;
+    }
+    if let Some(tok) = extract_object_token(obj) {
+        return Some(tok);
+    }
+    for v in obj.values() {
+        if let Some(child) = v.as_object() {
+            if let Some(tok) = extract_token_recursive(child, depth + 1) {
+                return Some(tok);
+            }
+        }
+    }
+    None
 }
 
 fn first_str(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {

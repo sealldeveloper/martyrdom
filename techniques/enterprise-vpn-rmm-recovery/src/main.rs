@@ -28,7 +28,7 @@ struct ReadyCapabilities {
     anydesk_config_and_trace_parsing: bool,
     forticlient_enc_recovery: bool,
     cisco_anyconnect_strict_xml: bool,
-    globalprotect_redacted_log_parsing: bool,
+    globalprotect_log_parsing: bool,
     cyberduck_plist_parsing: bool,
 }
 
@@ -190,7 +190,7 @@ fn run() -> Result<(), PluginError> {
                                 anydesk_config_and_trace_parsing: true,
                                 forticlient_enc_recovery: true,
                                 cisco_anyconnect_strict_xml: true,
-                                globalprotect_redacted_log_parsing: true,
+                                globalprotect_log_parsing: true,
                                 cyberduck_plist_parsing: true,
                             },
                         })?;

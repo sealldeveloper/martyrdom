@@ -1,9 +1,8 @@
 //! Opt-in offline VPN client configuration, state, and connection log parser
 //! covering Tailscale, OpenVPN, Mullvad VPN, and ProtonVPN for Martyrdom.
 //!
-//! Security invariant: raw private keys (`privkey:...`, `nlpriv:...`, inline PEM `<key>`,
-//! `<tls-auth>`, `<tls-crypt>`), Mullvad account numbers/tokens, and ProtonVPN auth tokens
-//! are held in `Zeroizing` buffers only and are NEVER emitted in artifacts, errors, or logs.
+//! Preserves parsed VPN keys, inline PEM blocks, account tokens, and log messages
+//! verbatim within bounded field lengths.
 
 pub mod mullvad;
 pub mod openvpn;
@@ -39,6 +38,7 @@ pub const DEFAULT_MAX_ARTIFACTS: usize = 50_000;
 pub const HARD_MAX_ARTIFACTS: usize = 200_000;
 pub const MAX_LOG_LINE_BYTES: usize = 64 * 1024;
 const MAX_MESSAGE_CHARS: usize = 1024;
+pub(crate) const MAX_SECRET_CHARS: usize = 4096;
 
 #[derive(Clone, Deserialize)]
 pub struct InputMessage {
@@ -556,17 +556,11 @@ pub(crate) fn extract_first_ip_and_port(text: &str) -> (Option<String>, Option<u
     (None, None)
 }
 
-/// Sanitize a log message by removing control chars, redacting accidental secret tokens,
-/// and bounding its length.
-pub(crate) fn sanitize_log_message(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let redacted = redact_secret_substrings(&cleaned);
-    let trimmed = redacted.trim();
-    if trimmed.chars().count() > MAX_MESSAGE_CHARS {
-        let mut out: String = trimmed.chars().take(MAX_MESSAGE_CHARS).collect();
+/// Bound a string to `max_chars` characters, preserving content verbatim.
+pub(crate) fn bound_text(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > max_chars {
+        let mut out: String = trimmed.chars().take(max_chars).collect();
         out.push_str("...");
         out
     } else {
@@ -574,21 +568,14 @@ pub(crate) fn sanitize_log_message(raw: &str) -> String {
     }
 }
 
-fn redact_secret_substrings(input: &str) -> String {
-    let mut result = input.to_owned();
-    for prefix in ["privkey:", "nlpriv:", "tskey-"] {
-        while let Some(pos) = result.find(prefix) {
-            let start_secret = pos + prefix.len();
-            let end_secret = result[start_secret..]
-                .find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
-                .map_or(result.len(), |rel| start_secret + rel);
-            if &result[start_secret..end_secret] == "[REDACTED]" {
-                break;
-            }
-            result.replace_range(pos..end_secret, "[REDACTED_KEY]");
-        }
-    }
-    result
+/// Sanitize a log message by replacing control chars with spaces and bounding its length
+/// while preserving evidence verbatim.
+pub(crate) fn sanitize_log_message(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    bound_text(&cleaned, MAX_MESSAGE_CHARS)
 }
 
 /// Read one newline-delimited line up to `MAX_LOG_LINE_BYTES`, discarding any excess bytes on
@@ -744,12 +731,10 @@ mod tests {
     }
 
     #[test]
-    fn redacts_key_tokens_from_log_messages() {
+    fn preserves_key_tokens_in_log_messages() {
         let msg = "control: loaded privkey:0123456789abcdef0123456789abcdef and tskey-auth-k12345-ABCDEF";
         let sanitized = sanitize_log_message(msg);
-        assert!(!sanitized.contains("privkey:"));
-        assert!(!sanitized.contains("0123456789abcdef"));
-        assert!(!sanitized.contains("tskey-"));
-        assert!(sanitized.contains("[REDACTED_KEY]"));
+        assert_eq!(sanitized, msg);
+        assert!(!sanitized.contains("[REDACTED"));
     }
 }

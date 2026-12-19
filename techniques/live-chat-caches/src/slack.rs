@@ -3,7 +3,7 @@
 //! - `Slack/IndexedDB/**/CURRENT` & `Slack/Local Storage/leveldb/CURRENT` (messages with Slack `ts`
 //!   converted to RFC 3339 UTC, threads, attachments, drafts, channels, users/accounts)
 //!
-//! Raw Slack tokens (`xoxc-`, `xoxd-`, `xoxb-`, `xoxp-`, cookies) are NEVER emitted.
+//! Preserves raw Slack tokens/cookies (`xoxc-`, `xoxd-`, `xoxb-`, `xoxp-`) and message text verbatim.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -67,6 +67,11 @@ pub fn parse_root_state_json(
                                 workspace_or_homeserver: Some(team_id.clone()),
                                 device_id: None,
                                 has_auth_token: false,
+                                auth_token: None,
+                                refresh_token: None,
+                                auth_cookie: None,
+                                crypto_pickle_key: None,
+                                additional_auth_tokens: Vec::new(),
                                 timestamp: None,
                                 os_metadata: None,
                                 build_metadata: None,
@@ -174,7 +179,7 @@ fn extract_workspace_object(
     let username = first_str(ws, &["userName", "username", "handle"]);
     let display_name = first_str(ws, &["displayName", "display_name", "realName", "real_name"]);
     let email = first_str(ws, &["email", "userEmail", "user_email"]);
-    let has_auth_token = object_has_nonempty_token(ws);
+    let (auth_token, refresh_token, auth_cookie, has_auth_token) = extract_object_tokens(ws);
     let timestamp = first_timestamp(
         ws,
         &[
@@ -213,6 +218,11 @@ fn extract_workspace_object(
             workspace_or_homeserver: workspace_label,
             device_id: first_str(ws, &["deviceId", "device_id", "enterprise_id"]),
             has_auth_token,
+            auth_token,
+            refresh_token,
+            auth_cookie,
+            crypto_pickle_key: None,
+            additional_auth_tokens: Vec::new(),
             timestamp,
             os_metadata: None,
             build_metadata: None,
@@ -429,9 +439,6 @@ fn extract_slack_value(
 
             // 5. Recurse into nested collections (e.g. `{ "messages": [...], "channels": [...] }`)
             for (k, child) in obj {
-                if is_sensitive_token_key(k) {
-                    continue;
-                }
                 if matches!(child, Value::Object(_) | Value::Array(_)) {
                     let child_draft = is_draft_context || k.to_ascii_lowercase().contains("draft");
                     extract_slack_value(
@@ -781,6 +788,8 @@ fn extract_slack_user(
         .or_else(|| ctx.default_team.clone());
     let timestamp = first_timestamp(obj, &["updated", "created"]);
 
+    let (auth_token, refresh_token, auth_cookie, has_auth_token) = extract_object_tokens(obj);
+
     out.push_account(
         ExtractedAccount {
             app: ChatApp::Slack,
@@ -790,7 +799,12 @@ fn extract_slack_user(
             email,
             workspace_or_homeserver,
             device_id: None,
-            has_auth_token: object_has_nonempty_token(obj),
+            has_auth_token,
+            auth_token,
+            refresh_token,
+            auth_cookie,
+            crypto_pickle_key: None,
+            additional_auth_tokens: Vec::new(),
             timestamp,
             os_metadata: None,
             build_metadata: None,
@@ -823,17 +837,49 @@ fn looks_like_slack_channel_id(s: &str) -> bool {
         && s[1..].bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
 
-fn object_has_nonempty_token(obj: &Map<String, Value>) -> bool {
+fn extract_object_tokens(
+    obj: &Map<String, Value>,
+) -> (Option<String>, Option<String>, Option<String>, bool) {
+    let mut auth_token = first_str(
+        obj,
+        &[
+            "token",
+            "auth_token",
+            "authToken",
+            "access_token",
+            "accessToken",
+            "session_token",
+            "sessionToken",
+            "enterprise_token",
+            "enterpriseToken",
+            "xoxc",
+        ],
+    );
+    let refresh_token = first_str(obj, &["refresh_token", "refreshToken"]);
+    let auth_cookie = first_str(obj, &["cookie", "xoxd"]);
+    let mut has_any = auth_token.is_some() || refresh_token.is_some() || auth_cookie.is_some();
+
     for (k, v) in obj {
         if is_sensitive_token_key(k) {
             match v {
-                Value::String(s) if !s.trim().is_empty() => return true,
-                Value::Object(m) if !m.is_empty() => return true,
+                Value::String(s) if !s.trim().is_empty() && s.trim() != "null" => {
+                    has_any = true;
+                    if auth_token.is_none()
+                        && !k.eq_ignore_ascii_case("cookie")
+                        && !k.eq_ignore_ascii_case("xoxd")
+                        && !k.to_ascii_lowercase().contains("refresh")
+                    {
+                        auth_token = Some(s.trim().to_owned());
+                    }
+                }
+                Value::Object(m) if !m.is_empty() => {
+                    has_any = true;
+                }
                 _ => {}
             }
         }
     }
-    false
+    (auth_token, refresh_token, auth_cookie, has_any)
 }
 
 fn first_str(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {

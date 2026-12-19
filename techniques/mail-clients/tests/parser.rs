@@ -20,7 +20,7 @@ fn parse(input: InputMessage, config: ParseConfig) -> CollectingSink {
 }
 
 #[test]
-fn maps_thunderbird_accounts_and_redacts_secrets() {
+fn maps_thunderbird_accounts_and_preserves_preferences() {
     let fixture =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/prefs.js");
     let sink = parse(
@@ -36,6 +36,14 @@ fn maps_thunderbird_accounts_and_redacts_secrets() {
         .find(|artifact| artifact.artifact_type == "email.account")
         .unwrap();
     assert_eq!(account.attributes["server_hostname"], "imap.example.test");
+    assert_eq!(
+        account.attributes["preferences"]["mail.server.server1.password"],
+        "NEVER-EMIT-THIS"
+    );
+    assert_eq!(
+        account.attributes["preferences"]["mail.server.server1.oauth2.scope"],
+        "NEVER-EMIT-TOKEN"
+    );
     let identity = sink
         .artifacts
         .iter()
@@ -45,8 +53,6 @@ fn maps_thunderbird_accounts_and_redacts_secrets() {
         identity.attributes["address_normalized"],
         "analyst@example.test"
     );
-    let output = serde_json::to_string(&sink.artifacts).unwrap();
-    assert!(!output.contains("NEVER-EMIT"));
     assert!(
         sink.artifacts
             .iter()

@@ -1,7 +1,7 @@
 //! Docker `config.v2.json` and `hostconfig.json` parser emitting `server.container_record`.
 //!
-//! Security invariant: environment variable values from `Config.Env` are NEVER emitted;
-//! only variable key names (`env_keys`) and `has_secret_env_keys` are recorded.
+//! Preserves bounded `Config.Env` `KEY=VALUE` entries verbatim alongside `env_keys`
+//! and `has_secret_env_keys`.
 
 use crate::{
     Artifact, ArtifactSink, ParseStats, PluginError, build_provenance, check_cancelled, opt_str,
@@ -14,6 +14,7 @@ use std::{
 };
 
 const MAX_ENV_KEYS: usize = 512;
+const MAX_ENV_ENTRY_BYTES: usize = 4096;
 const MAX_MOUNTS: usize = 256;
 const MAX_ARGS: usize = 256;
 const MAX_CAPS: usize = 128;
@@ -91,12 +92,17 @@ pub fn parse_config_v2(
         .filter(|s| !s.is_empty())
         .map(|s| sanitize_bounded(&s, 1024));
 
-    // Extract ONLY environment variable key names; never emit values.
+    // Preserve bounded environment variable KEY=VALUE entries alongside env_keys.
+    let mut env = Vec::new();
     let mut env_keys = Vec::new();
     let mut has_secret_env_keys = false;
     if let Some(env_arr) = cfg.and_then(|c| c.get("Env")).and_then(Value::as_array) {
         for item in env_arr.iter().take(MAX_ENV_KEYS) {
             if let Some(entry) = item.as_str() {
+                let clean_entry = sanitize_bounded(entry, MAX_ENV_ENTRY_BYTES);
+                if !clean_entry.is_empty() {
+                    env.push(clean_entry);
+                }
                 let key_raw = entry.split('=').next().unwrap_or("").trim();
                 if key_raw.is_empty() {
                     continue;
@@ -185,6 +191,7 @@ pub fn parse_config_v2(
     attrs.insert("cap_add".into(), json!(host_fields.cap_add));
     attrs.insert("mounts".into(), mounts_to_json(&mounts));
     attrs.insert("port_bindings".into(), Value::Object(port_bindings));
+    attrs.insert("env".into(), json!(env));
     attrs.insert("env_keys".into(), json!(env_keys));
     attrs.insert("has_secret_env_keys".into(), json!(has_secret_env_keys));
 
@@ -256,6 +263,7 @@ pub fn parse_hostconfig(
         "port_bindings".into(),
         Value::Object(host_fields.port_bindings),
     );
+    attrs.insert("env".into(), json!([]));
     attrs.insert("env_keys".into(), json!([]));
     attrs.insert("has_secret_env_keys".into(), json!(false));
 
@@ -538,7 +546,7 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn parses_config_v2_and_emits_only_env_keys() {
+    fn parses_config_v2_and_preserves_env_entries_verbatim() {
         let cfg = json!({
             "ID": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
             "Name": "/api-gateway",
@@ -599,10 +607,14 @@ mod tests {
             art.attributes["env_keys"],
             json!(["APP_ENV", "DB_PASSWORD", "JWT_SECRET_KEY", "API_TOKEN"])
         );
-
-        let serialized = serde_json::to_string(art).unwrap();
-        assert!(!serialized.contains("super_secret_db_password_123"));
-        assert!(!serialized.contains("my_ultra_secret_signing_key"));
-        assert!(!serialized.contains("tok_live_never_emit_me"));
+        assert_eq!(
+            art.attributes["env"],
+            json!([
+                "APP_ENV=production",
+                "DB_PASSWORD=super_secret_db_password_123",
+                "JWT_SECRET_KEY=my_ultra_secret_signing_key",
+                "API_TOKEN=tok_live_never_emit_me"
+            ])
+        );
     }
 }

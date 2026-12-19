@@ -1,14 +1,12 @@
 //! Offline Tailscale `tailscaled.state`, `server-mode-state.json`, and `tailscaled*.log` parser.
 //!
-//! Security invariant: raw Tailscale private keys (`privkey:...`, `nlpriv:...`) and auth keys
-//! (`tskey-...`) are NEVER emitted into artifact attributes, provenance, errors, or logs.
-//! Private keys are held transiently in `Zeroizing` memory solely to record presence
-//! (`has_private_key: true`) and SHA-256 fingerprints.
+//! Preserves Tailscale private keys (`privkey:...`, `nlpriv:...`), auth keys (`tskey-...`),
+//! presence booleans, and SHA-256 fingerprints verbatim within bounded field lengths.
 
 use crate::{
-    Artifact, ArtifactSink, ParseStats, PluginError, Provenance, build_event_artifact,
-    build_provenance, check_cancelled, extract_first_ip_and_port, opt_str, push_unique,
-    read_bounded_line, sanitize_log_message, sha256_hex, time::parse_iso_timestamp,
+    Artifact, ArtifactSink, MAX_SECRET_CHARS, ParseStats, PluginError, Provenance, bound_text,
+    build_event_artifact, build_provenance, check_cancelled, extract_first_ip_and_port, opt_str,
+    push_unique, read_bounded_line, sanitize_log_message, sha256_hex, time::parse_iso_timestamp,
     time::parse_leading_timestamp,
 };
 use base64::{
@@ -51,6 +49,7 @@ struct TailscaleProfileData {
     corp_dns: Option<bool>,
     peers: Vec<Value>,
     has_private_key: bool,
+    private_keys: BTreeMap<String, String>,
     private_key_fingerprints: BTreeMap<String, String>,
 }
 
@@ -77,6 +76,7 @@ pub fn parse_state_file(
 
     let mut decoded_budget = MAX_TAILSCALE_DECODED_BYTES;
     let mut machine_key_fp: Option<String> = None;
+    let mut machine_key_value: Option<String> = None;
     let mut current_profile_id: Option<String> = None;
     let mut profiles_by_key: BTreeMap<String, TailscaleProfileData> = BTreeMap::new();
     let mut top_level_direct = false;
@@ -98,6 +98,7 @@ pub fn parse_state_file(
                 let trimmed = raw_mk.trim().trim_matches('"');
                 if !trimmed.is_empty() {
                     machine_key_fp = Some(sha256_hex(trimmed.as_bytes()));
+                    machine_key_value = Some(bound_text(trimmed, MAX_SECRET_CHARS));
                 }
             }
         }
@@ -105,7 +106,7 @@ pub fn parse_state_file(
         if let Some(cur_val) = obj.get("_current-profile") {
             if let Some(raw_cur) = decode_state_value(cur_val, &mut decoded_budget)? {
                 let id = raw_cur.trim().trim_matches('"').to_owned();
-                if !id.is_empty() && !looks_like_secret_token(&id) {
+                if !id.is_empty() {
                     current_profile_id = Some(id);
                 }
             }
@@ -169,13 +170,17 @@ pub fn parse_state_file(
             let trimmed = decoded.trim();
             if trimmed.starts_with("privkey:") || trimmed.starts_with("nlpriv:") {
                 let fp = sha256_hex(trimmed.as_bytes());
-                let key_name = format!("{}_sha256", sanitize_key_label(k));
+                let base_label = sanitize_key_label(k);
+                let key_name = format!("{base_label}_sha256");
+                let bounded_val = bound_text(trimmed, MAX_SECRET_CHARS);
                 if let Some(first) = profiles_by_key.values_mut().next() {
                     first.has_private_key = true;
+                    first.private_keys.insert(base_label, bounded_val);
                     first.private_key_fingerprints.insert(key_name, fp);
                 } else {
                     let entry = profiles_by_key.entry("default".to_owned()).or_default();
                     entry.has_private_key = true;
+                    entry.private_keys.insert(base_label, bounded_val);
                     entry.private_key_fingerprints.insert(key_name, fp);
                 }
                 continue;
@@ -244,6 +249,12 @@ pub fn parse_state_file(
                 .entry("machine_key_sha256".to_owned())
                 .or_insert_with(|| mk_fp.clone());
         }
+        if let Some(ref mk_val) = machine_key_value {
+            prof.has_private_key = true;
+            prof.private_keys
+                .entry("machine_key".to_owned())
+                .or_insert_with(|| mk_val.clone());
+        }
 
         if let Some(ref ctrl) = prof.control_url {
             push_unique(&mut prof.endpoints, ctrl.clone());
@@ -289,6 +300,9 @@ pub fn parse_state_file(
         attrs.insert("control_url".into(), opt_str(prof.control_url.as_deref()));
         attrs.insert("peers".into(), json!(prof.peers));
         attrs.insert("has_private_key".into(), json!(prof.has_private_key));
+        if !prof.private_keys.is_empty() {
+            attrs.insert("private_keys".into(), json!(prof.private_keys));
+        }
         attrs.insert(
             "private_key_fingerprints".into(),
             json!(prof.private_key_fingerprints),
@@ -638,15 +652,17 @@ fn extract_prefs_json(val: &Value, out: &mut TailscaleProfileData, depth: usize)
 
     match val {
         Value::Object(map) => {
-            // Check for sensitive private key fields first and NEVER copy them into metadata.
+            // Record private key values verbatim (bounded) along with SHA-256 fingerprints.
             for (k, v) in map {
                 if let Some(s) = v.as_str() {
                     let trimmed = s.trim();
                     if is_private_key_field(k, trimmed) {
-                        let secret = Zeroizing::new(trimmed.to_owned());
-                        let fp = sha256_hex(secret.as_bytes());
-                        let label = format!("{}_sha256", sanitize_key_label(k));
+                        let fp = sha256_hex(trimmed.as_bytes());
+                        let base_label = sanitize_key_label(k);
+                        let label = format!("{base_label}_sha256");
                         out.has_private_key = true;
+                        out.private_keys
+                            .insert(base_label, bound_text(trimmed, MAX_SECRET_CHARS));
                         out.private_key_fingerprints.insert(label, fp);
                     }
                 }
@@ -692,7 +708,7 @@ fn extract_prefs_json(val: &Value, out: &mut TailscaleProfileData, depth: usize)
             if let Some(routes) = map.get("AdvertiseRoutes").and_then(Value::as_array) {
                 for r in routes {
                     if let Some(rs) = r.as_str().map(str::trim) {
-                        if !rs.is_empty() && !looks_like_secret_token(rs) {
+                        if !rs.is_empty() {
                             push_unique(&mut out.advertise_routes, rs.to_owned());
                         }
                     }
@@ -801,7 +817,7 @@ fn extract_peer_summary(
     if let Some(arr) = peer.get("Endpoints").and_then(Value::as_array) {
         for e in arr {
             if let Some(s) = e.as_str().map(str::trim) {
-                if !s.is_empty() && !looks_like_secret_token(s) {
+                if !s.is_empty() {
                     push_unique(&mut peer_endpoints, s.to_owned());
                     push_unique(endpoints_out, s.to_owned());
                 }
@@ -837,11 +853,6 @@ fn is_private_key_field(key: &str, value: &str) -> bool {
         || kl == "_machinekey"
 }
 
-fn looks_like_secret_token(s: &str) -> bool {
-    let lower = s.to_ascii_lowercase();
-    lower.contains("privkey:") || lower.contains("nlpriv:") || lower.contains("tskey-")
-}
-
 fn sanitize_key_label(key: &str) -> String {
     let mut out = String::new();
     for ch in key.chars() {
@@ -863,7 +874,7 @@ fn str_field(map: &Map<String, Value>, keys: &[&str]) -> Option<String> {
     for &k in keys {
         if let Some(s) = map.get(k).and_then(Value::as_str) {
             let trimmed = s.trim();
-            if !trimmed.is_empty() && !looks_like_secret_token(trimmed) {
+            if !trimmed.is_empty() {
                 return Some(trimmed.to_owned());
             }
         }
@@ -873,7 +884,7 @@ fn str_field(map: &Map<String, Value>, keys: &[&str]) -> Option<String> {
 
 fn normalize_tailscale_ip(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || looks_like_secret_token(trimmed) {
+    if trimmed.is_empty() {
         return None;
     }
     let ip_part = trimmed.split('/').next().unwrap_or(trimmed);

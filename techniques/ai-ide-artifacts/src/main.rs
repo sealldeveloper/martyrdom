@@ -197,7 +197,7 @@ fn run() -> Result<(), PluginError> {
                                 mcp_config: true,
                                 claude_mcp_logs: true,
                                 secret_env_classification: true,
-                                default_secret_env_redaction: true,
+                                default_secret_env_redaction: false,
                             },
                         })?;
                     }

@@ -2,8 +2,8 @@
 //!
 //! Supported formats:
 //! - Apache / Nginx Common & Combined Log Format (with optional vhost prefix and trailing XFF)
-//! - Caddy structured JSON access logs (redacting Authorization/Cookie header values)
-//! - HAProxy HTTP and TCP syslog access logs (redacting captured cookie fields)
+//! - Caddy structured JSON access logs (preserving request/response headers verbatim)
+//! - HAProxy HTTP and TCP syslog access logs (preserving captured cookie fields verbatim)
 //! - Squid native `access.log`
 
 use crate::{
@@ -12,6 +12,7 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::BufReader,
     net::{IpAddr, SocketAddr},
@@ -22,7 +23,9 @@ use std::{
 const MAX_URI_BYTES: usize = 4096;
 const MAX_UA_BYTES: usize = 1024;
 const MAX_REFERER_BYTES: usize = 2048;
+const MAX_HEADER_VALUE_BYTES: usize = 2048;
 const MAX_HEADER_NAMES: usize = 64;
+const MAX_HEADER_VALUES: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccessLogFormat {
@@ -56,7 +59,10 @@ pub(crate) struct HttpAccessRecord {
     forwarded_for: Option<String>,
     mime_type: Option<String>,
     header_names: Vec<String>,
-    redacted_headers: Vec<String>,
+    headers: BTreeMap<String, String>,
+    response_headers: BTreeMap<String, Vec<String>>,
+    request_cookie: Option<String>,
+    response_cookie: Option<String>,
     line_number: u64,
 }
 
@@ -111,8 +117,17 @@ impl HttpAccessRecord {
         if !self.header_names.is_empty() {
             attrs.insert("header_names".into(), json!(self.header_names));
         }
-        if !self.redacted_headers.is_empty() {
-            attrs.insert("redacted_headers".into(), json!(self.redacted_headers));
+        if !self.headers.is_empty() {
+            attrs.insert("headers".into(), json!(self.headers));
+        }
+        if !self.response_headers.is_empty() {
+            attrs.insert("response_headers".into(), json!(self.response_headers));
+        }
+        if let Some(cookie) = self.request_cookie {
+            attrs.insert("request_cookie".into(), json!(cookie));
+        }
+        if let Some(cookie) = self.response_cookie {
+            attrs.insert("response_cookie".into(), json!(cookie));
         }
 
         let provenance = build_provenance(
@@ -307,12 +322,15 @@ pub(crate) fn parse_apache_nginx_line(
         forwarded_for,
         mime_type: None,
         header_names: Vec::new(),
-        redacted_headers: Vec::new(),
+        headers: BTreeMap::new(),
+        response_headers: BTreeMap::new(),
+        request_cookie: None,
+        response_cookie: None,
         line_number,
     })
 }
 
-/// Parse a Caddy structured JSON access log line, strictly redacting Authorization/Cookie values.
+/// Parse a Caddy structured JSON access log line, preserving request/response headers verbatim.
 pub(crate) fn parse_caddy_json_line(line: &str, line_number: u64) -> Option<HttpAccessRecord> {
     if !line.starts_with('{') {
         return None;
@@ -386,18 +404,24 @@ pub(crate) fn parse_caddy_json_line(line: &str, line_number: u64) -> Option<Http
     let mut user_agent = None;
     let mut referer = None;
     let mut header_names = Vec::new();
-    let mut redacted_headers = Vec::new();
+    let mut captured_headers = BTreeMap::new();
+    let mut response_headers = BTreeMap::new();
 
     if let Some(headers) = req.get("headers").and_then(Value::as_object) {
         for (k, v) in headers {
+            let clean_name = sanitize_bounded(k, 128);
+            if clean_name.is_empty() {
+                continue;
+            }
             if header_names.len() < MAX_HEADER_NAMES {
-                header_names.push(sanitize_bounded(k, 128));
+                header_names.push(clean_name.clone());
             }
             let lower = k.to_ascii_lowercase();
-            if is_sensitive_header(&lower) {
-                redacted_headers.push(sanitize_bounded(k, 128));
-                // NEVER copy or emit sensitive header values (Authorization, Cookie, etc.).
-                continue;
+            if captured_headers.len() < MAX_HEADER_NAMES {
+                let sep = if lower == "cookie" { "; " } else { ", " };
+                if let Some(val) = join_header_values(v, sep) {
+                    captured_headers.insert(clean_name, val);
+                }
             }
             if lower == "user-agent" && user_agent.is_none() {
                 user_agent = first_header_string(v).map(|s| sanitize_bounded(&s, MAX_UA_BYTES));
@@ -407,15 +431,15 @@ pub(crate) fn parse_caddy_json_line(line: &str, line_number: u64) -> Option<Http
         }
     }
 
-    // Also note any sensitive response headers (e.g., Set-Cookie) as redacted without emitting values.
     if let Some(resp_headers) = obj.get("resp_headers").and_then(Value::as_object) {
-        for k in resp_headers.keys() {
-            let lower = k.to_ascii_lowercase();
-            if is_sensitive_header(&lower) {
-                let clean = sanitize_bounded(k, 128);
-                if !redacted_headers.iter().any(|h| h.eq_ignore_ascii_case(&clean)) {
-                    redacted_headers.push(clean);
-                }
+        for (k, v) in resp_headers.iter().take(MAX_HEADER_NAMES) {
+            let clean_name = sanitize_bounded(k, 128);
+            if clean_name.is_empty() {
+                continue;
+            }
+            let vals = collect_header_values(v);
+            if !vals.is_empty() {
+                response_headers.insert(clean_name, vals);
             }
         }
     }
@@ -443,7 +467,10 @@ pub(crate) fn parse_caddy_json_line(line: &str, line_number: u64) -> Option<Http
         forwarded_for: None,
         mime_type: None,
         header_names,
-        redacted_headers,
+        headers: captured_headers,
+        response_headers,
+        request_cookie: None,
+        response_cookie: None,
         line_number,
     })
 }
@@ -513,10 +540,14 @@ pub(crate) fn parse_haproxy_line(line: &str, line_number: u64) -> Option<HttpAcc
         let response_bytes = bytes_tok.trim_start_matches('+').parse::<u64>().ok();
         let rest = rest.trim_start();
 
-        // Skip captured_request_cookie and captured_response_cookie (never emit raw cookie values!)
-        let (_req_cookie, rest) = take_token(rest)?;
+        // Preserve captured_request_cookie and captured_response_cookie verbatim (bounded).
+        let (req_cookie_tok, rest) = take_token(rest)?;
+        let request_cookie =
+            non_dash(req_cookie_tok).map(|s| sanitize_bounded(&s, MAX_HEADER_VALUE_BYTES));
         let rest = rest.trim_start();
-        let (_resp_cookie, rest) = take_token(rest)?;
+        let (resp_cookie_tok, rest) = take_token(rest)?;
+        let response_cookie =
+            non_dash(resp_cookie_tok).map(|s| sanitize_bounded(&s, MAX_HEADER_VALUE_BYTES));
         let rest = rest.trim_start();
 
         let (term_tok, rest) = take_token(rest)?;
@@ -571,7 +602,10 @@ pub(crate) fn parse_haproxy_line(line: &str, line_number: u64) -> Option<HttpAcc
             forwarded_for: None,
             mime_type: None,
             header_names: Vec::new(),
-            redacted_headers: Vec::new(),
+            headers: BTreeMap::new(),
+            response_headers: BTreeMap::new(),
+            request_cookie,
+            response_cookie,
             line_number,
         })
     } else if timer_parts.len() == 3 {
@@ -612,7 +646,10 @@ pub(crate) fn parse_haproxy_line(line: &str, line_number: u64) -> Option<HttpAcc
             forwarded_for: None,
             mime_type: None,
             header_names: Vec::new(),
-            redacted_headers: Vec::new(),
+            headers: BTreeMap::new(),
+            response_headers: BTreeMap::new(),
+            request_cookie: None,
+            response_cookie: None,
             line_number,
         })
     } else {
@@ -669,21 +706,45 @@ pub(crate) fn parse_squid_line(line: &str, line_number: u64) -> Option<HttpAcces
         forwarded_for: None,
         mime_type,
         header_names: Vec::new(),
-        redacted_headers: Vec::new(),
+        headers: BTreeMap::new(),
+        response_headers: BTreeMap::new(),
+        request_cookie: None,
+        response_cookie: None,
         line_number,
     })
 }
 
-fn is_sensitive_header(lower_name: &str) -> bool {
-    matches!(
-        lower_name,
-        "authorization"
-            | "proxy-authorization"
-            | "cookie"
-            | "set-cookie"
-            | "x-api-key"
-            | "x-auth-token"
-    )
+fn collect_header_values(v: &Value) -> Vec<String> {
+    match v {
+        Value::String(s) => non_dash(s)
+            .map(|val| sanitize_bounded(&val, MAX_HEADER_VALUE_BYTES))
+            .filter(|val| !val.is_empty())
+            .into_iter()
+            .collect(),
+        Value::Array(arr) => arr
+            .iter()
+            .take(MAX_HEADER_VALUES)
+            .filter_map(Value::as_str)
+            .filter_map(non_dash)
+            .map(|val| sanitize_bounded(&val, MAX_HEADER_VALUE_BYTES))
+            .filter(|val| !val.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn join_header_values(v: &Value, sep: &str) -> Option<String> {
+    let vals = collect_header_values(v);
+    if vals.is_empty() {
+        None
+    } else {
+        let joined = sanitize_bounded(&vals.join(sep), MAX_HEADER_VALUE_BYTES);
+        if joined.is_empty() {
+            None
+        } else {
+            Some(joined)
+        }
+    }
 }
 
 fn first_header_string(v: &Value) -> Option<String> {
@@ -807,8 +868,8 @@ mod tests {
     }
 
     #[test]
-    fn parses_caddy_json_and_redacts_auth_and_cookie() {
-        let line = r#"{"level":"info","ts":1797597296.5,"logger":"http.log.access","msg":"handled request","request":{"remote_ip":"203.0.113.5","remote_port":"54321","client_ip":"203.0.113.5","proto":"HTTP/2.0","method":"POST","host":"api.example.com","uri":"/v1/tokens","headers":{"User-Agent":["curl/8.5.0"],"Authorization":["Bearer SUPER_SECRET_JWT_TOKEN"],"Cookie":["session=TOP_SECRET_COOKIE_VAL"],"Referer":["https://api.example.com/docs"]}},"duration":0.025,"size":512,"status":201}"#;
+    fn parses_caddy_json_and_preserves_headers_verbatim() {
+        let line = r#"{"level":"info","ts":1797597296.5,"logger":"http.log.access","msg":"handled request","request":{"remote_ip":"203.0.113.5","remote_port":"54321","client_ip":"203.0.113.5","proto":"HTTP/2.0","method":"POST","host":"api.example.com","uri":"/v1/tokens","headers":{"User-Agent":["curl/8.5.0"],"Authorization":["Bearer SUPER_SECRET_JWT_TOKEN"],"Cookie":["session=TOP_SECRET_COOKIE_VAL"],"X-Api-Key":["API_KEY_SECRET_42"],"Referer":["https://api.example.com/docs"]}},"resp_headers":{"Set-Cookie":["sid=RESP_COOKIE_99"]},"duration":0.025,"size":512,"status":201}"#;
         let rec = parse_caddy_json_line(line, 1).unwrap();
         assert_eq!(rec.server_type, "caddy");
         assert_eq!(rec.timestamp.as_deref(), Some("2026-12-18T12:34:56.5Z"));
@@ -821,13 +882,40 @@ mod tests {
         assert_eq!(rec.response_bytes, Some(512));
         assert_eq!(rec.duration_ms, Some(25.0));
         assert_eq!(rec.user_agent.as_deref(), Some("curl/8.5.0"));
-        assert!(rec.redacted_headers.iter().any(|h| h == "Authorization"));
-        assert!(rec.redacted_headers.iter().any(|h| h == "Cookie"));
+        assert_eq!(
+            rec.headers.get("Authorization").map(String::as_str),
+            Some("Bearer SUPER_SECRET_JWT_TOKEN")
+        );
+        assert_eq!(
+            rec.headers.get("Cookie").map(String::as_str),
+            Some("session=TOP_SECRET_COOKIE_VAL")
+        );
+        assert_eq!(
+            rec.headers.get("X-Api-Key").map(String::as_str),
+            Some("API_KEY_SECRET_42")
+        );
+        assert_eq!(
+            rec.response_headers.get("Set-Cookie"),
+            Some(&vec!["sid=RESP_COOKIE_99".to_owned()])
+        );
 
-        let serialized = serde_json::to_string(&rec.into_artifact("caddy.log", "in1", "00"))
-            .unwrap();
-        assert!(!serialized.contains("SUPER_SECRET_JWT_TOKEN"));
-        assert!(!serialized.contains("TOP_SECRET_COOKIE_VAL"));
+        let art = rec.into_artifact("caddy.log", "in1", "00");
+        assert_eq!(
+            art.attributes["headers"]["Authorization"],
+            "Bearer SUPER_SECRET_JWT_TOKEN"
+        );
+        assert_eq!(
+            art.attributes["headers"]["Cookie"],
+            "session=TOP_SECRET_COOKIE_VAL"
+        );
+        assert_eq!(
+            art.attributes["headers"]["X-Api-Key"],
+            "API_KEY_SECRET_42"
+        );
+        assert_eq!(
+            art.attributes["response_headers"]["Set-Cookie"],
+            json!(["sid=RESP_COOKIE_99"])
+        );
     }
 
     #[test]
@@ -846,10 +934,11 @@ mod tests {
         assert_eq!(rec.termination_state.as_deref(), Some("----"));
         assert_eq!(rec.method.as_deref(), Some("GET"));
         assert_eq!(rec.uri.as_deref(), Some("/api/health"));
-        let serialized = serde_json::to_string(&rec.into_artifact("haproxy.log", "in1", "00"))
-            .unwrap();
-        assert!(!serialized.contains("SECRET_REQ_COOKIE"));
-        assert!(!serialized.contains("SECRET_RESP_COOKIE"));
+        assert_eq!(rec.request_cookie.as_deref(), Some("SECRET_REQ_COOKIE"));
+        assert_eq!(rec.response_cookie.as_deref(), Some("SECRET_RESP_COOKIE"));
+        let art = rec.into_artifact("haproxy.log", "in1", "00");
+        assert_eq!(art.attributes["request_cookie"], "SECRET_REQ_COOKIE");
+        assert_eq!(art.attributes["response_cookie"], "SECRET_RESP_COOKIE");
 
         let tcp_line = r#"Dec 18 12:34:56 lb-01 haproxy[12345]: 10.0.0.5:43210 [18/Dec/2026:12:34:56.100] tcp-pg db_backend/pg01 1/2/300 2048 -- 3/3/1/1/0 0/0"#;
         let rec_tcp = parse_haproxy_line(tcp_line, 2).unwrap();

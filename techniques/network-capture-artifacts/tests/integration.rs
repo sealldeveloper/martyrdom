@@ -546,7 +546,7 @@ fn parses_pcapng_ipv6_tls_client_hello_and_exact_ja3_with_grease_filtering() {
 }
 
 #[test]
-fn parses_pcap_plaintext_http_redacting_auth_and_cookies_and_smb2_tree_connect() {
+fn parses_pcap_plaintext_http_preserving_urls_auth_and_cookies_and_smb2_tree_connect() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("http_smb.pcap");
 
@@ -634,21 +634,23 @@ fn parses_pcap_plaintext_http_redacting_auth_and_cookies_and_smb2_tree_connect()
     assert_eq!(http.attributes["response_bytes"], 42);
     assert_eq!(http.attributes["user_agent"], "ForensicTestAgent/1.0");
     assert_eq!(http.attributes["has_auth_header"], true);
-
-    let serialized = serde_json::to_string(http).unwrap();
-    for forbidden in [
-        "TOP_SECRET_BEARER_JWT",
-        "COOKIE_SECRET_999",
-        "SET_COOKIE_SECRET_888",
-        "SUPER_SECRET_TOKEN",
-        "hunter2",
-        "REF_SECRET",
-    ] {
-        assert!(
-            !serialized.contains(forbidden),
-            "secret `{forbidden}` leaked in HTTP artifact: {serialized}"
-        );
-    }
+    assert_eq!(
+        http.attributes["url"],
+        "http://intranet.corp.local/api/data?page=1&token=SUPER_SECRET_TOKEN&password=hunter2"
+    );
+    assert_eq!(
+        http.attributes["referer"],
+        "http://portal.corp.local/login?secret=REF_SECRET"
+    );
+    assert_eq!(
+        http.attributes["authorization"],
+        "Bearer TOP_SECRET_BEARER_JWT"
+    );
+    assert_eq!(http.attributes["cookie"], "sessionid=COOKIE_SECRET_999");
+    assert_eq!(
+        http.attributes["set_cookie"],
+        json!(["sid=SET_COOKIE_SECRET_888; HttpOnly"])
+    );
 
     let smb = &sink.artifacts[1];
     assert_eq!(smb.artifact_type, "network.protocol_event");
@@ -661,7 +663,7 @@ fn parses_pcap_plaintext_http_redacting_auth_and_cookies_and_smb2_tree_connect()
 }
 
 #[test]
-fn parses_har_with_auth_cookie_and_query_redaction() {
+fn parses_har_preserving_urls_auth_and_cookies_verbatim() {
     let dir = tempdir().unwrap();
     let har_path = dir.path().join("session.har");
 
@@ -723,29 +725,24 @@ fn parses_har_with_auth_cookie_and_query_redaction() {
     assert_eq!(art.attributes["response_bytes"], 1024);
     assert_eq!(art.attributes["user_agent"], "Mozilla/5.0 Test");
     assert_eq!(art.attributes["has_auth_header"], true);
-    assert!(art.attributes["url"].as_str().unwrap().contains("format=csv"));
-
-    let serialized = serde_json::to_string(art).unwrap();
-    for forbidden in [
-        "APIKEY_SECRET",
-        "AUTH_SECRET",
-        "TOK_SECRET",
-        "PW_SECRET",
-        "SEC_SECRET",
-        "REF_TOK",
-        "HAR_SECRET_BEARER",
-        "HAR_SECRET_COOKIE",
-        "HAR_SET_COOKIE_SECRET",
-    ] {
-        assert!(
-            !serialized.contains(forbidden),
-            "HAR secret `{forbidden}` leaked: {serialized}"
-        );
-    }
+    assert_eq!(
+        art.attributes["url"],
+        "https://api.service.test/v2/export?key=APIKEY_SECRET&auth=AUTH_SECRET&token=TOK_SECRET&password=PW_SECRET&secret=SEC_SECRET&format=csv"
+    );
+    assert_eq!(
+        art.attributes["referer"],
+        "https://app.service.test/home?token=REF_TOK"
+    );
+    assert_eq!(art.attributes["authorization"], "Bearer HAR_SECRET_BEARER");
+    assert_eq!(art.attributes["cookie"], "auth=HAR_SECRET_COOKIE");
+    assert_eq!(
+        art.attributes["set_cookie"],
+        json!(["sid=HAR_SET_COOKIE_SECRET"])
+    );
 }
 
 #[test]
-fn parses_saz_archive_redacts_secrets_skips_traversal_and_rejects_zip_bomb() {
+fn parses_saz_archive_preserves_urls_and_headers_skips_traversal_and_rejects_zip_bomb() {
     let dir = tempdir().unwrap();
     let saz_path = dir.path().join("capture.saz");
 
@@ -824,11 +821,12 @@ fn parses_saz_archive_redacts_secrets_skips_traversal_and_rejects_zip_bomb() {
     assert_eq!(art.attributes["status_code"], 200);
     assert_eq!(art.attributes["response_bytes"], 19);
     assert_eq!(art.attributes["has_auth_header"], true);
-
-    let serialized = serde_json::to_string(art).unwrap();
-    assert!(!serialized.contains("SAZ_QUERY_SECRET"));
-    assert!(!serialized.contains("U0FaX1NFQ1JFVA=="));
-    assert!(!serialized.contains("SAZ_COOKIE_SECRET"));
+    assert_eq!(
+        art.attributes["url"],
+        "https://portal.example.org/dashboard?token=SAZ_QUERY_SECRET&tab=1"
+    );
+    assert_eq!(art.attributes["authorization"], "Basic U0FaX1NFQ1JFVA==");
+    assert_eq!(art.attributes["cookie"], "sid=SAZ_COOKIE_SECRET");
 
     // Zip-bomb check: entry decompressing beyond maxZipEntryBytes must be rejected.
     let bomb_path = dir.path().join("bomb.saz");

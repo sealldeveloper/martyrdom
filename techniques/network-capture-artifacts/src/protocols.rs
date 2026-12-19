@@ -1,12 +1,12 @@
 //! Application-layer protocol dissectors for network capture payloads:
 //! - DNS / mDNS (UDP/TCP 53, 5353) with loop-safe RFC 1035 compression pointer decoding
 //! - TLS ClientHello & ServerHello with SNI, ALPN, and GREASE-filtered JA3 MD5 fingerprinting
-//! - Plaintext HTTP/1.x request/response extraction with strict auth/cookie/query redaction
+//! - Plaintext HTTP/1.x request/response extraction preserving verbatim URLs and captured auth/cookie headers
 //! - SMB2/3 (`\xfeSMB`) Negotiate, SessionSetup, and TreeConnect UNC share path extraction
 //! - Kerberos (UDP/TCP 88) ASN.1 AS-REQ, TGS-REQ, AS-REP, TGS-REP, and KRB-ERROR extraction
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     net::{Ipv4Addr, Ipv6Addr},
 };
 
@@ -26,6 +26,7 @@ const MAX_DNS_NAME_BYTES: usize = 512;
 const MAX_DNS_QUESTIONS: usize = 64;
 const MAX_DNS_ANSWERS: usize = 128;
 const MAX_HTTP_HEADERS: usize = 128;
+const MAX_SET_COOKIE_HEADERS: usize = 32;
 const MAX_HTTP_HEAD_BYTES: usize = 32 * 1024;
 const MAX_PENDING_HTTP_REQUESTS: usize = 4_096;
 const MAX_ASN1_DEPTH: usize = 16;
@@ -69,6 +70,10 @@ struct PendingHttpRequest {
     url: String,
     user_agent: Option<String>,
     referer: Option<String>,
+    authorization: Option<String>,
+    proxy_authorization: Option<String>,
+    cookie: Option<String>,
+    auth_headers: BTreeMap<String, String>,
     has_auth_header: bool,
 }
 
@@ -172,6 +177,10 @@ impl CaptureDissector {
                 url: req.url,
                 user_agent: req.user_agent,
                 referer: req.referer,
+                authorization: req.authorization,
+                proxy_authorization: req.proxy_authorization,
+                cookie: req.cookie,
+                auth_headers: req.auth_headers,
                 has_auth_header: req.has_auth_header,
             };
             let key = FlowKey {
@@ -192,6 +201,10 @@ impl CaptureDissector {
                 server_port: pkt.src_port,
             };
             if let Some(req) = self.pop_http_request(&rev_key) {
+                let mut auth_headers = req.auth_headers;
+                for (k, v) in resp.auth_headers {
+                    auth_headers.entry(k).or_insert(v);
+                }
                 let artifact = build_http_session_artifact(
                     HttpSessionData {
                         source_format: req.source_format,
@@ -206,6 +219,11 @@ impl CaptureDissector {
                         response_bytes: resp.response_bytes,
                         user_agent: req.user_agent,
                         referer: req.referer,
+                        authorization: req.authorization,
+                        proxy_authorization: req.proxy_authorization,
+                        cookie: req.cookie,
+                        set_cookie: resp.set_cookie,
+                        auth_headers,
                         client_process: None,
                         has_auth_header: req.has_auth_header || resp.has_auth_header,
                         location: Some(format!(
@@ -238,6 +256,11 @@ impl CaptureDissector {
                         response_bytes: resp.response_bytes,
                         user_agent: None,
                         referer: None,
+                        authorization: None,
+                        proxy_authorization: None,
+                        cookie: None,
+                        set_cookie: resp.set_cookie,
+                        auth_headers: resp.auth_headers,
                         client_process: None,
                         has_auth_header: resp.has_auth_header,
                         location: Some(format!("packet:{}", pkt.packet_number)),
@@ -281,6 +304,11 @@ impl CaptureDissector {
                         response_bytes: None,
                         user_agent: req.user_agent,
                         referer: req.referer,
+                        authorization: req.authorization,
+                        proxy_authorization: req.proxy_authorization,
+                        cookie: req.cookie,
+                        set_cookie: Vec::new(),
+                        auth_headers: req.auth_headers,
                         client_process: None,
                         has_auth_header: req.has_auth_header,
                         location: Some(format!("packet:{}", req.packet_number)),
@@ -328,6 +356,11 @@ impl CaptureDissector {
                         response_bytes: None,
                         user_agent: evicted.user_agent,
                         referer: evicted.referer,
+                        authorization: evicted.authorization,
+                        proxy_authorization: evicted.proxy_authorization,
+                        cookie: evicted.cookie,
+                        set_cookie: Vec::new(),
+                        auth_headers: evicted.auth_headers,
                         client_process: None,
                         has_auth_header: evicted.has_auth_header,
                         location: Some(format!("packet:{}", evicted.packet_number)),
@@ -377,6 +410,11 @@ pub(crate) struct HttpSessionData {
     pub response_bytes: Option<u64>,
     pub user_agent: Option<String>,
     pub referer: Option<String>,
+    pub authorization: Option<String>,
+    pub proxy_authorization: Option<String>,
+    pub cookie: Option<String>,
+    pub set_cookie: Vec<String>,
+    pub auth_headers: BTreeMap<String, String>,
     pub client_process: Option<String>,
     pub has_auth_header: bool,
     pub location: Option<String>,
@@ -405,6 +443,21 @@ pub(crate) fn build_http_session_artifact(
     );
     attrs.insert("user_agent".into(), opt_str(data.user_agent.as_deref()));
     attrs.insert("referer".into(), opt_str(data.referer.as_deref()));
+    if let Some(auth) = data.authorization {
+        attrs.insert("authorization".into(), json!(auth));
+    }
+    if let Some(proxy_auth) = data.proxy_authorization {
+        attrs.insert("proxy_authorization".into(), json!(proxy_auth));
+    }
+    if let Some(cookie) = data.cookie {
+        attrs.insert("cookie".into(), json!(cookie));
+    }
+    if !data.set_cookie.is_empty() {
+        attrs.insert("set_cookie".into(), json!(data.set_cookie));
+    }
+    if !data.auth_headers.is_empty() {
+        attrs.insert("auth_headers".into(), json!(data.auth_headers));
+    }
     attrs.insert(
         "client_process".into(),
         opt_str(data.client_process.as_deref()),
@@ -1116,6 +1169,10 @@ pub(crate) struct ParsedHttpRequest {
     pub host: Option<String>,
     pub user_agent: Option<String>,
     pub referer: Option<String>,
+    pub authorization: Option<String>,
+    pub proxy_authorization: Option<String>,
+    pub cookie: Option<String>,
+    pub auth_headers: BTreeMap<String, String>,
     pub has_auth_header: bool,
 }
 
@@ -1124,6 +1181,8 @@ pub(crate) struct ParsedHttpResponse {
     pub status_code: u16,
     pub content_type: Option<String>,
     pub response_bytes: Option<u64>,
+    pub set_cookie: Vec<String>,
+    pub auth_headers: BTreeMap<String, String>,
     pub has_auth_header: bool,
 }
 
@@ -1154,6 +1213,10 @@ pub(crate) fn parse_http_request_head(payload: &[u8]) -> Option<ParsedHttpReques
     let mut host: Option<String> = None;
     let mut user_agent: Option<String> = None;
     let mut referer: Option<String> = None;
+    let mut authorization: Option<String> = None;
+    let mut proxy_authorization: Option<String> = None;
+    let mut cookie: Option<String> = None;
+    let mut auth_headers: BTreeMap<String, String> = BTreeMap::new();
     let mut has_auth_header = false;
 
     for line in lines.take(MAX_HTTP_HEADERS) {
@@ -1165,12 +1228,33 @@ pub(crate) fn parse_http_request_head(payload: &[u8]) -> Option<ParsedHttpReques
             continue;
         };
         let header_name = name.trim();
+        let val = sanitize_text(raw_val, MAX_HEADER_VALUE_BYTES);
         if is_sensitive_auth_header(header_name) {
             has_auth_header = true;
-            // Never capture or store raw auth/cookie header values.
+            if val.is_empty() {
+                continue;
+            }
+            if header_name.eq_ignore_ascii_case("authorization") && authorization.is_none() {
+                authorization = Some(val);
+            } else if header_name.eq_ignore_ascii_case("proxy-authorization")
+                && proxy_authorization.is_none()
+            {
+                proxy_authorization = Some(val);
+            } else if header_name.eq_ignore_ascii_case("cookie") {
+                match &mut cookie {
+                    Some(existing) => {
+                        let combined = format!("{existing}; {val}");
+                        *existing = sanitize_text(&combined, MAX_HEADER_VALUE_BYTES);
+                    }
+                    None => cookie = Some(val),
+                }
+            } else if auth_headers.len() < 16 {
+                auth_headers
+                    .entry(header_name.to_ascii_lowercase())
+                    .or_insert(val);
+            }
             continue;
         }
-        let val = sanitize_text(raw_val, MAX_HEADER_VALUE_BYTES);
         if val.is_empty() {
             continue;
         }
@@ -1206,6 +1290,10 @@ pub(crate) fn parse_http_request_head(payload: &[u8]) -> Option<ParsedHttpReques
         host,
         user_agent,
         referer,
+        authorization,
+        proxy_authorization,
+        cookie,
+        auth_headers,
         has_auth_header,
     })
 }
@@ -1229,6 +1317,8 @@ pub(crate) fn parse_http_response_head(payload: &[u8]) -> Option<ParsedHttpRespo
 
     let mut content_type: Option<String> = None;
     let mut content_length: Option<u64> = None;
+    let mut set_cookie: Vec<String> = Vec::new();
+    let mut auth_headers: BTreeMap<String, String> = BTreeMap::new();
     let mut has_auth_header = false;
 
     for line in lines.take(MAX_HTTP_HEADERS) {
@@ -1240,11 +1330,23 @@ pub(crate) fn parse_http_response_head(payload: &[u8]) -> Option<ParsedHttpRespo
             continue;
         };
         let header_name = name.trim();
+        let val = sanitize_text(raw_val, MAX_HEADER_VALUE_BYTES);
         if is_sensitive_auth_header(header_name) {
             has_auth_header = true;
+            if val.is_empty() {
+                continue;
+            }
+            if header_name.eq_ignore_ascii_case("set-cookie") {
+                if set_cookie.len() < MAX_SET_COOKIE_HEADERS {
+                    set_cookie.push(val);
+                }
+            } else if auth_headers.len() < 16 {
+                auth_headers
+                    .entry(header_name.to_ascii_lowercase())
+                    .or_insert(val);
+            }
             continue;
         }
-        let val = sanitize_text(raw_val, MAX_HEADER_VALUE_BYTES);
         if val.is_empty() {
             continue;
         }
@@ -1261,6 +1363,8 @@ pub(crate) fn parse_http_response_head(payload: &[u8]) -> Option<ParsedHttpRespo
         status_code,
         content_type,
         response_bytes,
+        set_cookie,
+        auth_headers,
         has_auth_header,
     })
 }

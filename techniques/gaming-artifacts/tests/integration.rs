@@ -97,7 +97,7 @@ fn parses_steam_loginusers_vdf() {
 }
 
 #[test]
-fn parses_steam_config_vdf_without_leaking_connect_cache() {
+fn parses_steam_config_vdf_preserving_connect_cache() {
     let secret_token = "01000000D08C9DDF0115D1118C7A00C04FC297EB_STEAM_CONNECTCACHE_SECRET_999";
     let secret_key = "cc_key_secret_identifier_777";
     let dir = TempDir::new().unwrap();
@@ -153,8 +153,9 @@ fn parses_steam_config_vdf_without_leaking_connect_cache() {
 
     assert_eq!(stats.artifacts, 3);
     let serialized = serialized_artifacts(&sink.artifacts);
-    assert!(!serialized.contains(secret_token));
-    assert!(!serialized.contains(secret_key));
+    assert!(serialized.contains(secret_token));
+    assert!(serialized.contains(secret_key));
+    assert!(!serialized.contains("[REDACTED"));
 
     let acc = sink
         .artifacts
@@ -166,6 +167,7 @@ fn parses_steam_config_vdf_without_leaking_connect_cache() {
     assert_eq!(acc.attributes["has_saved_session"], json!(true));
     assert_eq!(acc.attributes["auto_login"], json!(true));
     assert_eq!(acc.attributes["connect_cache_present"], json!(true));
+    assert_eq!(acc.attributes["connect_cache"][secret_key], json!(secret_token));
 
     let libs: Vec<&Artifact> = sink
         .artifacts
@@ -361,7 +363,7 @@ fn parses_steam_connection_log() {
 }
 
 #[test]
-fn parses_epic_installed_settings_and_log_without_leaking_tokens() {
+fn parses_epic_installed_settings_and_log_preserving_tokens() {
     let dir = TempDir::new().unwrap();
 
     // 1. LauncherInstalled.dat
@@ -427,11 +429,13 @@ fn parses_epic_installed_settings_and_log_without_leaking_tokens() {
     .unwrap();
     assert_eq!(ini_sink.artifacts.len(), 1);
     let ini_json = serialized_artifacts(&ini_sink.artifacts);
-    assert!(!ini_json.contains(epic_secret));
+    assert!(ini_json.contains(epic_secret));
+    assert!(!ini_json.contains("[REDACTED"));
     let acc = &ini_sink.artifacts[0];
     assert_eq!(acc.artifact_type, "gaming.account");
     assert_eq!(acc.attributes["platform"], json!("Epic Games"));
     assert_eq!(acc.attributes["has_saved_session"], json!(true));
+    assert_eq!(acc.attributes["remember_me_data"], json!(epic_secret));
     assert_eq!(acc.attributes["auto_login"], json!(true));
     assert_eq!(acc.attributes["account_id"], json!("1a2b3c4d5e6f"));
     assert_eq!(acc.attributes["email"], json!("alice@example.com"));
@@ -463,8 +467,8 @@ fn parses_epic_installed_settings_and_log_without_leaking_tokens() {
     .unwrap();
     assert_eq!(log_sink.artifacts.len(), 3);
     let log_json = serialized_artifacts(&log_sink.artifacts);
-    assert!(!log_json.contains(bearer_secret));
-    assert!(log_json.contains("[REDACTED]"));
+    assert!(log_json.contains(bearer_secret));
+    assert!(!log_json.contains("[REDACTED"));
     assert_eq!(
         log_sink.artifacts[0].timestamp.as_deref(),
         Some("2024-02-15T14:22:10.123Z")
@@ -480,7 +484,7 @@ fn parses_epic_installed_settings_and_log_without_leaking_tokens() {
 }
 
 #[test]
-fn parses_minecraft_accounts_profiles_and_latest_log_without_leaking_tokens() {
+fn parses_minecraft_accounts_profiles_and_latest_log_preserving_tokens() {
     let dir = TempDir::new().unwrap();
     let mc_access = "eyJhbGciOiJSUzI1NiJ9.MINECRAFT_SECRET_ACCESS_TOKEN.SIG";
     let mc_refresh = "M.R3_BAY.MINECRAFT_SECRET_REFRESH_TOKEN";
@@ -528,12 +532,16 @@ fn parses_minecraft_accounts_profiles_and_latest_log_without_leaking_tokens() {
     .unwrap();
     assert_eq!(sink.artifacts.len(), 1);
     let acc_json = serialized_artifacts(&sink.artifacts);
-    assert!(!acc_json.contains(mc_access));
-    assert!(!acc_json.contains(mc_refresh));
-    assert!(!acc_json.contains(mc_client));
+    assert!(acc_json.contains(mc_access));
+    assert!(acc_json.contains(mc_refresh));
+    assert!(acc_json.contains(mc_client));
+    assert!(!acc_json.contains("[REDACTED"));
     let acc = &sink.artifacts[0];
     assert_eq!(acc.artifact_type, "gaming.account");
     assert_eq!(acc.attributes["platform"], json!("Minecraft"));
+    assert_eq!(acc.attributes["access_token"], json!(mc_access));
+    assert_eq!(acc.attributes["refresh_token"], json!(mc_refresh));
+    assert_eq!(acc.attributes["mojang_client_token"], json!(mc_client));
     assert_eq!(
         acc.attributes["account_id"],
         json!("069a79f444e94726a5befca90e38aaf5")
@@ -627,7 +635,7 @@ fn parses_minecraft_accounts_profiles_and_latest_log_without_leaking_tokens() {
 }
 
 #[test]
-fn parses_roblox_storage_xml_and_join_log_without_leaking_roblosecurity() {
+fn parses_roblox_storage_xml_and_join_log_preserving_roblosecurity() {
     let dir = TempDir::new().unwrap();
     let rbx_cookie = "_|WARNING:-DO-NOT-SHARE-THIS.--ROBLOX_SUPER_SECRET_COOKIE_TOKEN_987654";
 
@@ -664,8 +672,8 @@ fn parses_roblox_storage_xml_and_join_log_without_leaking_roblosecurity() {
     // 1 account + 2 place IDs + 1 universe ID
     assert_eq!(sink.artifacts.len(), 4);
     let storage_json = serialized_artifacts(&sink.artifacts);
-    assert!(!storage_json.contains(rbx_cookie));
-    assert!(!storage_json.contains("ROBLOX_SUPER_SECRET_COOKIE"));
+    assert!(storage_json.contains(rbx_cookie));
+    assert!(!storage_json.contains("[REDACTED"));
     let acc = &sink.artifacts[0];
     assert_eq!(acc.artifact_type, "gaming.account");
     assert_eq!(acc.attributes["platform"], json!("Roblox"));
@@ -674,6 +682,7 @@ fn parses_roblox_storage_xml_and_join_log_without_leaking_roblosecurity() {
     assert_eq!(acc.attributes["display_name"], json!("AliceBuilds"));
     assert_eq!(acc.attributes["country_code"], json!("US"));
     assert_eq!(acc.attributes["has_saved_session"], json!(true));
+    assert_eq!(acc.attributes["roblosecurity"], json!(rbx_cookie));
 
     // 2. GlobalBasicSettings_13.xml
     let xml_path = dir.path().join("GlobalBasicSettings_13.xml");
@@ -705,7 +714,11 @@ fn parses_roblox_storage_xml_and_join_log_without_leaking_roblosecurity() {
     .unwrap();
     assert_eq!(xml_sink.artifacts.len(), 1);
     let xml_json = serialized_artifacts(&xml_sink.artifacts);
-    assert!(!xml_json.contains("SHOULD_NOT_EMIT_XML_SECRET"));
+    assert!(xml_json.contains("SHOULD_NOT_EMIT_XML_SECRET"));
+    assert_eq!(
+        xml_sink.artifacts[0].attributes["settings"]["RobloSecurityToken"],
+        json!("SHOULD_NOT_EMIT_XML_SECRET")
+    );
     assert_eq!(
         xml_sink.artifacts[0].attributes["settings"]["Fullscreen"],
         json!(true)
@@ -741,8 +754,8 @@ fn parses_roblox_storage_xml_and_join_log_without_leaking_roblosecurity() {
     .unwrap();
     assert_eq!(log_sink.artifacts.len(), 3);
     let log_json = serialized_artifacts(&log_sink.artifacts);
-    assert!(!log_json.contains(rbx_cookie));
-    assert!(!log_json.contains("ROBLOX_SUPER_SECRET_COOKIE"));
+    assert!(log_json.contains(rbx_cookie));
+    assert!(!log_json.contains("[REDACTED"));
 
     let join = &log_sink.artifacts[0];
     assert_eq!(join.attributes["activity_type"], json!("game_join"));
@@ -808,7 +821,7 @@ fn respects_cancellation() {
 }
 
 #[test]
-fn subprocess_protocol_jsonl_end_to_end_and_zero_token_leakage() {
+fn subprocess_protocol_jsonl_end_to_end_preserving_tokens() {
     let dir = TempDir::new().unwrap();
 
     let secret_cc = "CONNECTCACHE_TOKEN_DO_NOT_LEAK_111";
@@ -908,11 +921,12 @@ fn subprocess_protocol_jsonl_end_to_end_and_zero_token_leakage() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
 
-    // Assert zero token leakage across BOTH stdout and stderr!
+    // Assert extracted tokens are preserved verbatim in stdout artifacts and absent from stderr.
     for secret in [secret_cc, secret_epic, secret_mc, secret_rbx] {
-        assert!(!stdout.contains(secret), "leaked secret in stdout");
-        assert!(!stderr.contains(secret), "leaked secret in stderr");
+        assert!(stdout.contains(secret), "missing token in stdout");
+        assert!(!stderr.contains(secret), "token printed in stderr");
     }
+    assert!(!stdout.contains("[REDACTED"));
 
     let lines: Vec<Value> = stdout
         .lines()

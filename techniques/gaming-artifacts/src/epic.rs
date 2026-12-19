@@ -1,13 +1,13 @@
 //! Epic Games Launcher forensic artifact parsers:
 //! - `LauncherInstalled.dat`
-//! - `GameUserSettings.ini` (with strict `[RememberMe]` `Data=` non-emission)
-//! - `EpicGamesLauncher.log` (with strict `Bearer`/auth token redaction)
+//! - `GameUserSettings.ini` (including `[RememberMe]` `Data=`)
+//! - `EpicGamesLauncher.log`
 
 use crate::{
-    AccountFields, ActivityFields, ArtifactSink, MAX_TEXT_CHARS, PROGRESS_INTERVAL, ParseStats,
-    ParserConfig, PluginError, build_account_artifact, build_activity_artifact, build_provenance,
-    check_cancelled, extract_first_ip_and_port, open_regular_file, read_bounded_line,
-    sanitize_text, time,
+    AccountFields, ActivityFields, ArtifactSink, MAX_TEXT_CHARS, MAX_TOKEN_CHARS,
+    PROGRESS_INTERVAL, ParseStats, ParserConfig, PluginError, build_account_artifact,
+    build_activity_artifact, build_provenance, check_cancelled, extract_first_ip_and_port,
+    open_regular_file, read_bounded_line, sanitize_text, time,
 };
 use serde_json::{Map, Value, json};
 use std::{io::BufReader, path::Path, sync::atomic::AtomicBool};
@@ -115,6 +115,7 @@ pub fn parse_game_user_settings(
     let mut has_remember_me_section = false;
     let mut remember_me_enabled: Option<bool> = None;
     let mut remember_me_has_data = false;
+    let mut remember_me_data: Option<String> = None;
 
     let mut account_id: Option<String> = None;
     let mut email: Option<String> = None;
@@ -143,12 +144,12 @@ pub fn parse_game_user_settings(
         let key = raw_k.trim().to_ascii_lowercase();
         let val = raw_v.trim();
 
-        // Security invariant: NEVER read, store, or emit `[RememberMe] Data=` or any secret key!
         if current_section == "rememberme" {
             match key.as_str() {
                 "data" => {
                     if !val.is_empty() {
                         remember_me_has_data = true;
+                        remember_me_data = Some(sanitize_text(val, MAX_TOKEN_CHARS));
                     }
                     continue;
                 }
@@ -157,14 +158,9 @@ pub fn parse_game_user_settings(
                     continue;
                 }
                 _ => {
-                    // Ignore any other potentially sensitive keys under [RememberMe].
                     continue;
                 }
             }
-        }
-
-        if is_secret_ini_key(&key) {
-            continue;
         }
 
         if val.is_empty() {
@@ -242,6 +238,9 @@ pub fn parse_game_user_settings(
         extra.insert("language".into(), json!(sanitize_text(lang, 128)));
     }
     extra.insert("remember_me_data_present".into(), json!(remember_me_has_data));
+    if let Some(ref data) = remember_me_data {
+        extra.insert("remember_me_data".into(), json!(data));
+    }
 
     let artifact = build_account_artifact(
         AccountFields {
@@ -356,7 +355,7 @@ pub fn parse_launcher_log(
             .or_else(|| extract_kv_value(rest, "App"));
         let (server_host, server_port) = extract_first_ip_and_port(rest);
 
-        // Sanitize & redact any Bearer/auth tokens before emitting!
+        // Bound message length and strip control chars while preserving evidence verbatim.
         let safe_message = sanitize_text(rest, MAX_TEXT_CHARS);
 
         let mut extra = Map::new();
@@ -407,15 +406,6 @@ fn parse_ini_bool(raw: &str) -> Option<bool> {
         "false" | "0" | "no" => Some(false),
         _ => None,
     }
-}
-
-fn is_secret_ini_key(key_lower: &str) -> bool {
-    key_lower == "data"
-        || key_lower.contains("token")
-        || key_lower.contains("secret")
-        || key_lower.contains("password")
-        || key_lower.contains("cookie")
-        || key_lower.contains("auth")
 }
 
 /// Extract a simple `Key=Value` or `Key: Value` token from a log line (case-insensitive).

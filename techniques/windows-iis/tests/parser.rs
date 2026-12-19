@@ -56,6 +56,11 @@ fn changing_fields_verbatim_context_and_utc() {
     assert_eq!(a[0]["timestamp"], "2026-01-02T03:04:05Z");
     assert_eq!(a[0]["attributes"]["status"], 200);
     assert_eq!(a[0]["attributes"]["cookie_present"], true);
+    assert_eq!(a[0]["attributes"]["cookie"]["value"], "DO_NOT_EMIT");
+    assert_eq!(a[0]["attributes"]["cookie"]["reason"], "preserved");
+    assert_eq!(a[0]["attributes"]["authorization_present"], false);
+    assert!(a[0]["attributes"]["authorization"]["value"].is_null());
+    assert_eq!(a[0]["attributes"]["authorization"]["reason"], "missing");
     assert_eq!(a[0]["attributes"]["unknown_column_count"], 1);
     assert_eq!(a[0]["attributes"]["uri_path"]["value"], "/private-token");
     assert_eq!(a[0]["attributes"]["uri_path"]["redacted_segments"], 0);
@@ -73,7 +78,7 @@ fn changing_fields_verbatim_context_and_utc() {
     assert_eq!(a[0]["sensitivity"], "sensitive");
 }
 #[test]
-fn verbatim_forensic_fields_preserved_and_cookie_auth_omitted() {
+fn verbatim_forensic_fields_including_cookie_and_auth_preserved_unknown_omitted() {
     let t = Temp::new(
         b"#Fields: date time cs-method cs-uri-stem cs-uri-query cs-host cs-username cs(User-Agent) cs(Referer) cs(Cookie) cs(Authorization) x-custom\n2026-01-02 03:04:05 GET /oauth/token/0123456789abcdef0123456789abcdef/caf\xc3\xa9?a=1#b;c\\d@e password=KEEP_QUERY&returnUrl=%2Fhome auth.example.test:443 LAB\\token_analyst Mozilla/5.0+CustomScanner/2.1+Chrome/120.0.1 https://ref.example.test/login?next=/admin COOKIE_SENTINEL AUTH_HEADER_SENTINEL CUSTOM_SENTINEL\n",
     );
@@ -100,11 +105,14 @@ fn verbatim_forensic_fields_preserved_and_cookie_auth_omitted() {
         a["referer"]["value"],
         "https://ref.example.test/login?next=/admin"
     );
+    assert_eq!(a["cookie"]["value"], "COOKIE_SENTINEL");
+    assert_eq!(a["cookie"]["reason"], "preserved");
     assert_eq!(a["cookie_present"], true);
-    assert_eq!(a["unknown_column_count"], 2);
+    assert_eq!(a["authorization"]["value"], "AUTH_HEADER_SENTINEL");
+    assert_eq!(a["authorization"]["reason"], "preserved");
+    assert_eq!(a["authorization_present"], true);
+    assert_eq!(a["unknown_column_count"], 1);
     let serialized = a.to_string();
-    assert!(!serialized.contains("COOKIE_SENTINEL"));
-    assert!(!serialized.contains("AUTH_HEADER_SENTINEL"));
     assert!(!serialized.contains("CUSTOM_SENTINEL"));
 }
 #[test]
@@ -470,6 +478,14 @@ fn protocol_display_summaries_preserve_verbatim_paths() {
     assert_eq!(
         artifacts[0]["attributes"]["uri_path"]["value"],
         "/admin/login.aspx"
+    );
+    assert_eq!(
+        artifacts[0]["attributes"]["cookie"]["value"],
+        "RAW_AUTH_SENTINEL"
+    );
+    assert_eq!(
+        artifacts[0]["attributes"]["authorization"]["value"],
+        "RAW_AUTH_SENTINEL"
     );
     assert_eq!(
         artifacts[1]["attributes"]["uri_path"]["value"],

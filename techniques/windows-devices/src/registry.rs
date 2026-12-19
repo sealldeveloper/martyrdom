@@ -1161,9 +1161,6 @@ fn add_reg_string(
     source: &str,
     role: &str,
 ) {
-    if is_secret_name(source) {
-        return;
-    }
     if let Some(value) = key.value(source) {
         if let Some(text) = cell_string(value) {
             attributes.insert(role.into(), Value::String(text));
@@ -1181,9 +1178,6 @@ fn add_reg_string_or_list(
     role: &str,
     max: usize,
 ) {
-    if is_secret_name(source) {
-        return;
-    }
     if let Some(value) = key.value(source) {
         if let Some(strings) = cell_strings(value, max) {
             let output = if strings.len() == 1 {
@@ -1410,14 +1404,6 @@ fn nonempty(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-fn is_secret_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.contains("password")
-        || lower.contains("keymaterial")
-        || lower == "psk"
-        || lower.contains("passphrase")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1620,13 +1606,6 @@ mod tests {
         assert!(values.contains(&("vendor", "Fixture Corp".into())));
         assert!(values.contains(&("product", "Portable Disk".into())));
         assert!(values.contains(&("revision", "2.00".into())));
-    }
-
-    #[test]
-    fn secret_value_names_are_blocked() {
-        for name in ["Password", "keyMaterial", "PSK", "Passphrase"] {
-            assert!(is_secret_name(name));
-        }
     }
 
     #[test]

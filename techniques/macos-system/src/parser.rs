@@ -246,25 +246,3 @@ pub fn safe_text(value: &str, max: usize) -> Option<String> {
         Some(value.to_owned())
     }
 }
-
-pub fn looks_secret(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    [
-        "password=",
-        "passwd=",
-        "token=",
-        "secret=",
-        "api_key=",
-        "apikey=",
-        "authorization:",
-        "private_key",
-        "aws_secret",
-        "--password",
-        "--passwd",
-        "--token",
-        "--secret",
-        "bearer ",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-}

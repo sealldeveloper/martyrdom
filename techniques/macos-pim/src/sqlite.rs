@@ -109,9 +109,10 @@ fn parse_contacts(
         "ZMODIFICATIONDATE",
         "ZBIRTHDAY",
         "ZEXTERNALUUID",
+        "ZNOTE",
     ];
     let selected = existing(&record_columns, &wanted);
-    let mut related_queries = Vec::with_capacity(5);
+    let mut related_queries = Vec::with_capacity(6);
     if let Some(q) = PreparedRelated::prepare(
         connection,
         tables,
@@ -207,6 +208,21 @@ fn parse_contacts(
     )? {
         related_queries.push(q);
     }
+    if let Some(q) = PreparedRelated::prepare_by_foreign_key(
+        connection,
+        tables,
+        "ZABCDNOTE",
+        &["ZTEXT", "ZUNIQUEID"],
+        "notes",
+        |name| {
+            name == "ZCONTACT"
+                || name.ends_with("_CONTACT")
+                || name == "ZOWNER"
+                || name.ends_with("_OWNER")
+        },
+    )? {
+        related_queries.push(q);
+    }
 
     let sql = format!(
         "SELECT {} FROM \"ZABCDRECORD\" WHERE \"Z_ENT\" IN ({}) ORDER BY \"Z_PK\"",
@@ -238,6 +254,7 @@ fn parse_contacts(
                 ("ZTITLE", "name_prefix"),
                 ("ZSUFFIX", "name_suffix"),
                 ("ZEXTERNALUUID", "external_uuid"),
+                ("ZNOTE", "note"),
             ],
         );
         add_apple_timestamp(&values, &mut attrs, "ZCREATIONDATE", "creation_time");
@@ -252,15 +269,8 @@ fn parse_contacts(
         for related in &mut related_queries {
             related.add_to_attrs(pk, config, cancelled, stats, &mut attrs)?;
         }
-        attrs.insert(
-            "omitted_sensitive_fields".into(),
-            json!([
-                "contact image blobs",
-                "notes and rich-text blobs",
-                "custom/unknown property blobs"
-            ]),
-        );
-        attrs.insert("field_provenance".into(), json!({"identity":"ZABCDRECORD", "emails":"ZABCDEMAILADDRESS", "phones":"ZABCDPHONENUMBER", "postal_addresses":"ZABCDPOSTALADDRESS", "urls":"ZABCDURLADDRESS", "social_profiles":"ZABCDSOCIALPROFILE"}));
+        attrs.insert("omitted_sensitive_fields".into(), json!([]));
+        attrs.insert("field_provenance".into(), json!({"identity":"ZABCDRECORD", "emails":"ZABCDEMAILADDRESS", "phones":"ZABCDPHONENUMBER", "postal_addresses":"ZABCDPOSTALADDRESS", "urls":"ZABCDURLADDRESS", "social_profiles":"ZABCDSOCIALPROFILE", "notes":"ZABCDNOTE"}));
         emit_artifact(
             artifact(
                 input,
@@ -784,13 +794,26 @@ impl<'a> PreparedRelated<'a> {
         wanted: &[&str],
         output_key: &'static str,
     ) -> Result<Option<Self>, PluginError> {
+        Self::prepare_by_foreign_key(connection, tables, table, wanted, output_key, |name| {
+            name == "ZOWNER" || name.ends_with("_OWNER")
+        })
+    }
+
+    fn prepare_by_foreign_key(
+        connection: &'a Connection,
+        tables: &HashSet<String>,
+        table: &str,
+        wanted: &[&str],
+        output_key: &'static str,
+        matches_fk: impl Fn(&str) -> bool,
+    ) -> Result<Option<Self>, PluginError> {
         if !tables.contains(table) {
             return Ok(None);
         }
         let cols = columns(connection, table)?;
         let owner_columns: Vec<_> = cols
             .iter()
-            .filter(|name| *name == "ZOWNER" || name.ends_with("_OWNER"))
+            .filter(|name| matches_fk(name))
             .cloned()
             .collect();
         if owner_columns.is_empty() {

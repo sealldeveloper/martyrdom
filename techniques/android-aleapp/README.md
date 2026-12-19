@@ -100,7 +100,7 @@ The worker emits:
 
 Every record carries the coordinator source, ALEAPP report-relative file, TSV row number or SQLite rowid, source-file value when ALEAPP supplied one, adapter version, and ALEAPP version plus executable SHA-256. Raw timestamps are retained. UTC normalization occurs only for values with an explicit offset/`UTC` marker or a plausible Unix epoch; timezone-free strings remain raw rather than being mislabeled UTC.
 
-Password, passcode, credential, token, OAuth, bearer, cookie, API-key, client-secret, recovery-key, private-key, and encryption-key columns are replaced with `[REDACTED]` in normalized output, including nested timeline JSON fields. Private message bodies and other evidence remain available and carry `private` or `restricted` sensitivity. The retained ALEAPP HTML report is marked `restricted` and explicitly declares that it can contain **unredacted evidence**.
+Normalized TSV and timeline fields (including nested timeline JSON fields and credential/token/password/cookie columns) are emitted verbatim within `maxFieldBytes` bounds. Private message bodies, accounts, and other evidence carry `private` or `restricted` sensitivity. The retained ALEAPP HTML report is marked `restricted` and declares that it can contain **unredacted evidence**.
 
 The derived entry points at `index.html`; the coordinator must preserve the entire report directory because the HTML references sibling assets and exports.
 
@@ -122,7 +122,7 @@ The derived entry points at `index.html`; the coordinator must preserve the enti
 - HTML report retention and linkage;
 - messages, calls, contacts, locations, applications, networks, accounts, devices, and timeline normalization;
 - Android source-file and row provenance;
-- top-level and nested secret redaction;
+- verbatim emission of top-level and nested fields within bounds;
 - honest timestamp handling;
 - read-only evidence behavior;
 - missing backend behavior;
@@ -145,6 +145,6 @@ This package intentionally changes only `techniques/android-aleapp/**`. A later 
 
 - This is an adapter, not a reimplementation. Coverage and output schemas vary with the supplied ALEAPP version and its artifact modules.
 - Generic TSV classification is conservative and filename/header based. Unclassified rows retain original bounded fields as `mobile.android.artifact`.
-- ALEAPP's report can contain secrets not represented by recognizable normalized column names; the report is therefore restricted, not sanitized.
+- ALEAPP's report and normalized records can contain sensitive evidence and credentials; records and reports are marked `private`/`restricted` rather than sanitized.
 - The adapter does not decrypt evidence, accept recovery keys, load third-party artifact code, or process raw/E01 images directly.
 - Timeline rows exist only for ALEAPP modules configured for timeline output; they are not a complete duplicate of every TSV record.

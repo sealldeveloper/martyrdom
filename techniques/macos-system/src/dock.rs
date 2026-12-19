@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     model::{InputMessage, ParseConfig, ParseStats, PluginError},
-    parser::{ArtifactSink, artifact, check_cancelled, emit_artifact, looks_secret, safe_text},
+    parser::{ArtifactSink, artifact, check_cancelled, emit_artifact, safe_text},
 };
 
 pub fn parse(
@@ -170,33 +170,7 @@ fn copy_text(
     if value.len() > config.max_text_bytes {
         return Err(malformed("Dock text exceeds configured bound"));
     }
-    let lower = value.to_ascii_lowercase();
-    let authority = value
-        .split_once("://")
-        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""));
-    let secret = looks_secret(value)
-        || authority.is_some_and(|v| v.contains('@'))
-        || [
-            "session=",
-            "sessionid=",
-            "credential=",
-            "access_key=",
-            "signature=",
-            "sig=",
-            "auth=",
-            "jwt=",
-            "code=",
-            "key=",
-            "%3d",
-            "%40",
-        ]
-        .iter()
-        .any(|needle| lower.contains(needle))
-        || value
-            .split_once(['?', '#'])
-            .is_some_and(|(_, query)| query.contains('%'));
-    if secret {
-        attrs.insert("redacted_fields".into(), Value::Bool(true));
+    if value.bytes().any(|b| b.is_ascii_control()) {
         return Ok(());
     }
     if let Some(value) = safe_text(value, config.max_text_bytes) {

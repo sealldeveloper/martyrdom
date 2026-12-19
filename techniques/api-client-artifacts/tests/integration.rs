@@ -103,9 +103,7 @@ fn postman_backup_extracts_requests_environments_and_classifies_secrets() {
     assert_eq!(stats.requests, 3); // 2 requests + 1 environment metadata
     assert_eq!(stats.credentials, 8); // url_credential, query_secret, bearer, x-api-key, cookie, + 3 env secrets
 
-    let secrets = [
-        "urlPass99",
-        "qry_secret_777",
+    let non_url_secrets = [
         "pm_bearer_live_abc123",
         "pm_xapikey_xyz789",
         "pm_cookie_sess_456",
@@ -113,7 +111,7 @@ fn postman_backup_extracts_requests_environments_and_classifies_secrets() {
         "EnvPass!2025",
         "typed_secret_val_222",
     ];
-    assert_no_secrets_in_requests(&sink.artifacts, &secrets);
+    assert_no_secrets_in_requests(&sink.artifacts, &non_url_secrets);
 
     let charge_req = sink
         .artifacts
@@ -122,6 +120,10 @@ fn postman_backup_extracts_requests_environments_and_classifies_secrets() {
         .unwrap();
     assert_eq!(charge_req.attributes["client"], "Postman");
     assert_eq!(charge_req.attributes["method"], "POST");
+    assert_eq!(
+        charge_req.attributes["url"],
+        "https://svc:urlPass99@api.payments.example/v1/charges?api_key=qry_secret_777&currency=usd"
+    );
     assert_eq!(charge_req.attributes["url_host"], "api.payments.example");
     assert_eq!(charge_req.attributes["has_credentials"], true);
     assert_eq!(charge_req.attributes["auth_type"], "bearer");
@@ -154,6 +156,18 @@ fn postman_backup_extracts_requests_environments_and_classifies_secrets() {
         assert_eq!(c.attributes["secret_fields"], json!(["secret"]));
         assert_eq!(c.attributes["client"], "Postman");
     }
+    assert!(cred_arts.iter().any(|c| {
+        c.attributes["credential_kind"] == "url_credential"
+            && c.attributes["username"] == "svc"
+            && c.attributes["secret"] == "urlPass99"
+            && c.attributes["target_url"]
+                == "https://svc:urlPass99@api.payments.example/v1/charges?api_key=qry_secret_777&currency=usd"
+    }));
+    assert!(cred_arts.iter().any(|c| {
+        c.attributes["credential_kind"] == "query_secret"
+            && c.attributes["key_name"] == "api_key"
+            && c.attributes["secret"] == "qry_secret_777"
+    }));
     assert!(cred_arts.iter().any(|c| {
         c.attributes["credential_kind"] == "env_secret"
             && c.attributes["key_name"] == "STRIPE_SECRET_KEY"
@@ -858,6 +872,103 @@ vars:secret [
     assert_eq!(man_stats.credentials, 0);
     assert_eq!(man_sink.artifacts[0].attributes["name"], "Core Services");
     assert_eq!(man_sink.artifacts[0].attributes["record_kind"], "collection");
+}
+
+#[test]
+fn url_credentials_and_query_secrets_preserve_verbatim_url_across_clients() {
+    let dir = TempDir::new().unwrap();
+
+    // Insomnia request with inline userinfo + query secret
+    let ins_url = "https://ops:insPass123@api.insomnia.test/v1/jobs?access_token=ins_qry_tok_456&limit=10";
+    let ins_db = dir.path().join("insomnia.Request.db");
+    std::fs::write(
+        &ins_db,
+        json!({
+            "_id": "req_url_1",
+            "type": "Request",
+            "name": "Inline URL Creds",
+            "method": "GET",
+            "url": ins_url,
+            "headers": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let ins_input = make_input(
+        "in-ins-url",
+        ins_db,
+        "/home/alice/.config/Insomnia/insomnia.Request.db",
+        Vec::new(),
+    );
+    let mut ins_sink = CollectingSink::default();
+    let ins_stats = parse_input(
+        &ins_input,
+        &ParseConfig::default(),
+        Arc::new(AtomicBool::new(false)),
+        &mut ins_sink,
+    )
+    .unwrap();
+    assert_eq!(ins_stats.requests, 1);
+    assert_eq!(ins_stats.credentials, 2);
+    let ins_req = ins_sink
+        .artifacts
+        .iter()
+        .find(|a| a.artifact_type == "dev.api_request")
+        .unwrap();
+    assert_eq!(ins_req.attributes["url"], ins_url);
+    assert_eq!(ins_req.attributes["url_host"], "api.insomnia.test");
+    assert!(ins_sink.artifacts.iter().any(|a| {
+        a.artifact_type == "app.credential"
+            && a.attributes["credential_kind"] == "url_credential"
+            && a.attributes["secret"] == "insPass123"
+    }));
+    assert!(ins_sink.artifacts.iter().any(|a| {
+        a.artifact_type == "app.credential"
+            && a.attributes["credential_kind"] == "query_secret"
+            && a.attributes["secret"] == "ins_qry_tok_456"
+    }));
+
+    // Bruno .bru request with inline userinfo + query secret
+    let bru_url = "https://svc:bruPass789@api.bruno.test/v2/export?api_key=bru_qry_key_012&fmt=csv";
+    let bru_path = dir.path().join("inline-url.bru");
+    std::fs::write(
+        &bru_path,
+        format!("meta {{\n  name: Inline Bruno URL\n}}\nget {{\n  url: {bru_url}\n}}\n"),
+    )
+    .unwrap();
+    let bru_input = make_input(
+        "in-bru-url",
+        bru_path,
+        "/home/dev/bruno/inline-url.bru",
+        Vec::new(),
+    );
+    let mut bru_sink = CollectingSink::default();
+    let bru_stats = parse_input(
+        &bru_input,
+        &ParseConfig::default(),
+        Arc::new(AtomicBool::new(false)),
+        &mut bru_sink,
+    )
+    .unwrap();
+    assert_eq!(bru_stats.requests, 1);
+    assert_eq!(bru_stats.credentials, 2);
+    let bru_req = bru_sink
+        .artifacts
+        .iter()
+        .find(|a| a.artifact_type == "dev.api_request")
+        .unwrap();
+    assert_eq!(bru_req.attributes["url"], bru_url);
+    assert_eq!(bru_req.attributes["url_host"], "api.bruno.test");
+    assert!(bru_sink.artifacts.iter().any(|a| {
+        a.artifact_type == "app.credential"
+            && a.attributes["credential_kind"] == "url_credential"
+            && a.attributes["secret"] == "bruPass789"
+    }));
+    assert!(bru_sink.artifacts.iter().any(|a| {
+        a.artifact_type == "app.credential"
+            && a.attributes["credential_kind"] == "query_secret"
+            && a.attributes["secret"] == "bru_qry_key_012"
+    }));
 }
 
 #[cfg(unix)]

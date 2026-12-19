@@ -61,7 +61,7 @@ fn subprocess_protocol_end_to_end() {
     )
     .unwrap();
 
-    // 4. GlobalProtect PanGPS.log with SAML/cookie secret that MUST be redacted
+    // 4. GlobalProtect PanGPS.log with SAML/cookie token preserved verbatim
     let gp_path = dir.path().join("PanGPS.log");
     std::fs::write(
         &gp_path,
@@ -140,8 +140,9 @@ fn subprocess_protocol_end_to_end() {
     assert!(types.contains(&"network.vpn_event"));
 
     let serialized_all = serde_json::to_string(&out).unwrap();
-    assert!(!serialized_all.contains("TOPSECRET_SAML_DO_NOT_LEAK"));
-    assert!(!serialized_all.contains("aabbccddeeff001122334455"));
+    assert!(serialized_all.contains("TOPSECRET_SAML_DO_NOT_LEAK"));
+    assert!(serialized_all.contains("aabbccddeeff001122334455"));
+    assert!(!serialized_all.contains("[REDACTED"));
 
     let completes: Vec<&Value> = out.iter().filter(|f| f["type"] == "complete").collect();
     assert_eq!(completes.len(), 5);

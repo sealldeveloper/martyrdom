@@ -1,13 +1,13 @@
 //! Roblox forensic artifact parsers:
-//! - `LocalStorage/appStorage.json` (with strict `.ROBLOSECURITY` non-emission)
+//! - `LocalStorage/appStorage.json` (including `.ROBLOSECURITY` and session tokens)
 //! - `GlobalBasicSettings_13.xml` (bounded pure-Rust XML property extraction, no DTD/entity expansion)
 //! - `logs/*.log` (game join events, PlaceId/UniverseId/GameId/UserId, server IP/port)
 
 use crate::{
-    AccountFields, ActivityFields, ArtifactSink, MAX_TEXT_CHARS, PROGRESS_INTERVAL, ParseStats,
-    ParserConfig, PluginError, build_account_artifact, build_activity_artifact, build_provenance,
-    check_cancelled, extract_first_ip_and_port, open_regular_file, read_bounded_line,
-    sanitize_text, time,
+    AccountFields, ActivityFields, ArtifactSink, MAX_TEXT_CHARS, MAX_TOKEN_CHARS,
+    PROGRESS_INTERVAL, ParseStats, ParserConfig, PluginError, build_account_artifact,
+    build_activity_artifact, build_provenance, check_cancelled, extract_first_ip_and_port,
+    open_regular_file, read_bounded_line, sanitize_text, time,
 };
 use serde_json::{Map, Value, json};
 use std::{io::BufReader, path::Path, sync::atomic::AtomicBool};
@@ -35,9 +35,9 @@ pub fn parse_app_storage(
         ..Default::default()
     };
 
-    // Security invariant: detect presence of .ROBLOSECURITY / session cookies ONLY as a boolean!
-    // NEVER store, log, or emit any cookie/token value.
     let mut has_saved_session = false;
+    let mut roblosecurity: Option<String> = None;
+    let mut session_tokens = Map::new();
     for (k, v) in obj {
         let kl = k.to_ascii_lowercase();
         if kl.contains("roblosecurity")
@@ -46,14 +46,22 @@ pub fn parse_app_storage(
             || kl.contains("authtoken")
             || kl.contains("securitytoken")
         {
-            let non_empty = match v {
-                Value::String(s) => !s.trim().is_empty(),
-                Value::Object(m) => !m.is_empty(),
-                Value::Array(a) => !a.is_empty(),
-                _ => false,
-            };
-            if non_empty {
-                has_saved_session = true;
+            match v {
+                Value::String(s) if !s.trim().is_empty() => {
+                    has_saved_session = true;
+                    let clean = sanitize_text(s, MAX_TOKEN_CHARS);
+                    if kl.contains("roblosecurity") && roblosecurity.is_none() {
+                        roblosecurity = Some(clean.clone());
+                    }
+                    session_tokens.insert(sanitize_text(k, 128), json!(clean));
+                }
+                Value::Object(m) if !m.is_empty() => {
+                    has_saved_session = true;
+                }
+                Value::Array(a) if !a.is_empty() => {
+                    has_saved_session = true;
+                }
+                _ => {}
             }
         }
     }
@@ -78,6 +86,12 @@ pub fn parse_app_storage(
                 "browser_tracker_id".into(),
                 json!(sanitize_text(&tracker, 128)),
             );
+        }
+        if let Some(ref cookie) = roblosecurity {
+            extra.insert("roblosecurity".into(), json!(cookie));
+        }
+        if !session_tokens.is_empty() {
+            extra.insert("session_tokens".into(), Value::Object(session_tokens));
         }
         let artifact = build_account_artifact(
             AccountFields {
@@ -249,35 +263,26 @@ pub fn parse_global_basic_settings(
             if let Some(rel_close) = s[after_tag..].find(&close_pat) {
                 let raw_val = &s[after_tag..after_tag + rel_close];
                 if let Some(prop_name) = extract_xml_attr(tag_body, "name") {
-                    let pl = prop_name.to_ascii_lowercase();
-                    // Never emit sensitive-looking property values.
-                    if !pl.contains("roblosecurity")
-                        && !pl.contains("cookie")
-                        && !pl.contains("token")
-                        && !pl.contains("secret")
-                        && !pl.contains("password")
-                    {
-                        let decoded = unescape_xml_basic(raw_val.trim());
-                        let typed_val = match tag_name {
-                            "bool" => match decoded.to_ascii_lowercase().as_str() {
-                                "true" => json!(true),
-                                "false" => json!(false),
-                                _ => json!(sanitize_text(&decoded, 256)),
-                            },
-                            "int" | "int64" | "token" => decoded
-                                .parse::<i64>()
-                                .map(|n| json!(n))
-                                .unwrap_or_else(|_| json!(sanitize_text(&decoded, 256))),
-                            "float" | "double" => decoded
-                                .parse::<f64>()
-                                .ok()
-                                .filter(|f| f.is_finite())
-                                .map(|f| json!(f))
-                                .unwrap_or_else(|| json!(sanitize_text(&decoded, 256))),
-                            _ => json!(sanitize_text(&decoded, 256)),
-                        };
-                        settings.insert(sanitize_text(&prop_name, 128), typed_val);
-                    }
+                    let decoded = unescape_xml_basic(raw_val.trim());
+                    let typed_val = match tag_name {
+                        "bool" => match decoded.to_ascii_lowercase().as_str() {
+                            "true" => json!(true),
+                            "false" => json!(false),
+                            _ => json!(sanitize_text(&decoded, MAX_TOKEN_CHARS)),
+                        },
+                        "int" | "int64" | "token" => decoded
+                            .parse::<i64>()
+                            .map(|n| json!(n))
+                            .unwrap_or_else(|_| json!(sanitize_text(&decoded, MAX_TOKEN_CHARS))),
+                        "float" | "double" => decoded
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|f| f.is_finite())
+                            .map(|f| json!(f))
+                            .unwrap_or_else(|| json!(sanitize_text(&decoded, MAX_TOKEN_CHARS))),
+                        _ => json!(sanitize_text(&decoded, MAX_TOKEN_CHARS)),
+                    };
+                    settings.insert(sanitize_text(&prop_name, 128), typed_val);
                 }
                 pos = after_tag + rel_close + close_pat.len();
                 continue;

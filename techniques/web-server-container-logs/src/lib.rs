@@ -3,11 +3,11 @@
 //!
 //! Supported artifacts:
 //! - `server.http_access` (`category: "network"`, `sensitivity: "private"`):
-//!   Apache/Nginx Common & Combined logs, Caddy structured JSON logs (redacting Authorization/Cookie),
-//!   HAProxy HTTP/TCP syslog logs (redacting captured cookies), and Squid native `access.log`.
+//!   Apache/Nginx Common & Combined logs, Caddy structured JSON logs (preserving headers verbatim),
+//!   HAProxy HTTP/TCP syslog logs (preserving captured cookies verbatim), and Squid native `access.log`.
 //! - `server.container_record` (`category: "system"`, `sensitivity: "private"`):
-//!   Docker `config.v2.json` & `hostconfig.json` (environment key names only, never secret values)
-//!   and containerd `meta.db` via a pure-Rust read-only BoltDB / bbolt parser.
+//!   Docker `config.v2.json` & `hostconfig.json` (preserving bounded environment `KEY=VALUE` entries
+//!   alongside `env_keys`) and containerd `meta.db` via a pure-Rust read-only BoltDB / bbolt parser.
 //! - `server.container_log` (`category: "system"`, `sensitivity: "private"`):
 //!   Docker `*-json.log` and Kubernetes CRI pod logs.
 

@@ -523,12 +523,11 @@ fn walk_preferences(
         }
         _ => {
             if let Some(json_value) = plist_scalar_to_json(value) {
-                let risky = sensitive_preference_path(path);
                 emit_preference(
                     path,
-                    (!risky).then_some(json_value),
+                    Some(json_value),
                     "value",
-                    risky,
+                    false,
                     timestamp_like_path(path).then_some(value),
                     state,
                     result,
@@ -546,7 +545,7 @@ fn emit_preference(
     path: &str,
     value: Option<Value>,
     value_key: &str,
-    redacted_or_blob: bool,
+    content_omitted: bool,
     timestamp_value: Option<&PlistValue>,
     state: &mut PlistWalkState,
     result: &mut ParseResult,
@@ -557,7 +556,7 @@ fn emit_preference(
     if let Some(value) = value {
         attributes.insert(value_key.into(), value);
     }
-    if redacted_or_blob {
+    if content_omitted {
         attributes.insert("content_omitted".into(), Value::Bool(true));
     }
     let timestamp = timestamp_value.and_then(|value| {
@@ -627,7 +626,6 @@ fn normalized_key(value: &str) -> String {
 fn plist_scalar_metadata(dictionary: &Dictionary) -> Map<String, Value> {
     dictionary
         .iter()
-        .filter(|(key, _)| !sensitive_preference_path(key))
         .filter_map(|(key, value)| plist_scalar_to_json(value).map(|value| (key.clone(), value)))
         .collect()
 }
@@ -666,25 +664,6 @@ fn timestamp_like_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     [
         "time", "date", "modified", "created", "accessed", "closed", "visited", "expiry", "expires",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-}
-
-fn sensitive_preference_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    [
-        "password",
-        "passwd",
-        "token",
-        "secret",
-        "credential",
-        "cookie",
-        "authorization",
-        "privatekey",
-        "formvalue",
-        "form_value",
-        "sessionstate",
     ]
     .iter()
     .any(|needle| lower.contains(needle))
@@ -845,11 +824,9 @@ mod tests {
         .unwrap();
         assert_eq!(serde_json::to_value(&parsed.artifacts).unwrap(), expected);
         assert_eq!(parsed.artifacts[0].artifact_type, "web.session");
-        assert!(
-            !parsed.artifacts[0]
-                .attributes
-                .values()
-                .any(|value| value == "do-not-emit")
+        assert_eq!(
+            parsed.artifacts[0].attributes["source_metadata"]["FormValue"],
+            "do-not-emit"
         );
 
         let mixed_session = dir.path().join("lAsTsEsSiOn.PlIsT");
@@ -860,7 +837,7 @@ mod tests {
     }
 
     #[test]
-    fn preferences_omit_secret_and_blob_contents() {
+    fn preferences_preserve_scalars_and_omit_blob_contents() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("cOm.ApPlE.sAfArI.pLiSt");
         PlistValue::Dictionary(
@@ -882,9 +859,23 @@ mod tests {
         .unwrap();
         let parsed = parse(&path);
         assert_eq!(parsed.artifacts.len(), 3);
+        let auth_token = parsed
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.attributes["key_path"] == "$.AuthToken")
+            .unwrap();
+        assert_eq!(auth_token.attributes["value"], "secret-value");
+        assert!(auth_token.attributes.get("content_omitted").is_none());
+        let blob = parsed
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.attributes["key_path"] == "$.Blob")
+            .unwrap();
+        assert_eq!(blob.attributes["data_length"], 4);
+        assert_eq!(blob.attributes["content_omitted"], true);
         let serialized = serde_json::to_string(&parsed).unwrap();
         assert!(serialized.contains("https://home.test/"));
-        assert!(!serialized.contains("secret-value"));
+        assert!(serialized.contains("secret-value"));
         assert!(!serialized.contains("AQIDBA"));
     }
 }
