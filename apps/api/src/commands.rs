@@ -559,6 +559,7 @@ pub(crate) fn create_configured_source(
         created_at: timestamp.clone(),
         started_at: None,
         completed_at: None,
+        elapsed_ms: 0,
     };
     let mut scheduled = Vec::with_capacity(selected_techniques.len());
     for definition in selected_techniques {
@@ -579,6 +580,7 @@ pub(crate) fn create_configured_source(
             created_at: timestamp.clone(),
             started_at: None,
             completed_at: None,
+            elapsed_ms: 0,
         };
         let run = ModuleRunRecord {
             id: Ulid::new().to_string(),
@@ -596,6 +598,7 @@ pub(crate) fn create_configured_source(
             created_at: timestamp.clone(),
             started_at: None,
             completed_at: None,
+            elapsed_ms: 0,
         };
         // Source admission is metadata-first. Credential recovery requires a
         // later explicit analysis run and is never enabled implicitly here.
@@ -2140,6 +2143,7 @@ pub(crate) fn start_configured_analysis(
         created_at: timestamp.clone(),
         started_at: None,
         completed_at: None,
+        elapsed_ms: 0,
     };
     // Windows Chromium/Electron consumers may privately unwrap their own
     // Local State key when the explicitly selected DPAPI master-key technique
@@ -2168,6 +2172,7 @@ pub(crate) fn start_configured_analysis(
             created_at: timestamp.clone(),
             started_at: None,
             completed_at: None,
+            elapsed_ms: 0,
         };
         let run = ModuleRunRecord {
             id: Ulid::new().to_string(),
@@ -2185,6 +2190,7 @@ pub(crate) fn start_configured_analysis(
             created_at: timestamp.clone(),
             started_at: None,
             completed_at: None,
+            elapsed_ms: 0,
         };
         let run_config = if definition.manifest.id == "org.martyrdom.browser.firefox" {
             TechniqueRunConfig::firefox(firefox_primary_password.take(), firefox_decrypt_logins)

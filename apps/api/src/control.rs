@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     error TEXT,
     created_at TEXT NOT NULL,
     started_at TEXT,
-    completed_at TEXT
+    completed_at TEXT,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_case ON jobs(case_id, created_at DESC, id);
 CREATE INDEX IF NOT EXISTS idx_jobs_source ON jobs(data_source_id, created_at, id);
@@ -131,7 +132,13 @@ CREATE TABLE IF NOT EXISTS module_runs (
     created_at TEXT NOT NULL DEFAULT '',
     started_at TEXT,
     completed_at TEXT,
-    error TEXT
+    error TEXT,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS technique_checkpoints (
+    module_run_id TEXT NOT NULL REFERENCES module_runs(id) ON DELETE CASCADE,
+    file_id TEXT NOT NULL,
+    PRIMARY KEY (module_run_id, file_id)
 );
 
 CREATE TABLE IF NOT EXISTS audit_events (
@@ -208,6 +215,14 @@ fn ensure_case_open(connection: &Connection, case_id: &str) -> AppResult<()> {
             "case has unsupported lifecycle status '{status}'"
         ))),
     }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ResumableAnalysisJob {
+    pub plan: AnalysisPlanRecord,
+    pub parent: JobRecord,
+    pub children: Vec<JobRecord>,
+    pub runs: Vec<ModuleRunRecord>,
 }
 
 pub trait ControlStore: Send + Sync {
@@ -315,6 +330,22 @@ pub trait ControlStore: Send + Sync {
         case_id: &str,
         data_source_id: &str,
     ) -> AppResult<Vec<ModuleRunRecord>>;
+    /// Durably records completed input `file_id`s for an in-progress module run
+    /// after their artifacts are committed, enabling intra-technique resume.
+    fn record_completed_inputs(&self, module_run_id: &str, file_ids: &[String]) -> AppResult<()> {
+        let _ = (module_run_id, file_ids);
+        Ok(())
+    }
+    /// Returns all previously checkpointed input `file_id`s for a resuming run.
+    fn list_completed_inputs(&self, module_run_id: &str) -> AppResult<HashSet<String>> {
+        let _ = module_run_id;
+        Ok(HashSet::new())
+    }
+    /// Removes per-input checkpoints once a module run reaches a terminal state.
+    fn clear_completed_inputs(&self, module_run_id: &str) -> AppResult<()> {
+        let _ = module_run_id;
+        Ok(())
+    }
     fn append_event(
         &self,
         case_id: &str,
@@ -444,29 +475,166 @@ impl SqliteControlStore {
 
     /// Only after exclusive application locks and durable batch recovery. The
     /// coordinator does not resume in-memory queues from a previous process.
+    #[allow(dead_code)]
     pub(crate) fn interrupt_orphaned_jobs(&self) -> AppResult<()> {
+        self.interrupt_non_resumable_orphaned_jobs(&[])
+    }
+
+    /// Finds every replayable analysis run that was still `queued` or `running`
+    /// on an open case when the previous application session ended.
+    pub(crate) fn list_resumable_analysis_jobs(&self) -> AppResult<Vec<ResumableAnalysisJob>> {
+        self.with_connection(|db| {
+            let mut stmt = db.prepare(
+                "SELECT j.id,j.case_id,j.data_source_id,j.technique_id,j.technique_version,j.parent_job_id,
+                        j.status,j.phase,j.processed,j.total,j.warning_count,j.message,j.error,
+                        j.created_at,j.started_at,j.completed_at,COALESCE(j.elapsed_ms,0)
+                   FROM jobs j
+                   JOIN analysis_plans p ON p.job_id=j.id AND p.case_id=j.case_id AND p.data_source_id=j.data_source_id
+                   JOIN cases c ON c.id=j.case_id
+                  WHERE j.parent_job_id IS NULL
+                    AND j.status IN ('queued','running')
+                    AND p.replayable = 1
+                    AND c.status = 'open'
+                  ORDER BY j.created_at, j.id",
+            )?;
+            let parents = stmt
+                .query_map([], map_job)?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut results = Vec::new();
+            for parent in parents {
+                let Some(plan_row) = db
+                    .query_row(
+                        "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,
+                                firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,
+                                electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,
+                                created_at,zoom_decrypt
+                           FROM analysis_plans WHERE case_id=? AND data_source_id=? AND job_id=?",
+                        params![parent.case_id, parent.data_source_id, parent.id],
+                        map_analysis_plan,
+                    )
+                    .optional()?
+                else {
+                    continue;
+                };
+                let plan = decode_analysis_plan(plan_row)?;
+                let mut child_stmt = db.prepare(
+                    "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,
+                            status,phase,processed,total,warning_count,message,error,
+                            created_at,started_at,completed_at,COALESCE(elapsed_ms,0)
+                       FROM jobs WHERE case_id=? AND data_source_id=? AND parent_job_id=?
+                      ORDER BY created_at, id",
+                )?;
+                let children = child_stmt
+                    .query_map(
+                        params![parent.case_id, parent.data_source_id, parent.id],
+                        map_job,
+                    )?
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut run_stmt = db.prepare(
+                    "SELECT m.id,m.case_id,m.data_source_id,COALESCE(m.job_id,''),m.module_id,
+                            m.module_version,m.status,m.processed,m.artifact_count,m.warning_count,
+                            m.message,m.error,m.created_at,m.started_at,m.completed_at,COALESCE(m.elapsed_ms,0)
+                       FROM module_runs m
+                       JOIN jobs j ON j.id=m.job_id
+                      WHERE m.case_id=? AND m.data_source_id=? AND j.parent_job_id=?
+                      ORDER BY m.created_at, m.id",
+                )?;
+                let runs = run_stmt
+                    .query_map(
+                        params![parent.case_id, parent.data_source_id, parent.id],
+                        map_module_run,
+                    )?
+                    .collect::<Result<Vec<_>, _>>()?;
+                if children.is_empty() || runs.is_empty() {
+                    continue;
+                }
+                results.push(ResumableAnalysisJob {
+                    plan,
+                    parent,
+                    children,
+                    runs,
+                });
+            }
+            Ok(results)
+        })
+    }
+
+    /// Marks orphaned `queued`/`running` jobs as failed/interrupted EXCEPT those
+    /// belonging to `keep_parent_job_ids`, which are prepared for automatic resume
+    /// with their original `started_at`, `elapsed_ms`, and checkpointed progress.
+    pub(crate) fn interrupt_non_resumable_orphaned_jobs(
+        &self,
+        keep_parent_job_ids: &[String],
+    ) -> AppResult<()> {
         self.with_connection(|db| {
             let tx = db.transaction()?;
             let at = now();
             let reason =
                 "Interrupted: the previous application session ended before this job finished.";
-            tx.execute(
-                "UPDATE data_sources SET status=CASE WHEN status='analyzing' THEN 'ready' ELSE 'failed' END,
-                    updated_at=? WHERE status IN ('analyzing','ingesting','indexing') AND EXISTS (
-                    SELECT 1 FROM jobs j WHERE j.case_id=data_sources.case_id AND j.data_source_id=data_sources.id
-                    AND j.status IN ('queued','running'))",
-                [&at],
-            )?;
-            tx.execute(
-                "UPDATE module_runs SET status='failed',message=?1,error=?1,completed_at=?2
-                 WHERE status IN ('queued','running')",
-                params![reason, at],
-            )?;
-            tx.execute(
-                "UPDATE jobs SET status='failed',phase='interrupted',message=?1,error=?1,completed_at=?2
-                 WHERE status IN ('queued','running')",
-                params![reason, at],
-            )?;
+            let keep: HashSet<&str> = keep_parent_job_ids.iter().map(String::as_str).collect();
+            if keep.is_empty() {
+                tx.execute(
+                    "UPDATE data_sources SET status=CASE WHEN status='analyzing' THEN 'ready' ELSE 'failed' END,
+                        updated_at=? WHERE status IN ('analyzing','ingesting','indexing') AND EXISTS (
+                        SELECT 1 FROM jobs j WHERE j.case_id=data_sources.case_id AND j.data_source_id=data_sources.id
+                        AND j.status IN ('queued','running'))",
+                    [&at],
+                )?;
+                tx.execute(
+                    "UPDATE module_runs SET status='failed',message=?1,error=?1,completed_at=?2
+                     WHERE status IN ('queued','running')",
+                    params![reason, at],
+                )?;
+                tx.execute(
+                    "UPDATE jobs SET status='failed',phase='interrupted',message=?1,error=?1,completed_at=?2
+                     WHERE status IN ('queued','running')",
+                    params![reason, at],
+                )?;
+            } else {
+                tx.execute_batch(
+                    "CREATE TEMP TABLE IF NOT EXISTS keep_resumable_parents (job_id TEXT PRIMARY KEY);
+                     DELETE FROM keep_resumable_parents;",
+                )?;
+                for id in keep_parent_job_ids {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO keep_resumable_parents(job_id) VALUES(?1)",
+                        [id],
+                    )?;
+                }
+                tx.execute(
+                    "UPDATE data_sources SET status=CASE WHEN status='analyzing' THEN 'ready' ELSE 'failed' END,
+                        updated_at=? WHERE status IN ('analyzing','ingesting','indexing') AND EXISTS (
+                        SELECT 1 FROM jobs j WHERE j.case_id=data_sources.case_id AND j.data_source_id=data_sources.id
+                        AND j.status IN ('queued','running')
+                        AND j.id NOT IN (SELECT job_id FROM keep_resumable_parents)
+                        AND COALESCE(j.parent_job_id,'') NOT IN (SELECT job_id FROM keep_resumable_parents))",
+                    [&at],
+                )?;
+                tx.execute(
+                    "UPDATE module_runs SET status='failed',message=?1,error=?1,completed_at=?2
+                     WHERE status IN ('queued','running')
+                       AND job_id NOT IN (
+                           SELECT id FROM jobs
+                            WHERE id IN (SELECT job_id FROM keep_resumable_parents)
+                               OR parent_job_id IN (SELECT job_id FROM keep_resumable_parents)
+                       )",
+                    params![reason, at],
+                )?;
+                tx.execute(
+                    "UPDATE jobs SET status='failed',phase='interrupted',message=?1,error=?1,completed_at=?2
+                     WHERE status IN ('queued','running')
+                       AND id NOT IN (SELECT job_id FROM keep_resumable_parents)
+                       AND COALESCE(parent_job_id,'') NOT IN (SELECT job_id FROM keep_resumable_parents)",
+                    params![reason, at],
+                )?;
+                tx.execute(
+                    "UPDATE jobs SET phase='resuming',message='Resuming analysis from previous session'
+                     WHERE status IN ('queued','running')
+                       AND id IN (SELECT job_id FROM keep_resumable_parents)",
+                    [],
+                )?;
+                tx.execute_batch("DROP TABLE IF EXISTS keep_resumable_parents;")?;
+            }
             tx.commit()?;
             Ok(())
         })
@@ -512,6 +680,25 @@ impl SqliteControlStore {
             "module_runs",
             "created_at",
             "TEXT NOT NULL DEFAULT ''",
+        )?;
+        ensure_column(
+            connection,
+            "jobs",
+            "elapsed_ms",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
+        ensure_column(
+            connection,
+            "module_runs",
+            "elapsed_ms",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS technique_checkpoints (
+                module_run_id TEXT NOT NULL REFERENCES module_runs(id) ON DELETE CASCADE,
+                file_id TEXT NOT NULL,
+                PRIMARY KEY (module_run_id, file_id)
+            );",
         )?;
         ensure_column(
             connection,
@@ -932,8 +1119,8 @@ impl ControlStore for SqliteControlStore {
             }
             for run in module_runs {
                 transaction.execute(
-                    "INSERT INTO module_runs(id,case_id,data_source_id,job_id,module_id,module_version,config_hash,status,processed,artifact_count,warning_count,message,created_at,started_at,completed_at,error) VALUES(?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?)",
-                    params![run.id, run.case_id, run.data_source_id, run.job_id, run.technique_id, run.technique_version, "default:v1", run.status, to_i64(run.processed), to_i64(run.artifact_count), to_i64(run.warning_count), run.message, run.created_at, run.started_at, run.completed_at, run.error],
+                    "INSERT INTO module_runs(id,case_id,data_source_id,job_id,module_id,module_version,config_hash,status,processed,artifact_count,warning_count,message,created_at,started_at,completed_at,error,elapsed_ms) VALUES(?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?,?)",
+                    params![run.id, run.case_id, run.data_source_id, run.job_id, run.technique_id, run.technique_version, "default:v1", run.status, to_i64(run.processed), to_i64(run.artifact_count), to_i64(run.warning_count), run.message, run.created_at, run.started_at, run.completed_at, run.error, to_i64(run.elapsed_ms)],
                 )?;
             }
             transaction.commit()?;
@@ -1099,8 +1286,8 @@ impl ControlStore for SqliteControlStore {
             }
             for run in module_runs {
                 transaction.execute(
-                    "INSERT INTO module_runs(id,case_id,data_source_id,job_id,module_id,module_version,config_hash,status,processed,artifact_count,warning_count,message,created_at,started_at,completed_at,error) VALUES(?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?)",
-                    params![run.id, run.case_id, run.data_source_id, run.job_id, run.technique_id, run.technique_version, "default:v1", run.status, to_i64(run.processed), to_i64(run.artifact_count), to_i64(run.warning_count), run.message, run.created_at, run.started_at, run.completed_at, run.error],
+                    "INSERT INTO module_runs(id,case_id,data_source_id,job_id,module_id,module_version,config_hash,status,processed,artifact_count,warning_count,message,created_at,started_at,completed_at,error,elapsed_ms) VALUES(?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?,?)",
+                    params![run.id, run.case_id, run.data_source_id, run.job_id, run.technique_id, run.technique_version, "default:v1", run.status, to_i64(run.processed), to_i64(run.artifact_count), to_i64(run.warning_count), run.message, run.created_at, run.started_at, run.completed_at, run.error, to_i64(run.elapsed_ms)],
                 )?;
             }
             transaction.execute(
@@ -1229,7 +1416,7 @@ impl ControlStore for SqliteControlStore {
     ) -> AppResult<Option<JobRecord>> {
         self.with_connection(|connection| {
             let mut statement = connection.prepare_cached(
-                "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at FROM jobs WHERE case_id=? AND data_source_id=? AND id=?",
+                "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at,COALESCE(elapsed_ms,0) FROM jobs WHERE case_id=? AND data_source_id=? AND id=?",
             )?;
             Ok(statement
                 .query_row(params![case_id, data_source_id, id], map_job)
@@ -1252,7 +1439,7 @@ impl ControlStore for SqliteControlStore {
                     WHERE case_id=? AND parent_job_id IS NOT NULL AND technique_id IS NOT NULL
                  ) SELECT j.id,j.case_id,j.data_source_id,j.technique_id,j.technique_version,
                     j.parent_job_id,j.status,j.phase,j.processed,j.total,j.warning_count,
-                    '',NULL,j.created_at,j.started_at,j.completed_at
+                    '',NULL,j.created_at,j.started_at,j.completed_at,COALESCE(j.elapsed_ms,0)
                  FROM ranked r JOIN jobs j ON j.rowid=r.job_row
                  WHERE r.position=1 AND j.id IS NOT NULL",
             )?;
@@ -1265,7 +1452,7 @@ impl ControlStore for SqliteControlStore {
     fn list_jobs(&self, case_id: &str) -> AppResult<Vec<JobRecord>> {
         self.with_connection(|connection| {
             let mut statement = connection.prepare_cached(
-                "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at FROM jobs WHERE case_id=? ORDER BY CASE WHEN parent_job_id IS NULL THEN 0 ELSE 1 END,created_at DESC,id LIMIT ?",
+                "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at,COALESCE(elapsed_ms,0) FROM jobs WHERE case_id=? ORDER BY CASE WHEN parent_job_id IS NULL THEN 0 ELSE 1 END,created_at DESC,id LIMIT ?",
             )?;
             Ok(statement
                 .query_map(params![case_id, MAX_JOBS_PER_CASE], map_job)?
@@ -1325,9 +1512,9 @@ impl ControlStore for SqliteControlStore {
         self.with_connection(|connection| {
             let limit = limit.clamp(1, 5_000) as i64;
             let sql = if data_source_id.is_some() {
-                "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at FROM jobs WHERE case_id=? AND data_source_id=? ORDER BY created_at,id LIMIT ?"
+                "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at,COALESCE(elapsed_ms,0) FROM jobs WHERE case_id=? AND data_source_id=? ORDER BY created_at,id LIMIT ?"
             } else {
-                "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at FROM jobs WHERE case_id=? ORDER BY created_at,id LIMIT ?"
+                "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at,COALESCE(elapsed_ms,0) FROM jobs WHERE case_id=? ORDER BY created_at,id LIMIT ?"
             };
             let mut statement = connection.prepare_cached(sql)?;
             let rows = match data_source_id {
@@ -1349,9 +1536,9 @@ impl ControlStore for SqliteControlStore {
         self.with_connection(|connection| {
             let limit = limit.clamp(1, 5_000) as i64;
             let sql = if data_source_id.is_some() {
-                "SELECT id,case_id,data_source_id,COALESCE(job_id,''),module_id,module_version,status,processed,artifact_count,warning_count,message,error,created_at,started_at,completed_at FROM module_runs WHERE case_id=? AND data_source_id=? ORDER BY created_at,id LIMIT ?"
+                "SELECT id,case_id,data_source_id,COALESCE(job_id,''),module_id,module_version,status,processed,artifact_count,warning_count,message,error,created_at,started_at,completed_at,COALESCE(elapsed_ms,0) FROM module_runs WHERE case_id=? AND data_source_id=? ORDER BY created_at,id LIMIT ?"
             } else {
-                "SELECT id,case_id,data_source_id,COALESCE(job_id,''),module_id,module_version,status,processed,artifact_count,warning_count,message,error,created_at,started_at,completed_at FROM module_runs WHERE case_id=? ORDER BY created_at,id LIMIT ?"
+                "SELECT id,case_id,data_source_id,COALESCE(job_id,''),module_id,module_version,status,processed,artifact_count,warning_count,message,error,created_at,started_at,completed_at,COALESCE(elapsed_ms,0) FROM module_runs WHERE case_id=? ORDER BY created_at,id LIMIT ?"
             };
             let mut statement = connection.prepare_cached(sql)?;
             let rows = match data_source_id {
@@ -1416,7 +1603,7 @@ impl ControlStore for SqliteControlStore {
     ) -> AppResult<Vec<ModuleRunRecord>> {
         self.with_connection(|connection| {
             let mut statement = connection.prepare_cached(
-                "SELECT id,case_id,data_source_id,COALESCE(job_id,''),module_id,module_version,status,processed,artifact_count,warning_count,message,error,created_at,started_at,completed_at FROM module_runs WHERE case_id=? AND data_source_id=? ORDER BY created_at,id LIMIT 500",
+                "SELECT id,case_id,data_source_id,COALESCE(job_id,''),module_id,module_version,status,processed,artifact_count,warning_count,message,error,created_at,started_at,completed_at,COALESCE(elapsed_ms,0) FROM module_runs WHERE case_id=? AND data_source_id=? ORDER BY created_at,id LIMIT 500",
             )?;
             Ok(statement
                 .query_map(params![case_id, data_source_id], map_module_run)?
@@ -1435,7 +1622,7 @@ impl ControlStore for SqliteControlStore {
             // after arbitrarily many reruns. SQLite's text ordering matches the
             // (completed_at.unwrap_or(created_at), id) comparison in analytics.
             let mut statement = connection.prepare_cached(
-                "SELECT id,case_id,data_source_id,COALESCE(job_id,''),module_id,module_version,status,processed,artifact_count,warning_count,message,error,created_at,started_at,completed_at \
+                "SELECT id,case_id,data_source_id,COALESCE(job_id,''),module_id,module_version,status,processed,artifact_count,warning_count,message,error,created_at,started_at,completed_at,COALESCE(elapsed_ms,0) \
                  FROM (SELECT module_runs.*, ROW_NUMBER() OVER ( \
                      PARTITION BY module_id \
                      ORDER BY CASE WHEN status='complete' THEN 0 ELSE 1 END, \
@@ -1447,6 +1634,45 @@ impl ControlStore for SqliteControlStore {
             Ok(statement
                 .query_map(params![case_id, data_source_id], map_module_run)?
                 .collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    fn record_completed_inputs(&self, module_run_id: &str, file_ids: &[String]) -> AppResult<()> {
+        if file_ids.is_empty() {
+            return Ok(());
+        }
+        self.with_connection(|connection| {
+            let tx = connection.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT OR IGNORE INTO technique_checkpoints(module_run_id, file_id) VALUES(?1, ?2)",
+                )?;
+                for file_id in file_ids {
+                    stmt.execute(params![module_run_id, file_id])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    fn list_completed_inputs(&self, module_run_id: &str) -> AppResult<HashSet<String>> {
+        self.with_connection(|connection| {
+            let mut stmt = connection.prepare_cached(
+                "SELECT file_id FROM technique_checkpoints WHERE module_run_id=?1",
+            )?;
+            let rows = stmt.query_map([module_run_id], |row| row.get::<_, String>(0))?;
+            Ok(rows.collect::<Result<HashSet<_>, _>>()?)
+        })
+    }
+
+    fn clear_completed_inputs(&self, module_run_id: &str) -> AppResult<()> {
+        self.with_connection(|connection| {
+            let mut stmt = connection.prepare_cached(
+                "DELETE FROM technique_checkpoints WHERE module_run_id=?1",
+            )?;
+            stmt.execute([module_run_id])?;
+            Ok(())
         })
     }
 
@@ -1621,6 +1847,7 @@ fn update_job_in_connection(connection: &Connection, record: &JobRecord) -> AppR
         record.error,
         record.started_at,
         record.completed_at,
+        to_i64(record.elapsed_ms),
         record.id,
         record.case_id
     ];
@@ -1630,15 +1857,15 @@ fn update_job_in_connection(connection: &Connection, record: &JobRecord) -> AppR
     if !connection.is_autocommit() {
         let mut statement = connection.prepare_cached(
             "UPDATE jobs SET technique_id=?1,technique_version=?2,status=?4,phase=?5,processed=?6,\
-         total=?7,warning_count=?8,message=?9,error=?10,started_at=?11,completed_at=?12 \
-         WHERE id=?13 AND case_id=?14 AND parent_job_id IS ?3",
+         total=?7,warning_count=?8,message=?9,error=?10,started_at=?11,completed_at=?12,elapsed_ms=?13 \
+         WHERE id=?14 AND case_id=?15 AND parent_job_id IS ?3",
         )?;
         if statement.execute(values)? != 0 {
             return Ok(());
         }
     }
     let mut statement = connection.prepare_cached(
-        "UPDATE jobs SET technique_id=?,technique_version=?,parent_job_id=?,status=?,phase=?,processed=?,total=?,warning_count=?,message=?,error=?,started_at=?,completed_at=? WHERE id=? AND case_id=?",
+        "UPDATE jobs SET technique_id=?,technique_version=?,parent_job_id=?,status=?,phase=?,processed=?,total=?,warning_count=?,message=?,error=?,started_at=?,completed_at=?,elapsed_ms=? WHERE id=? AND case_id=?",
     )?;
     let changed = statement.execute(values)?;
     if changed == 0 {
@@ -1652,7 +1879,7 @@ fn update_module_run_in_connection(
     record: &ModuleRunRecord,
 ) -> AppResult<()> {
     let mut statement = connection.prepare_cached(
-        "UPDATE module_runs SET job_id=?,module_id=?,module_version=?,status=?,processed=?,artifact_count=?,warning_count=?,message=?,error=?,started_at=?,completed_at=? WHERE id=? AND case_id=?",
+        "UPDATE module_runs SET job_id=?,module_id=?,module_version=?,status=?,processed=?,artifact_count=?,warning_count=?,message=?,error=?,started_at=?,completed_at=?,elapsed_ms=? WHERE id=? AND case_id=?",
     )?;
     let changed = statement.execute(params![
         record.job_id,
@@ -1666,6 +1893,7 @@ fn update_module_run_in_connection(
         record.error,
         record.started_at,
         record.completed_at,
+        to_i64(record.elapsed_ms),
         record.id,
         record.case_id
     ])?;
@@ -1870,6 +2098,7 @@ fn map_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRecord> {
         created_at: row.get(13)?,
         started_at: row.get(14)?,
         completed_at: row.get(15)?,
+        elapsed_ms: row.get::<_, i64>(16)?.max(0) as u64,
     })
 }
 
@@ -1890,13 +2119,14 @@ fn map_module_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModuleRunRecord> 
         created_at: row.get(12)?,
         started_at: row.get(13)?,
         completed_at: row.get(14)?,
+        elapsed_ms: row.get::<_, i64>(15)?.max(0) as u64,
     })
 }
 
 fn insert_job(transaction: &rusqlite::Transaction<'_>, record: &JobRecord) -> AppResult<()> {
     transaction.execute(
-        "INSERT INTO jobs(id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        params![record.id, record.case_id, record.data_source_id, record.technique_id, record.technique_version, record.parent_job_id, record.status, record.phase, to_i64(record.processed), record.total.map(to_i64), to_i64(record.warning_count), record.message, record.error, record.created_at, record.started_at, record.completed_at],
+        "INSERT INTO jobs(id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at,elapsed_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        params![record.id, record.case_id, record.data_source_id, record.technique_id, record.technique_version, record.parent_job_id, record.status, record.phase, to_i64(record.processed), record.total.map(to_i64), to_i64(record.warning_count), record.message, record.error, record.created_at, record.started_at, record.completed_at, to_i64(record.elapsed_ms)],
     )?;
     Ok(())
 }
@@ -2661,6 +2891,7 @@ mod tests {
             created_at: timestamp.clone(),
             started_at: None,
             completed_at: None,
+            elapsed_ms: 0,
         };
         let mut job = JobRecord {
             id: "technique-job".into(),
@@ -2679,6 +2910,7 @@ mod tests {
             created_at: timestamp.clone(),
             started_at: None,
             completed_at: None,
+            elapsed_ms: 0,
         };
         let mut run = ModuleRunRecord {
             id: "technique-run".into(),
@@ -2696,6 +2928,7 @@ mod tests {
             created_at: timestamp,
             started_at: None,
             completed_at: None,
+            elapsed_ms: 0,
         };
         store
             .create_source_with_plan(&source, &parent_job, &[job.clone()], &[run.clone()])
@@ -3333,6 +3566,7 @@ mod duplicate_analysis_tests {
             created_at: timestamp.clone(),
             started_at: None,
             completed_at: None,
+            elapsed_ms: 0,
         };
         let children: Vec<_> = selected
             .iter()
@@ -3365,6 +3599,7 @@ mod duplicate_analysis_tests {
                 created_at: timestamp.clone(),
                 started_at: None,
                 completed_at: None,
+                elapsed_ms: 0,
             })
             .collect();
         let replay = AnalysisPlanRecord {

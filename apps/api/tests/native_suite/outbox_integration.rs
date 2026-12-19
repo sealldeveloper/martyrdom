@@ -97,6 +97,7 @@ fn seed_control(store: &SqliteControlStore) -> JobRecord {
         created_at: timestamp(),
         started_at: Some(timestamp()),
         completed_at: None,
+        elapsed_ms: 0,
     };
     store.create_job(&job).unwrap();
     job

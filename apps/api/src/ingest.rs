@@ -976,6 +976,9 @@ fn optional_technique_preflight(
         }
         "org.martyrdom.interesting.files" => "Interesting Files requires configured rule sets",
         "org.martyrdom.yara.analyzer" => "YARA requires configured rules",
+        "org.martyrdom.keyword.search" => {
+            "Keyword search requires configured keyword lists or built-in lists"
+        }
         _ => return Ok(None),
     };
     // The coordinator adds a selector limit even without analyst settings.
@@ -1100,6 +1103,7 @@ pub struct IngestService {
     technique_defer_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     technique_deferrals: Arc<Mutex<HashMap<String, u64>>>,
     technique_defer_seq: Arc<AtomicU64>,
+    shutting_down: Arc<AtomicBool>,
     activity: Arc<crate::deletion::ActivityRegistry>,
     bitlocker_leases: crate::bitlocker::BitlockerLeases,
 }
@@ -1153,6 +1157,7 @@ impl IngestService {
             technique_defer_flags: Arc::new(Mutex::new(HashMap::new())),
             technique_deferrals: Arc::new(Mutex::new(HashMap::new())),
             technique_defer_seq: Arc::new(AtomicU64::new(0)),
+            shutting_down: Arc::new(AtomicBool::new(false)),
             activity: Arc::new(crate::deletion::ActivityRegistry::default()),
             bitlocker_leases: crate::bitlocker::BitlockerLeases::default(),
         };
@@ -1389,6 +1394,30 @@ impl IngestService {
         }
     }
 
+    /// Signals all active analyses to pause cleanly for application shutdown,
+    /// persisting their latest elapsed time and checkpoints without marking
+    /// them cancelled or failed so the next session resumes where they left off.
+    pub fn suspend_for_shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        self.execution_governor.changed.notify_all();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            let active = self
+                .analysis_cancellations
+                .lock()
+                .map(|map| !map.is_empty())
+                .unwrap_or(false);
+            if !active {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    pub(super) fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
     pub fn is_analysis_cancellable(&self, job_id: &str) -> bool {
         self.analysis_cancellations
             .lock()
@@ -1512,70 +1541,175 @@ impl IngestService {
         mut job: JobRecord,
         mut techniques: Vec<ScheduledTechnique>,
     ) -> AppResult<()> {
+        let parent_base_elapsed_ms = job.elapsed_ms;
+        let parent_session_started = Instant::now();
+        let refresh_parent_elapsed = |job: &mut JobRecord| {
+            job.elapsed_ms = parent_base_elapsed_ms
+                .saturating_add(parent_session_started.elapsed().as_millis() as u64);
+        };
         if self.analysis_cancelled(&job.id) {
+            refresh_parent_elapsed(&mut job);
             self.mark_analysis_cancelled(job, techniques, ANALYSIS_CANCELLED);
             return Ok(());
         }
+        if self.is_shutting_down() {
+            refresh_parent_elapsed(&mut job);
+            let _ = self.control.update_job(&job);
+            return Ok(());
+        }
+        let resuming = job.started_at.is_some();
+        if job.started_at.is_none() {
+            job.started_at = Some(now());
+        }
         job.status = "running".into();
-        job.phase = "selecting-inputs".into();
-        job.message = format!(
-            "Selecting indexed inputs for {} techniques",
-            techniques.len()
-        );
-        job.started_at = Some(now());
+        job.phase = if resuming {
+            "resuming".into()
+        } else {
+            "selecting-inputs".into()
+        };
+
+        // Partition techniques: any technique already in a terminal state from a
+        // previous session stays untouched; only unfinished techniques run.
+        let mut active_indices = Vec::new();
+        let mut active_techniques = Vec::new();
+        for (idx, technique) in techniques.iter_mut().enumerate() {
+            if matches!(
+                technique.run.status.as_str(),
+                "complete" | "failed" | "skipped" | "cancelled"
+            ) {
+                continue;
+            }
+            active_indices.push(idx);
+            active_techniques.push(ScheduledTechnique {
+                definition: technique.definition.clone(),
+                job: technique.job.clone(),
+                run: technique.run.clone(),
+                run_config: std::mem::take(&mut technique.run_config),
+            });
+        }
+        let already_done = techniques.len().saturating_sub(active_techniques.len()) as u64;
+        job.processed = already_done;
+        job.total = Some(techniques.len() as u64);
+        job.message = if resuming && already_done > 0 {
+            format!(
+                "Resuming analysis: {} of {} techniques already finished, running {} remaining",
+                already_done,
+                techniques.len(),
+                active_techniques.len()
+            )
+        } else {
+            format!(
+                "Selecting indexed inputs for {} techniques",
+                active_techniques.len()
+            )
+        };
+        refresh_parent_elapsed(&mut job);
         self.control.update_job(&job)?;
         self.publish_nonfatal(&job.case_id, "job.updated", &job);
 
-        let outcome = match source.kind.as_str() {
-            "memory-dump" => self.run_memory_techniques(&source, &mut techniques)?,
-            "directory" => {
-                let root = PathBuf::from(&source.canonical_path);
-                validate_directory_root(&root)?;
-                let (mut candidates, overflow) =
-                    self.collect_indexed_candidates(&source, &techniques)?;
-                job.phase = "techniques".into();
-                job.message = format!("Running {} selected techniques", techniques.len());
-                self.control.update_job(&job)?;
-                self.publish_nonfatal(&job.case_id, "job.updated", &job);
-                self.run_directory_techniques(
-                    &root,
-                    &source,
-                    &mut techniques,
-                    &mut candidates,
-                    &overflow,
-                )
-            }
-            "disk-image" => {
-                crate::image_representation::resolve(&self.config.data_dir, &source)?;
-                if let Err(error) = self
-                    .image_content
-                    .ensure_companion_index(&source.case_id, &source)
-                {
-                    // A read-only or older derived catalog must remain usable;
-                    // companion queries still work without the optional index.
-                    tracing::warn!(error = %error, "could not index image companion lookups");
+        let outcome = if active_techniques.is_empty() {
+            TechniqueOutcome::default()
+        } else {
+            match source.kind.as_str() {
+                "memory-dump" => self.run_memory_techniques(&source, &mut active_techniques)?,
+                "directory" => {
+                    let root = PathBuf::from(&source.canonical_path);
+                    validate_directory_root(&root)?;
+                    let (mut candidates, overflow) =
+                        self.collect_indexed_candidates(&source, &active_techniques)?;
+                    job.phase = "techniques".into();
+                    job.message = if resuming {
+                        format!(
+                            "Resuming {} remaining techniques ({} already finished)",
+                            active_techniques.len(),
+                            already_done
+                        )
+                    } else {
+                        format!("Running {} selected techniques", active_techniques.len())
+                    };
+                    refresh_parent_elapsed(&mut job);
+                    self.control.update_job(&job)?;
+                    self.publish_nonfatal(&job.case_id, "job.updated", &job);
+                    self.run_directory_techniques(
+                        &root,
+                        &source,
+                        &mut active_techniques,
+                        &mut candidates,
+                        &overflow,
+                    )
                 }
-                let (mut candidates, overflow) =
-                    self.collect_indexed_candidates(&source, &techniques)?;
-                job.phase = "techniques".into();
-                job.message = format!(
-                    "Staging image-backed inputs for {} selected techniques",
-                    techniques.len()
-                );
-                self.control.update_job(&job)?;
-                self.publish_nonfatal(&job.case_id, "job.updated", &job);
-                self.run_image_techniques(&source, &mut techniques, &mut candidates, &overflow)
-            }
-            other => {
-                return Err(AppError::BadRequest(format!(
-                    "unsupported data-source kind '{other}'"
-                )));
+                "disk-image" => {
+                    crate::image_representation::resolve(&self.config.data_dir, &source)?;
+                    if let Err(error) = self
+                        .image_content
+                        .ensure_companion_index(&source.case_id, &source)
+                    {
+                        // A read-only or older derived catalog must remain usable;
+                        // companion queries still work without the optional index.
+                        tracing::warn!(error = %error, "could not index image companion lookups");
+                    }
+                    let (mut candidates, overflow) =
+                        self.collect_indexed_candidates(&source, &active_techniques)?;
+                    job.phase = "techniques".into();
+                    job.message = if resuming {
+                        format!(
+                            "Resuming {} image techniques ({} already finished)",
+                            active_techniques.len(),
+                            already_done
+                        )
+                    } else {
+                        format!(
+                            "Staging image-backed inputs for {} selected techniques",
+                            active_techniques.len()
+                        )
+                    };
+                    refresh_parent_elapsed(&mut job);
+                    self.control.update_job(&job)?;
+                    self.publish_nonfatal(&job.case_id, "job.updated", &job);
+                    self.run_image_techniques(
+                        &source,
+                        &mut active_techniques,
+                        &mut candidates,
+                        &overflow,
+                    )
+                }
+                other => {
+                    return Err(AppError::BadRequest(format!(
+                        "unsupported data-source kind '{other}'"
+                    )));
+                }
             }
         };
+
+        for (orig_idx, updated) in active_indices.into_iter().zip(active_techniques.into_iter()) {
+            techniques[orig_idx] = updated;
+        }
+
+        if self.is_shutting_down() {
+            refresh_parent_elapsed(&mut job);
+            let done_now = techniques
+                .iter()
+                .filter(|t| {
+                    matches!(
+                        t.run.status.as_str(),
+                        "complete" | "failed" | "skipped" | "cancelled"
+                    )
+                })
+                .count() as u64;
+            job.processed = done_now;
+            job.phase = "paused".into();
+            job.message = format!(
+                "Paused for shutdown ({done_now} of {} techniques finished); will resume on next launch",
+                techniques.len()
+            );
+            let _ = self.control.update_job(&job);
+            return Ok(());
+        }
 
         self.update_analysis_source_summary(&source, &techniques, outcome.derived.len() as u64)?;
 
         if self.analysis_cancelled(&job.id) {
+            refresh_parent_elapsed(&mut job);
             self.mark_analysis_cancelled(job, techniques, ANALYSIS_CANCELLED);
             return Ok(());
         }
@@ -1592,17 +1726,30 @@ impl IngestService {
             .iter()
             .filter(|technique| technique.run.status == "failed")
             .count();
+        let total_processed_inputs: u64 = techniques
+            .iter()
+            .map(|technique| technique.run.processed)
+            .sum();
+        let total_artifacts: u64 = techniques
+            .iter()
+            .map(|technique| technique.run.artifact_count)
+            .sum();
+        let total_warnings: u64 = techniques
+            .iter()
+            .map(|technique| technique.run.warning_count)
+            .sum::<u64>()
+            .max(outcome.warnings);
         job.status = if failed > 0 { "failed" } else { "complete" }.into();
         job.phase = job.status.clone();
         job.processed = techniques.len() as u64;
         job.total = Some(techniques.len() as u64);
-        job.warning_count = outcome.warnings;
+        job.warning_count = total_warnings;
         job.message = format!(
-            "Analysis finished: {completed} complete, {skipped} skipped, {failed} failed; processed {} inputs and committed {} artifacts",
-            outcome.processed, outcome.artifacts
+            "Analysis finished: {completed} complete, {skipped} skipped, {failed} failed; processed {total_processed_inputs} inputs and committed {total_artifacts} artifacts"
         );
         job.error = (failed > 0).then(|| format!("{failed} selected techniques failed"));
         job.completed_at = Some(now());
+        refresh_parent_elapsed(&mut job);
         self.control.update_job(&job)?;
         self.publish_nonfatal(&job.case_id, "job.updated", &job);
         Ok(())
@@ -2846,10 +2993,18 @@ impl IngestService {
                     run: item.run.clone(),
                     run_config: std::mem::take(&mut item.run_config),
                 };
+                let mut continuation = FileTechniqueContinuation::default();
+                if let Ok(prior_done) = self.control.list_completed_inputs(&item.run.id)
+                    && !prior_done.is_empty()
+                {
+                    continuation.selected_inputs.extend(prior_done.iter().cloned());
+                    continuation.completed_inputs.extend(prior_done);
+                    continuation.successful_worker_count = 1;
+                }
                 let mut node = ScheduledExecution {
                     definition,
                     record: Some(record),
-                    continuation: FileTechniqueContinuation::default(),
+                    continuation,
                     pending: VecDeque::new(),
                     queued: HashSet::new(),
                     attempted: HashSet::new(),
@@ -3113,6 +3268,28 @@ impl IngestService {
                     }
                 }
 
+                let shutting_down = self.is_shutting_down();
+                if shutting_down {
+                    if drain.tasks.is_empty() {
+                        for node in &mut nodes {
+                            if !node.finalized
+                                && let Some(record) = &mut node.record
+                            {
+                                record.job.status = "running".into();
+                                record.run.status = "running".into();
+                                record.job.phase = "paused".into();
+                                record.job.message =
+                                    "Paused for shutdown; will resume on next launch".into();
+                                record.run.message = record.job.message.clone();
+                                self.persist_technique(record);
+                            }
+                        }
+                        break;
+                    }
+                    self.execution_governor.publish(&parent_id, Vec::new());
+                    self.execution_governor.wait();
+                    continue;
+                }
                 let cancelled = abort.load(Ordering::Acquire)
                     || nodes
                         .iter()
@@ -3863,10 +4040,27 @@ impl IngestService {
         phase: TechniquePass,
     ) -> TechniqueOutcome {
         let technique_id = technique.definition.manifest.id.clone();
+        let phase_base_elapsed_ms = technique.run.elapsed_ms.max(technique.job.elapsed_ms);
+        let phase_session_started = Instant::now();
+        let update_elapsed = |tech: &mut ScheduledTechnique| {
+            let ms = phase_base_elapsed_ms
+                .saturating_add(phase_session_started.elapsed().as_millis() as u64);
+            tech.job.elapsed_ms = ms;
+            tech.run.elapsed_ms = ms;
+        };
         let processed_before = technique.run.processed;
         let artifacts_before = technique.run.artifact_count;
         let warnings_before = technique.run.warning_count;
         let first_phase = !continuation.initialized;
+        if let Ok(prior_done) = self.control.list_completed_inputs(&technique.run.id)
+            && !prior_done.is_empty()
+        {
+            continuation.selected_inputs.extend(prior_done.iter().cloned());
+            continuation.completed_inputs.extend(prior_done);
+            if continuation.successful_worker_count == 0 {
+                continuation.successful_worker_count = 1;
+            }
+        }
         let successful_before = continuation.successful_worker_count;
         let retry_candidates = self
             .execution_mode
@@ -3977,6 +4171,9 @@ impl IngestService {
         let mut deferred_inputs = Vec::new();
         let mut retry_heavy = false;
         while let Some(batch) = batches.pop_front() {
+            if self.is_shutting_down() {
+                break;
+            }
             if self.technique_cancelled(technique) {
                 failed = Some(ANALYSIS_CANCELLED.into());
                 break;
@@ -4034,6 +4231,10 @@ impl IngestService {
                 let _ = fs::remove_dir_all(stage_root);
                 continue;
             }
+            if self.is_shutting_down() {
+                let _ = fs::remove_dir_all(stage_root);
+                break;
+            }
             if self.technique_cancelled(technique) {
                 let _ = fs::remove_dir_all(stage_root);
                 failed = Some(ANALYSIS_CANCELLED.into());
@@ -4074,6 +4275,12 @@ impl IngestService {
                     continuation
                         .completed_inputs
                         .extend(staged.iter().map(|input| input.file_id.clone()));
+                    let completed_batch_ids: Vec<String> =
+                        staged.iter().map(|input| input.file_id.clone()).collect();
+                    let _ = self
+                        .control
+                        .record_completed_inputs(&technique.run.id, &completed_batch_ids);
+                    update_elapsed(technique);
                     technique.job.warning_count += outcome.warnings;
                     technique.run.warning_count = technique.job.warning_count;
                     let mut recursive_candidates = Vec::new();
@@ -4117,8 +4324,14 @@ impl IngestService {
 
         continuation.next_batch = next_batch;
         technique.run.warning_count = technique.job.warning_count;
+        update_elapsed(technique);
         self.remove_technique_stage_root(source, technique);
-        if self.technique_cancelled(technique) {
+        if self.is_shutting_down() {
+            technique.job.phase = "paused".into();
+            technique.job.message = "Paused for shutdown; will resume on next launch".into();
+            technique.run.message = technique.job.message.clone();
+            self.persist_technique(technique);
+        } else if self.technique_cancelled(technique) {
             self.finish_technique(
                 technique,
                 "cancelled",
@@ -17005,6 +17218,7 @@ impl IngestService {
         technique.run.message = final_message;
         technique.run.error = final_error;
         technique.run.completed_at = technique.job.completed_at.clone();
+        let _ = self.control.clear_completed_inputs(&technique.run.id);
         self.persist_technique(technique);
     }
 
@@ -24697,6 +24911,7 @@ mod tests {
                 created_at: now(),
                 started_at: Some(now()),
                 completed_at: None,
+                elapsed_ms: 0,
             },
             run: ModuleRunRecord {
                 id: "module-run".into(),
@@ -24714,6 +24929,7 @@ mod tests {
                 created_at: now(),
                 started_at: Some(now()),
                 completed_at: None,
+                elapsed_ms: 0,
             },
             run_config: TechniqueRunConfig::default(),
         }
@@ -30664,6 +30880,7 @@ mod tests {
                     created_at: String::new(),
                     started_at: None,
                     completed_at: None,
+                    elapsed_ms: 0,
                 },
                 run: ModuleRunRecord {
                     id: "run-b8".into(),
@@ -30681,6 +30898,7 @@ mod tests {
                     created_at: String::new(),
                     started_at: None,
                     completed_at: None,
+                    elapsed_ms: 0,
                 },
                 run_config: TechniqueRunConfig::default(),
             }
@@ -30952,6 +31170,7 @@ mod tests {
                     created_at: String::new(),
                     started_at: None,
                     completed_at: None,
+                    elapsed_ms: 0,
                 },
                 run: ModuleRunRecord {
                     id: "run-b9".into(),
@@ -30969,6 +31188,7 @@ mod tests {
                     created_at: String::new(),
                     started_at: None,
                     completed_at: None,
+                    elapsed_ms: 0,
                 },
                 run_config: TechniqueRunConfig::default(),
             }
@@ -31187,6 +31407,7 @@ mod tests {
                     created_at: String::new(),
                     started_at: None,
                     completed_at: None,
+                    elapsed_ms: 0,
                 },
                 run: ModuleRunRecord {
                     id: "run-b10".into(),
@@ -31204,6 +31425,7 @@ mod tests {
                     created_at: String::new(),
                     started_at: None,
                     completed_at: None,
+                    elapsed_ms: 0,
                 },
                 run_config: TechniqueRunConfig::default(),
             }
@@ -31489,6 +31711,7 @@ mod tests {
                     created_at: String::new(),
                     started_at: None,
                     completed_at: None,
+                    elapsed_ms: 0,
                 },
                 run: ModuleRunRecord {
                     id: "run-b11".into(),
@@ -31506,6 +31729,7 @@ mod tests {
                     created_at: String::new(),
                     started_at: None,
                     completed_at: None,
+                    elapsed_ms: 0,
                 },
                 run_config: TechniqueRunConfig::default(),
             }

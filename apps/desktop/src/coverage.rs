@@ -565,6 +565,7 @@ mod tests {
             created_at: String::new(),
             started_at: None,
             completed_at: None,
+            elapsed_ms: 0,
         };
         let jobs = [
             job("first", "a", "s"),

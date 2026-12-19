@@ -135,6 +135,7 @@ fn job(case_id: &str, source_id: &str, status: &str) -> JobRecord {
         created_at: now(),
         started_at: None,
         completed_at: None,
+        elapsed_ms: 0,
     }
 }
 

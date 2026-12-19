@@ -84,9 +84,9 @@ use crate::{
 const SHARD_BYTES_THRESHOLD: u64 = 16 * 1024 * 1024;
 const SHARD_INPUTS_THRESHOLD: usize = 5_000;
 const DEFAULT_SHARD_WORKERS: usize = 4;
-const IMAGE_EXTRACT_CONCURRENCY: usize = 4;
+const IMAGE_EXTRACT_CONCURRENCY: usize = 8;
 const STREAM_WINDOW_DIRECTORY: usize = 256;
-const STREAM_WINDOW_IMAGE: usize = 64;
+const STREAM_WINDOW_IMAGE: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionRoute {
@@ -233,10 +233,76 @@ fn is_inprocess_candidate(technique: &ScheduledTechnique) -> bool {
     )
 }
 
-/// Refcounted staged file directory that automatically deletes itself once every
-/// matching technique has completed processing the input.
+fn extension_priority_bucket(candidate: &TechniqueCandidate) -> u8 {
+    let path_str = candidate.relative_path.to_string_lossy();
+    let lower_name = candidate
+        .relative_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_else(|| path_str.to_ascii_lowercase());
+    if lower_name.ends_with(".slack") || lower_name.ends_with("-slack") {
+        return 5;
+    }
+    let ext = lower_name
+        .rsplit_once('.')
+        .map(|(_, e)| e)
+        .unwrap_or("");
+    match ext {
+        // Bucket 0: Documents & mail
+        "pdf" | "doc" | "docx" | "docm" | "xls" | "xlsx" | "xlsm" | "ppt" | "pptx" | "pptm"
+        | "odt" | "ods" | "odp" | "rtf" | "txt" | "csv" | "tsv" | "md" | "eml" | "msg"
+        | "pst" | "ost" | "mbox" | "one" | "epub" | "pages" | "numbers" | "key" => 0,
+        // Bucket 1: Images
+        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "heic" | "heif" | "tif" | "tiff"
+        | "svg" | "ico" | "psd" | "cr2" | "nef" | "dng" => 1,
+        // Bucket 2: Audio & Video
+        "mp3" | "wav" | "m4a" | "flac" | "ogg" | "aac" | "wma" | "opus" | "amr" | "mp4"
+        | "mov" | "mkv" | "avi" | "webm" | "wmv" | "m4v" | "3gp" | "flv" => 2,
+        // Bucket 3: Archives, Databases & structured user artifacts
+        "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "sqlite" | "sqlite3"
+        | "db" | "mdb" | "accdb" | "json" | "xml" | "plist" | "evtx" | "lnk" | "pf" | "log"
+        | "html" | "htm" | "mhtml" => 3,
+        // Bucket 4: All other allocated files (still scanned for disguised/mismatched types)
+        _ => 4,
+    }
+}
+
+fn locality_file_id_key(file_id: &str) -> (u64, &str) {
+    let numeric = file_id
+        .rsplit(':')
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(u64::MAX);
+    (numeric, file_id)
+}
+
+fn is_filename_agnostic_staged_technique(id: &str) -> bool {
+    matches!(
+        id,
+        "org.martyrdom.hash.lookup"
+            | "org.martyrdom.keyword.search"
+            | "org.martyrdom.file.type"
+            | "org.martyrdom.extension.mismatch"
+    )
+}
+
+fn remove_staged_file(path: &Path) {
+    #[cfg(windows)]
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+    let _ = fs::remove_file(path);
+}
+
+/// Refcounted staged file (or directory) that automatically deletes itself once
+/// every matching technique has completed processing the input.
 struct SharedStagedEntry {
     stage_dir: Option<PathBuf>,
+    stage_file: Option<PathBuf>,
     staged_path: PathBuf,
     companions: Vec<PathBuf>,
     permit: Option<Arc<StagingWindow>>,
@@ -244,6 +310,11 @@ struct SharedStagedEntry {
 
 impl Drop for SharedStagedEntry {
     fn drop(&mut self) {
+        if let Some(file) = self.stage_file.take() {
+            let t0 = Instant::now();
+            remove_staged_file(&file);
+            perf_metrics::add_cleanup(t0.elapsed().as_nanos() as u64);
+        }
         if let Some(dir) = self.stage_dir.take() {
             let t0 = Instant::now();
             let _ = fs::remove_dir_all(&dir);
@@ -290,12 +361,15 @@ struct SinkSubmission {
     batch: ArtifactBatch,
     job_id: String,
     live_run: ModuleRunRecord,
+    completed_file_ids: Vec<String>,
 }
 
 /// Decoupled single-writer async coalescing DuckDB artifact sink.
 /// Workers push batches without waiting for DuckDB `COMMIT`; the sink merges
 /// batches across all techniques into large single-transaction Appender commits,
-/// marks runs live, and publishes `ingest.batchCommitted` events.
+/// marks runs live, publishes `ingest.batchCommitted` events, and then records
+/// completed input checkpoints in SQLite (strictly after DuckDB commit for
+/// exact-once crash recovery).
 struct AsyncArtifactSink {
     sender: Option<mpsc::SyncSender<SinkSubmission>>,
     handle: Option<thread::JoinHandle<AppResult<()>>>,
@@ -313,10 +387,12 @@ impl AsyncArtifactSink {
             .spawn(move || -> AppResult<()> {
                 let mut pending: Vec<SinkSubmission> = Vec::new();
                 let mut pending_rows: usize = 0;
+                let mut pending_checkpoints: usize = 0;
                 let mut oldest: Option<Instant> = None;
 
                 let flush = |pending: &mut Vec<SinkSubmission>,
                              pending_rows: &mut usize,
+                             pending_checkpoints: &mut usize,
                              oldest: &mut Option<Instant>|
                  -> AppResult<()> {
                     if pending.is_empty() {
@@ -324,31 +400,58 @@ impl AsyncArtifactSink {
                     }
                     let submissions = std::mem::take(pending);
                     *pending_rows = 0;
+                    *pending_checkpoints = 0;
                     *oldest = None;
-                    let batches: Vec<ArtifactBatch> =
-                        submissions.iter().map(|s| s.batch.clone()).collect();
-                    let t0 = Instant::now();
-                    let commits = service.analytics.append_mixed_artifact_batches(&batches)?;
-                    perf_metrics::add_duckdb_append(t0.elapsed().as_nanos() as u64);
-                    for (sub, commit) in submissions.iter().zip(commits.iter()) {
-                        if commit.rows > 0 {
-                            perf_metrics::record_first_artifact();
-                            service.analytics.set_live_run(&sub.live_run, true);
-                            service.publish_nonfatal(
-                                &sub.batch.case_id,
-                                "ingest.batchCommitted",
-                                &json!({
-                                    "jobId": sub.job_id,
-                                    "moduleRunId": sub.live_run.id,
-                                    "techniqueId": sub.live_run.technique_id,
-                                    "dataSourceId": sub.batch.source_id,
-                                    "kind": "artifacts",
-                                    "rows": commit.rows,
-                                    "watermark": commit.watermark,
-                                    "batchSequence": sub.batch.batch_sequence,
-                                }),
-                            );
+
+                    let non_empty_indices: Vec<usize> = submissions
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, s)| (!s.batch.rows.is_empty()).then_some(i))
+                        .collect();
+                    if !non_empty_indices.is_empty() {
+                        let batches: Vec<ArtifactBatch> = non_empty_indices
+                            .iter()
+                            .map(|&i| submissions[i].batch.clone())
+                            .collect();
+                        let t0 = Instant::now();
+                        let commits = service.analytics.append_mixed_artifact_batches(&batches)?;
+                        perf_metrics::add_duckdb_append(t0.elapsed().as_nanos() as u64);
+                        for (&idx, commit) in non_empty_indices.iter().zip(commits.iter()) {
+                            let sub = &submissions[idx];
+                            if commit.rows > 0 {
+                                perf_metrics::record_first_artifact();
+                                service.analytics.set_live_run(&sub.live_run, true);
+                                service.publish_nonfatal(
+                                    &sub.batch.case_id,
+                                    "ingest.batchCommitted",
+                                    &json!({
+                                        "jobId": sub.job_id,
+                                        "moduleRunId": sub.live_run.id,
+                                        "techniqueId": sub.live_run.technique_id,
+                                        "dataSourceId": sub.batch.source_id,
+                                        "kind": "artifacts",
+                                        "rows": commit.rows,
+                                        "watermark": commit.watermark,
+                                        "batchSequence": sub.batch.batch_sequence,
+                                    }),
+                                );
+                            }
                         }
+                    }
+
+                    // Commit checkpoints strictly AFTER DuckDB commit succeeds so
+                    // crash recovery never skips unpersisted artifacts.
+                    let mut checkpoints_by_run: HashMap<String, Vec<String>> = HashMap::new();
+                    for sub in submissions {
+                        if !sub.completed_file_ids.is_empty() {
+                            checkpoints_by_run
+                                .entry(sub.live_run.id)
+                                .or_default()
+                                .extend(sub.completed_file_ids);
+                        }
+                    }
+                    for (run_id, file_ids) in checkpoints_by_run {
+                        service.control.record_completed_inputs(&run_id, &file_ids)?;
                     }
                     Ok(())
                 };
@@ -359,19 +462,23 @@ impl AsyncArtifactSink {
                         .unwrap_or(Duration::from_millis(100));
                     match receiver.recv_timeout(timeout) {
                         Ok(sub) => {
-                            if sub.batch.rows.is_empty() {
+                            if sub.batch.rows.is_empty() && sub.completed_file_ids.is_empty() {
                                 continue;
                             }
                             if oldest.is_none() {
                                 oldest = Some(Instant::now());
                             }
                             pending_rows += sub.batch.rows.len();
+                            pending_checkpoints += sub.completed_file_ids.len();
                             pending.push(sub);
-                            while pending_rows < coalesce_rows {
+                            while pending_rows < coalesce_rows && pending_checkpoints < 2_000 {
                                 match receiver.try_recv() {
                                     Ok(next) => {
-                                        if !next.batch.rows.is_empty() {
+                                        if !next.batch.rows.is_empty()
+                                            || !next.completed_file_ids.is_empty()
+                                        {
                                             pending_rows += next.batch.rows.len();
+                                            pending_checkpoints += next.completed_file_ids.len();
                                             pending.push(next);
                                         }
                                     }
@@ -379,20 +486,36 @@ impl AsyncArtifactSink {
                                 }
                             }
                             if pending_rows >= coalesce_rows
+                                || pending_checkpoints >= 2_000
                                 || oldest.is_some_and(|t| t.elapsed() >= coalesce_age)
                             {
-                                flush(&mut pending, &mut pending_rows, &mut oldest)?;
+                                flush(
+                                    &mut pending,
+                                    &mut pending_rows,
+                                    &mut pending_checkpoints,
+                                    &mut oldest,
+                                )?;
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             if !pending.is_empty()
                                 && oldest.is_some_and(|t| t.elapsed() >= coalesce_age)
                             {
-                                flush(&mut pending, &mut pending_rows, &mut oldest)?;
+                                flush(
+                                    &mut pending,
+                                    &mut pending_rows,
+                                    &mut pending_checkpoints,
+                                    &mut oldest,
+                                )?;
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            flush(&mut pending, &mut pending_rows, &mut oldest)?;
+                            flush(
+                                &mut pending,
+                                &mut pending_rows,
+                                &mut pending_checkpoints,
+                                &mut oldest,
+                            )?;
                             break;
                         }
                     }
@@ -773,6 +896,9 @@ impl IngestService {
         for (&orig_idx, updated) in streamable_indices.iter().zip(streamable_subset.into_iter()) {
             techniques[orig_idx] = updated;
         }
+        if self.is_shutting_down() {
+            return aggregate;
+        }
 
         // Phase B: Run specialized techniques (producers, DPAPI/companion, Keychain handoff, adapters).
         let mut specialized_subset: Vec<ScheduledTechnique> = specialized_indices
@@ -828,6 +954,9 @@ impl IngestService {
         merge_outcome(&mut aggregate, phase_b_out);
         for (&orig_idx, updated) in specialized_indices.iter().zip(specialized_subset.into_iter()) {
             techniques[orig_idx] = updated;
+        }
+        if self.is_shutting_down() {
+            return aggregate;
         }
 
         // Phase C: If producers emitted derived files, route them into matching streamable
@@ -1258,7 +1387,7 @@ impl IngestService {
             AsyncArtifactSink::spawn(
                 self.clone(),
                 self.config.ingest_batch_rows.max(5_000),
-                Duration::from_millis(200),
+                Duration::from_millis(1_000),
             )
         });
         let sink_tx = async_sink.as_ref().map(|s| s.sender());
@@ -1316,7 +1445,9 @@ impl IngestService {
                     fallback_mime_candidates.insert(i, orig);
                 }
                 mime_dep_indices.push(i);
-            } else if candidates.get(&id).is_some_and(|v| !v.is_empty()) {
+            } else if candidates.get(&id).is_some_and(|v| !v.is_empty())
+                || t.run.processed > 0
+            {
                 active_indices.push(i);
             } else {
                 skipped_indices.push((
@@ -1393,7 +1524,7 @@ impl IngestService {
 
         // Run any MIME-dependent techniques that received live-discovered inputs from `file-type`
         // merged with any path/extension-matched inputs that had no conflicting MIME override.
-        if !mime_dep_indices.is_empty() {
+        if !mime_dep_indices.is_empty() && !self.is_shutting_down() {
             let mut active_mime_indices = Vec::new();
             for &idx in &mime_dep_indices {
                 if self.technique_cancelled(&techniques[idx])
@@ -1586,6 +1717,7 @@ impl IngestService {
                         for (idx, _, _, _) in &promoted_runs {
                             let t = &mut techniques[*idx];
                             t.run_config.clear_secrets();
+                            let _ = self.control.clear_completed_inputs(&t.run.id);
                             self.analytics.set_live_run(&t.run, false);
                             self.publish_nonfatal(
                                 &t.run.case_id,
@@ -1762,15 +1894,39 @@ impl IngestService {
         };
 
         let technique_id = technique.definition.manifest.id.clone();
-        let total = matched.len() as u64;
+        let prior_done = self
+            .control
+            .list_completed_inputs(&technique.run.id)
+            .unwrap_or_default();
+        let total = matched.len().max(technique.job.total.unwrap_or(0) as usize) as u64;
+        let matched: Vec<TechniqueCandidate> = if prior_done.is_empty() {
+            matched
+        } else {
+            matched
+                .into_iter()
+                .filter(|c| !prior_done.contains(&c.file_id))
+                .collect()
+        };
         technique.job.status = "running".into();
         technique.job.phase = "parsing".into();
         technique.job.total = Some(total);
-        technique.job.started_at = Some(now());
+        if technique.job.started_at.is_none() {
+            technique.job.started_at = Some(now());
+        }
         technique.job.warning_count += dropped;
         technique.run.status = "running".into();
-        technique.run.started_at = technique.job.started_at.clone();
+        if technique.run.started_at.is_none() {
+            technique.run.started_at = technique.job.started_at.clone();
+        }
         technique.run.warning_count = technique.job.warning_count;
+        if matched.is_empty() && !prior_done.is_empty() {
+            return self.finalize_streaming_technique(
+                technique,
+                TechniqueOutcome::default(),
+                None,
+                opts.bulk_promote,
+            );
+        }
 
         let stage_base = self
             .config
@@ -1820,7 +1976,9 @@ impl IngestService {
                 };
                 let mut parent_cache = HashMap::<PathBuf, EvidenceDirectory>::new();
                 for (seq, candidate) in matched.into_iter().enumerate() {
-                    if cancel_check_coord.technique_cancelled(&cancel_check_tech) {
+                    if cancel_check_coord.is_shutting_down()
+                        || cancel_check_coord.technique_cancelled(&cancel_check_tech)
+                    {
                         break;
                     }
                     let materialized_size =
@@ -1949,6 +2107,7 @@ impl IngestService {
                     };
                     let lease = Arc::new(SharedStagedEntry {
                         stage_dir: Some(input_dir),
+                        stage_file: None,
                         staged_path,
                         companions,
                         permit: Some(window_clone.clone()),
@@ -2053,32 +2212,69 @@ impl IngestService {
                 continue;
             };
             let mut rec = techniques[tech_idx].clone();
+            let prior_done = self
+                .control
+                .list_completed_inputs(&rec.run.id)
+                .unwrap_or_default();
+            let total_matched = list.len().max(rec.job.total.unwrap_or(0) as usize);
+            let remaining: Vec<TechniqueCandidate> = if prior_done.is_empty() {
+                list
+            } else {
+                list.into_iter()
+                    .filter(|c| !prior_done.contains(&c.file_id))
+                    .collect()
+            };
             let resuming = rec.job.total.is_some();
             rec.job.status = "running".into();
             rec.job.phase = "parsing".into();
-            if !resuming {
-                rec.job.total = Some(list.len() as u64);
+            rec.job.total = Some(total_matched as u64);
+            if rec.job.started_at.is_none() {
                 rec.job.started_at = Some(now());
+            }
+            if !resuming {
                 rec.job.warning_count += dropped;
             }
-            rec.job.message = format!(
-                "Streaming {} inputs",
-                rec.job.total.unwrap_or(list.len() as u64)
-            );
+            rec.job.message = format!("Streaming {} inputs", total_matched);
             rec.run.status = "running".into();
-            rec.run.started_at = rec.job.started_at.clone();
+            if rec.run.started_at.is_none() {
+                rec.run.started_at = rec.job.started_at.clone();
+            }
             rec.run.warning_count = rec.job.warning_count;
             rec.run.message = rec.job.message.clone();
             self.persist_technique(&rec);
 
+            if remaining.is_empty() && !prior_done.is_empty() {
+                let (final_out, succeeded) = self.finalize_streaming_technique(
+                    &mut rec,
+                    TechniqueOutcome::default(),
+                    None,
+                    opts.bulk_promote,
+                );
+                techniques[tech_idx] = rec;
+                if succeeded && opts.bulk_promote {
+                    let t = &techniques[tech_idx];
+                    promoted_runs.push((
+                        tech_idx,
+                        t.run.technique_id.clone(),
+                        t.run.technique_version.clone(),
+                        t.run.id.clone(),
+                    ));
+                }
+                aggregate.processed += final_out.processed;
+                aggregate.artifacts += final_out.artifacts;
+                aggregate.warnings += final_out.warnings;
+                runnable_slots.push(None);
+                continue;
+            }
+
             let prefix = materialization_prefix_bytes(&id);
-            per_slot_counts[slot_pos] = list.len();
-            per_slot_bytes[slot_pos] = list
+            per_slot_counts[slot_pos] = remaining.len();
+            per_slot_bytes[slot_pos] = remaining
                 .iter()
                 .map(|c| prefix.map_or(c.size, |l| c.size.min(l)))
                 .fold(0u64, u64::saturating_add);
 
-            for cand in list {
+            for cand in remaining {
                 let fidx = *file_index_by_id.entry(cand.file_id.clone()).or_insert_with(|| {
                     let pos = unique_files.len();
                     unique_files.push(cand.clone());
@@ -2133,6 +2329,7 @@ impl IngestService {
             (0..active_indices.len()).map(|_| Vec::new()).collect();
         let mut slot_prefix: Vec<Option<u64>> = vec![None; active_indices.len()];
         let mut slot_skip_comp: Vec<bool> = vec![true; active_indices.len()];
+        let mut slot_filename_agnostic: Vec<bool> = vec![false; active_indices.len()];
         let mut slot_run_ids: Vec<String> = vec![String::new(); active_indices.len()];
         let mut slot_cancel_flags: Vec<Option<Arc<AtomicBool>>> = vec![None; active_indices.len()];
         let mut slot_defer_flags: Vec<Option<Arc<AtomicBool>>> = vec![None; active_indices.len()];
@@ -2145,6 +2342,7 @@ impl IngestService {
             let tid = &rec.definition.manifest.id;
             slot_prefix[slot_pos] = materialization_prefix_bytes(tid);
             slot_skip_comp[slot_pos] = skip_ordinary_companions(tid);
+            slot_filename_agnostic[slot_pos] = is_filename_agnostic_staged_technique(tid);
             slot_run_ids[slot_pos] = rec.run.id.clone();
             slot_cancel_flags[slot_pos] = self.technique_cancel_flag(&rec.job.id);
             slot_defer_flags[slot_pos] = deferred_out
@@ -2257,12 +2455,10 @@ impl IngestService {
                     }
                     SlotBackend::Worker(exe) => {
                         scope.spawn(move || {
-                            let base_proc = rec.run.processed;
-                            let base_arts = rec.run.artifact_count;
-                            let base_warn = rec.run.warning_count;
-                            let shard_results: Mutex<
-                                Vec<(TechniqueOutcome, u64, u64, u64, Option<String>)>,
-                            > = Mutex::new(Vec::new());
+                            let shard_base_elapsed_ms = rec.run.elapsed_ms.max(rec.job.elapsed_ms);
+                            let shard_session_started = Instant::now();
+                            let shard_results: Mutex<Vec<(TechniqueOutcome, Option<String>)>> =
+                                Mutex::new(Vec::new());
                             thread::scope(|inner| {
                                 for (shard_id, rx) in rxs.into_iter().enumerate() {
                                     let mut shard_rec = rec.clone();
@@ -2294,39 +2490,41 @@ impl IngestService {
                                                 (TechniqueOutcome::default(), Some(e.to_string()))
                                             }
                                         };
-                                        sr_ref.lock().unwrap().push((
-                                            outcome,
-                                            shard_rec.run.processed.saturating_sub(base_proc),
-                                            shard_rec.run.artifact_count.saturating_sub(base_arts),
-                                            shard_rec.run.warning_count.saturating_sub(base_warn),
-                                            err,
-                                        ));
+                                        sr_ref.lock().unwrap().push((outcome, err));
                                     });
                                 }
                             });
                             let mut merged_rec = rec;
                             let mut merged_out = TechniqueOutcome::default();
                             let mut first_err = None;
-                            let mut delta_proc = 0u64;
-                            let mut delta_arts = 0u64;
-                            let mut delta_warn = 0u64;
-                            for (o, p, a, w, err) in shard_results.into_inner().unwrap() {
+                            for (o, err) in shard_results.into_inner().unwrap() {
                                 merged_out.processed += o.processed;
                                 merged_out.rejected += o.rejected;
                                 merged_out.artifacts += o.artifacts;
                                 merged_out.warnings += o.warnings;
-                                delta_proc += p;
-                                delta_arts += a;
-                                delta_warn += w;
                                 if first_err.is_none() {
                                     first_err = err;
                                 }
                             }
-                            merged_rec.job.processed = base_proc + delta_proc;
-                            merged_rec.run.processed = base_proc + delta_proc;
-                            merged_rec.run.artifact_count = base_arts + delta_arts;
-                            merged_rec.job.warning_count = base_warn + delta_warn;
-                            merged_rec.run.warning_count = base_warn + delta_warn;
+                            merged_rec.job.processed = merged_rec
+                                .job
+                                .processed
+                                .saturating_add(merged_out.processed);
+                            merged_rec.run.processed = merged_rec.job.processed;
+                            merged_rec.run.artifact_count = merged_rec
+                                .run
+                                .artifact_count
+                                .saturating_add(merged_out.artifacts);
+                            merged_rec.job.warning_count = merged_rec
+                                .job
+                                .warning_count
+                                .saturating_add(merged_out.warnings);
+                            merged_rec.run.warning_count = merged_rec.job.warning_count;
+                            let elapsed = shard_base_elapsed_ms.saturating_add(
+                                shard_session_started.elapsed().as_millis() as u64,
+                            );
+                            merged_rec.job.elapsed_ms = elapsed;
+                            merged_rec.run.elapsed_ms = elapsed;
                             results_ref
                                 .lock()
                                 .unwrap()
@@ -2352,11 +2550,24 @@ impl IngestService {
                 .map(|_| AtomicUsize::new(0))
                 .collect();
 
+            let mut fanout_order: Vec<usize> = (0..unique_files.len()).collect();
+            fanout_order.sort_unstable_by(|&a, &b| {
+                let ca = &unique_files[a];
+                let cb = &unique_files[b];
+                extension_priority_bucket(ca)
+                    .cmp(&extension_priority_bucket(cb))
+                    .then_with(|| {
+                        locality_file_id_key(&ca.file_id).cmp(&locality_file_id_key(&cb.file_id))
+                    })
+            });
+
             let unique_files_ref = &unique_files;
             let file_targets_ref = &file_targets;
+            let fanout_order_ref = &fanout_order;
             let slot_senders_ref = &slot_senders;
             let slot_prefix_ref = &slot_prefix;
             let slot_skip_comp_ref = &slot_skip_comp;
+            let slot_filename_agnostic_ref = &slot_filename_agnostic;
             let slot_run_ids_ref = &slot_run_ids;
             let slot_cancel_flags_ref = &slot_cancel_flags;
             let slot_defer_flags_ref = &slot_defer_flags;
@@ -2382,6 +2593,7 @@ impl IngestService {
                         let mut parent_cache = HashMap::<PathBuf, EvidenceDirectory>::new();
                         loop {
                             if aborted_ref.load(Ordering::Relaxed)
+                                || coord_ref.is_shutting_down()
                                 || cancel_probe_ref
                                     .as_ref()
                                     .is_some_and(|t| coord_ref.technique_cancelled(t))
@@ -2389,10 +2601,11 @@ impl IngestService {
                                 aborted_ref.store(true, Ordering::Release);
                                 break;
                             }
-                            let fidx = next_ref.fetch_add(1, Ordering::Relaxed);
-                            if fidx >= unique_files_ref.len() {
+                            let order_pos = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if order_pos >= fanout_order_ref.len() {
                                 break;
                             }
+                            let fidx = fanout_order_ref[order_pos];
                             let candidate = &unique_files_ref[fidx];
                             let mut active_targets: Vec<usize> = Vec::new();
                             for &s in &file_targets_ref[fidx] {
@@ -2484,6 +2697,7 @@ impl IngestService {
                                         );
                                         Some(Arc::new(SharedStagedEntry {
                                             stage_dir: None,
+                                            stage_file: None,
                                             staged_path: direct_path,
                                             companions,
                                             permit: None,
@@ -2597,6 +2811,7 @@ impl IngestService {
                                         );
                                         Some(Arc::new(SharedStagedEntry {
                                             stage_dir: Some(fdir),
+                                            stage_file: None,
                                             staged_path: spath,
                                             companions,
                                             permit: Some(window_ref.clone()),
@@ -2604,18 +2819,31 @@ impl IngestService {
                                     }
                                 } else {
                                     // Disk-image source path: parallel shared single-pass extraction!
-                                    // Each matched image file is extracted via `icat` / AD1 / ZIP ONCE
-                                    // and fanned out to ALL matching persistent workers concurrently!
+                                    // Each matched image file is extracted ONCE (in-process direct
+                                    // EWF/Raw/NTFS reader with fallback to `icat`/AD1/ZIP) and fanned
+                                    // out to ALL matching persistent workers concurrently!
                                     window_ref.acquire();
                                     let t0 = Instant::now();
-                                    let fdir = shared_stage_ref.join(format!("img-{fidx:06}"));
-                                    if fs::create_dir_all(&fdir).is_err() {
-                                        window_ref.release();
-                                        continue;
-                                    }
-                                    let sname = safe_basename(&candidate.relative_path)
-                                        .unwrap_or_else(|_| "input.bin".into());
-                                    let spath = fdir.join(sname);
+                                    let use_flat_mstage = !any_needs_companions
+                                        && targets
+                                            .iter()
+                                            .all(|&s| slot_filename_agnostic_ref[s]);
+                                    let (fdir_opt, spath) = if use_flat_mstage {
+                                        (
+                                            None,
+                                            shared_stage_ref.join(format!("img-{fidx:06}.mstage")),
+                                        )
+                                    } else {
+                                        let fdir = shared_stage_ref.join(format!("img-{fidx:06}"));
+                                        if fs::create_dir_all(&fdir).is_err() {
+                                            window_ref.release();
+                                            continue;
+                                        }
+                                        let sname = safe_basename(&candidate.relative_path)
+                                            .unwrap_or_else(|_| "input.bin".into());
+                                        let spath = fdir.join(sname);
+                                        (Some(fdir), spath)
+                                    };
                                     let mut companions = Vec::new();
                                     let mut copied_bytes = 0u64;
                                     let mut copied_files = 0u64;
@@ -2663,7 +2891,10 @@ impl IngestService {
                                                 &spath,
                                             )
                                         };
-                                        if extracted.is_ok() && any_needs_companions {
+                                        if extracted.is_ok()
+                                            && any_needs_companions
+                                            && let Some(ref fdir) = fdir_opt
+                                        {
                                             if let Ok(img_comps) =
                                                 coord_ref.image_content.sqlite_companions(
                                                     &source.case_id,
@@ -2696,11 +2927,17 @@ impl IngestService {
                                     };
 
                                     if !ok {
-                                        let _ = fs::remove_dir_all(&fdir);
+                                        if let Some(ref fdir) = fdir_opt {
+                                            let _ = fs::remove_dir_all(fdir);
+                                        } else {
+                                            remove_staged_file(&spath);
+                                        }
                                         window_ref.release();
                                         continue;
                                     }
-                                    let _ = set_read_only(&spath);
+                                    if !use_flat_mstage {
+                                        let _ = set_read_only(&spath);
+                                    }
                                     copied_bytes += mat_size;
                                     copied_files += 1;
                                     perf_metrics::add_staging(
@@ -2708,8 +2945,13 @@ impl IngestService {
                                         copied_files,
                                         copied_bytes,
                                     );
+                                    let (stage_dir, stage_file) = match fdir_opt {
+                                        Some(fdir) => (Some(fdir), None),
+                                        None => (None, Some(spath.clone())),
+                                    };
                                     Some(Arc::new(SharedStagedEntry {
-                                        stage_dir: Some(fdir),
+                                        stage_dir,
+                                        stage_file,
                                         staged_path: spath,
                                         companions,
                                         permit: Some(window_ref.clone()),
@@ -2884,13 +3126,52 @@ impl IngestService {
         let start_config = self.technique_start_config(technique, None)?;
         let config_json = serde_json::Value::Object(start_config.values.clone());
         let tech_id = technique.definition.manifest.id.clone();
+        let base_elapsed_ms = technique.run.elapsed_ms.max(technique.job.elapsed_ms);
+        let session_started = Instant::now();
+        let base_processed = technique.job.processed;
+        let base_artifacts = technique.run.artifact_count;
+        let base_warnings = technique.job.warning_count;
+        technique.job.message = format!(
+            "Running {} in-process",
+            technique.definition.manifest.name
+        );
+        technique.run.message = technique.job.message.clone();
+        self.persist_technique(technique);
 
         let total_processed = AtomicU64::new(0);
         let total_rejected = AtomicU64::new(0);
         let total_artifacts = AtomicU64::new(0);
         let total_warnings = AtomicU64::new(0);
         let first_error: Mutex<Option<String>> = Mutex::new(None);
+        let last_persist: Mutex<Instant> = Mutex::new(Instant::now());
         let tech_template = technique.clone();
+        let maybe_persist = |coord: &IngestService| {
+            let Ok(mut guard) = last_persist.try_lock() else {
+                return;
+            };
+            if guard.elapsed() < Duration::from_millis(500) {
+                return;
+            }
+            *guard = Instant::now();
+            drop(guard);
+            let mut snap = tech_template.clone();
+            let proc_now = base_processed.saturating_add(total_processed.load(Ordering::Relaxed));
+            let arts_now = base_artifacts.saturating_add(total_artifacts.load(Ordering::Relaxed));
+            let warn_now = base_warnings.saturating_add(total_warnings.load(Ordering::Relaxed));
+            let elapsed =
+                base_elapsed_ms.saturating_add(session_started.elapsed().as_millis() as u64);
+            snap.job.processed = proc_now;
+            snap.run.processed = proc_now;
+            snap.run.artifact_count = arts_now;
+            snap.job.warning_count = warn_now;
+            snap.run.warning_count = warn_now;
+            snap.job.elapsed_ms = elapsed;
+            snap.run.elapsed_ms = elapsed;
+            snap.job.message = format!("Processed {proc_now} technique inputs");
+            snap.run.message = snap.job.message.clone();
+            coord.persist_technique(&snap);
+        };
+        let maybe_persist_ref = &maybe_persist;
 
         match tech_id.as_str() {
             "org.martyrdom.file.type" => {
@@ -2912,13 +3193,15 @@ impl IngestService {
                         scope.spawn(move || {
                             let mut read_buf = Vec::new();
                             let mut pending_rows: Vec<ArtifactRecord> = Vec::new();
+                            let mut pending_checkpoints: Vec<String> = Vec::new();
                             let mut pending_oldest: Option<Instant> = None;
                             let mut mime_scratch = Vec::new();
 
                             let flush_rows = |rows: &mut Vec<ArtifactRecord>,
+                                              checkpoints: &mut Vec<String>,
                                               oldest: &mut Option<Instant>|
                              -> AppResult<()> {
-                                if rows.is_empty() {
+                                if rows.is_empty() && checkpoints.is_empty() {
                                     return Ok(());
                                 }
                                 let count = rows.len() as u64;
@@ -2933,22 +3216,33 @@ impl IngestService {
                                     module_run_id: Some(tech_c.run.id.clone()),
                                     technique_id: Some(tech_c.run.technique_id.clone()),
                                 };
+                                let completed_file_ids = std::mem::take(checkpoints);
                                 *oldest = None;
                                 if let Some(tx) = sink_c.as_ref() {
                                     tx.send(SinkSubmission {
                                         batch,
                                         job_id: tech_c.job.id.clone(),
                                         live_run: tech_c.run.clone(),
+                                        completed_file_ids,
                                     })
                                     .map_err(|_| {
                                         AppError::Unavailable("async duckdb sink closed".into())
                                     })?;
                                 } else {
-                                    let t0 = Instant::now();
-                                    let commit = coord.analytics.append_artifact_batch(&batch)?;
-                                    perf_metrics::add_duckdb_append(t0.elapsed().as_nanos() as u64);
-                                    if commit.rows > 0 {
-                                        perf_metrics::record_first_artifact();
+                                    if !batch.rows.is_empty() {
+                                        let t0 = Instant::now();
+                                        let commit = coord.analytics.append_artifact_batch(&batch)?;
+                                        perf_metrics::add_duckdb_append(
+                                            t0.elapsed().as_nanos() as u64,
+                                        );
+                                        if commit.rows > 0 {
+                                            perf_metrics::record_first_artifact();
+                                        }
+                                    }
+                                    if !completed_file_ids.is_empty() {
+                                        coord
+                                            .control
+                                            .record_completed_inputs(&tech_c.run.id, &completed_file_ids)?;
                                     }
                                 }
                                 arts_c.fetch_add(count, Ordering::Relaxed);
@@ -2957,6 +3251,7 @@ impl IngestService {
 
                             while let Ok(env) = rx.recv() {
                                 if abort_c.load(Ordering::Relaxed)
+                                    || coord.is_shutting_down()
                                     || coord.technique_cancelled(&tech_c)
                                 {
                                     abort_c.store(true, Ordering::Release);
@@ -3043,12 +3338,24 @@ impl IngestService {
                                             }
                                         }
                                         proc_c.fetch_add(1, Ordering::Relaxed);
+                                        maybe_persist_ref(&coord);
+                                        if pending_checkpoints.is_empty() && pending_oldest.is_none()
+                                        {
+                                            pending_oldest = Some(Instant::now());
+                                        }
+                                        pending_checkpoints.push(staged.file_id.clone());
                                     }
                                     Err(err) => {
                                         warn_c.fetch_add(1, Ordering::Relaxed);
                                         if err.recoverable() {
                                             proc_c.fetch_add(1, Ordering::Relaxed);
                                             rej_c.fetch_add(1, Ordering::Relaxed);
+                                            if pending_checkpoints.is_empty()
+                                                && pending_oldest.is_none()
+                                            {
+                                                pending_oldest = Some(Instant::now());
+                                            }
+                                            pending_checkpoints.push(staged.file_id.clone());
                                         } else {
                                             let mut g = err_c.lock().unwrap();
                                             if g.is_none() {
@@ -3059,10 +3366,15 @@ impl IngestService {
                                     }
                                 }
                                 if pending_rows.len() >= 1_000
+                                    || pending_checkpoints.len() >= 500
                                     || pending_oldest
                                         .is_some_and(|t| t.elapsed() >= LIVE_ARTIFACT_BATCH_AGE)
                                 {
-                                    if let Err(err) = flush_rows(&mut pending_rows, &mut pending_oldest) {
+                                    if let Err(err) = flush_rows(
+                                        &mut pending_rows,
+                                        &mut pending_checkpoints,
+                                        &mut pending_oldest,
+                                    ) {
                                         let mut g = err_c.lock().unwrap();
                                         if g.is_none() {
                                             *g = Some(err.to_string());
@@ -3071,7 +3383,11 @@ impl IngestService {
                                     }
                                 }
                             }
-                            if let Err(err) = flush_rows(&mut pending_rows, &mut pending_oldest) {
+                            if let Err(err) = flush_rows(
+                                &mut pending_rows,
+                                &mut pending_checkpoints,
+                                &mut pending_oldest,
+                            ) {
                                 let mut g = err_c.lock().unwrap();
                                 if g.is_none() {
                                     *g = Some(err.to_string());
@@ -3099,12 +3415,14 @@ impl IngestService {
                         let abort_c = abort.clone();
                         scope.spawn(move || {
                             let mut pending_rows: Vec<ArtifactRecord> = Vec::new();
+                            let mut pending_checkpoints: Vec<String> = Vec::new();
                             let mut pending_oldest: Option<Instant> = None;
 
                             let flush_rows = |rows: &mut Vec<ArtifactRecord>,
+                                              checkpoints: &mut Vec<String>,
                                               oldest: &mut Option<Instant>|
                              -> AppResult<()> {
-                                if rows.is_empty() {
+                                if rows.is_empty() && checkpoints.is_empty() {
                                     return Ok(());
                                 }
                                 let count = rows.len() as u64;
@@ -3119,22 +3437,33 @@ impl IngestService {
                                     module_run_id: Some(tech_c.run.id.clone()),
                                     technique_id: Some(tech_c.run.technique_id.clone()),
                                 };
+                                let completed_file_ids = std::mem::take(checkpoints);
                                 *oldest = None;
                                 if let Some(tx) = sink_c.as_ref() {
                                     tx.send(SinkSubmission {
                                         batch,
                                         job_id: tech_c.job.id.clone(),
                                         live_run: tech_c.run.clone(),
+                                        completed_file_ids,
                                     })
                                     .map_err(|_| {
                                         AppError::Unavailable("async duckdb sink closed".into())
                                     })?;
                                 } else {
-                                    let t0 = Instant::now();
-                                    let commit = coord.analytics.append_artifact_batch(&batch)?;
-                                    perf_metrics::add_duckdb_append(t0.elapsed().as_nanos() as u64);
-                                    if commit.rows > 0 {
-                                        perf_metrics::record_first_artifact();
+                                    if !batch.rows.is_empty() {
+                                        let t0 = Instant::now();
+                                        let commit = coord.analytics.append_artifact_batch(&batch)?;
+                                        perf_metrics::add_duckdb_append(
+                                            t0.elapsed().as_nanos() as u64,
+                                        );
+                                        if commit.rows > 0 {
+                                            perf_metrics::record_first_artifact();
+                                        }
+                                    }
+                                    if !completed_file_ids.is_empty() {
+                                        coord
+                                            .control
+                                            .record_completed_inputs(&tech_c.run.id, &completed_file_ids)?;
                                     }
                                 }
                                 arts_c.fetch_add(count, Ordering::Relaxed);
@@ -3143,6 +3472,7 @@ impl IngestService {
 
                             while let Ok(env) = rx.recv() {
                                 if abort_c.load(Ordering::Relaxed)
+                                    || coord.is_shutting_down()
                                     || coord.technique_cancelled(&tech_c)
                                 {
                                     abort_c.store(true, Ordering::Release);
@@ -3193,12 +3523,24 @@ impl IngestService {
                                             }
                                         }
                                         proc_c.fetch_add(1, Ordering::Relaxed);
+                                        maybe_persist_ref(&coord);
+                                        if pending_checkpoints.is_empty() && pending_oldest.is_none()
+                                        {
+                                            pending_oldest = Some(Instant::now());
+                                        }
+                                        pending_checkpoints.push(staged.file_id.clone());
                                     }
                                     Err(err) => {
                                         warn_c.fetch_add(1, Ordering::Relaxed);
                                         if err.recoverable() {
                                             proc_c.fetch_add(1, Ordering::Relaxed);
                                             rej_c.fetch_add(1, Ordering::Relaxed);
+                                            if pending_checkpoints.is_empty()
+                                                && pending_oldest.is_none()
+                                            {
+                                                pending_oldest = Some(Instant::now());
+                                            }
+                                            pending_checkpoints.push(staged.file_id.clone());
                                         } else {
                                             let mut g = err_c.lock().unwrap();
                                             if g.is_none() {
@@ -3209,12 +3551,15 @@ impl IngestService {
                                     }
                                 }
                                 if pending_rows.len() >= 1_000
+                                    || pending_checkpoints.len() >= 500
                                     || pending_oldest
                                         .is_some_and(|t| t.elapsed() >= LIVE_ARTIFACT_BATCH_AGE)
                                 {
-                                    if let Err(err) =
-                                        flush_rows(&mut pending_rows, &mut pending_oldest)
-                                    {
+                                    if let Err(err) = flush_rows(
+                                        &mut pending_rows,
+                                        &mut pending_checkpoints,
+                                        &mut pending_oldest,
+                                    ) {
                                         let mut g = err_c.lock().unwrap();
                                         if g.is_none() {
                                             *g = Some(err.to_string());
@@ -3223,7 +3568,11 @@ impl IngestService {
                                     }
                                 }
                             }
-                            if let Err(err) = flush_rows(&mut pending_rows, &mut pending_oldest) {
+                            if let Err(err) = flush_rows(
+                                &mut pending_rows,
+                                &mut pending_checkpoints,
+                                &mut pending_oldest,
+                            ) {
                                 let mut g = err_c.lock().unwrap();
                                 if g.is_none() {
                                     *g = Some(err.to_string());
@@ -3247,11 +3596,14 @@ impl IngestService {
         let rejected = total_rejected.load(Ordering::Relaxed);
         let artifacts = total_artifacts.load(Ordering::Relaxed);
         let warnings = total_warnings.load(Ordering::Relaxed);
+        let elapsed = base_elapsed_ms.saturating_add(session_started.elapsed().as_millis() as u64);
         technique.job.processed = technique.job.processed.saturating_add(processed);
         technique.run.processed = technique.job.processed;
         technique.run.artifact_count = technique.run.artifact_count.saturating_add(artifacts);
         technique.job.warning_count = technique.job.warning_count.saturating_add(warnings);
         technique.run.warning_count = technique.job.warning_count;
+        technique.job.elapsed_ms = elapsed;
+        technique.run.elapsed_ms = elapsed;
 
         Ok(TechniqueOutcome {
             processed,
@@ -3269,6 +3621,16 @@ impl IngestService {
         failed: Option<String>,
         bulk_promote: bool,
     ) -> (TechniqueOutcome, bool) {
+        if self.is_shutting_down() {
+            technique.job.status = "running".into();
+            technique.run.status = "running".into();
+            technique.job.phase = "paused".into();
+            technique.job.message =
+                "Paused for shutdown; will resume on next launch".into();
+            technique.run.message = technique.job.message.clone();
+            self.persist_technique(technique);
+            return (outcome, false);
+        }
         if self.technique_cancelled(technique)
             || self.is_technique_cancel_requested(&technique.job.id)
         {
@@ -3281,10 +3643,11 @@ impl IngestService {
             self.finish_technique(technique, "failed", "failed", &msg, Some(msg.clone()));
             return (outcome, false);
         }
-        if technique.run.processed == 0
+        if (outcome.processed == 0 && technique.run.processed == 0)
             || (technique.run.artifact_count == 0
-                && technique.run.processed == outcome.processed
-                && outcome.all_rejected())
+                && outcome.processed > 0
+                && outcome.all_rejected()
+                && technique.run.processed == outcome.processed)
         {
             self.finish_technique(
                 technique,
@@ -3495,12 +3858,23 @@ impl IngestService {
                 .spawn(move || read_bounded_stderr(stderr))?,
         );
 
+        let worker_base_elapsed_ms = technique.run.elapsed_ms.max(technique.job.elapsed_ms);
+        let update_worker_elapsed = |tech: &mut ScheduledTechnique| {
+            let ms = worker_base_elapsed_ms
+                .saturating_add(started.elapsed().as_millis() as u64);
+            tech.job.elapsed_ms = ms;
+            tech.run.elapsed_ms = ms;
+        };
+
         let mut ready = false;
         let mut spawn_recorded = false;
         let mut stdout_done = false;
+        let mut paused_for_shutdown = false;
         let mut outcome = TechniqueOutcome::default();
+        let mut session_artifacts = 0u64;
         let mut sync_artifacts = PendingArtifacts::default();
         let mut async_rows: Vec<ArtifactRecord> = Vec::new();
+        let mut pending_checkpoints: Vec<String> = Vec::new();
         let mut async_oldest: Option<Instant> = None;
         let mut completed_count = 0usize;
         let mut fatal_error: Option<String> = None;
@@ -3508,10 +3882,11 @@ impl IngestService {
         let mut mime_match_scratch = Vec::new();
 
         let flush_async = |rows: &mut Vec<ArtifactRecord>,
+                           checkpoints: &mut Vec<String>,
                            oldest: &mut Option<Instant>,
                            tech: &mut ScheduledTechnique|
          -> AppResult<()> {
-            if rows.is_empty() {
+            if rows.is_empty() && checkpoints.is_empty() {
                 return Ok(());
             }
             let tx = sink_tx.expect("async sink sender");
@@ -3525,11 +3900,13 @@ impl IngestService {
                 module_run_id: Some(tech.run.id.clone()),
                 technique_id: Some(tech.run.technique_id.clone()),
             };
+            let completed_file_ids = std::mem::take(checkpoints);
             *oldest = None;
             tx.send(SinkSubmission {
                 batch,
                 job_id: tech.job.id.clone(),
                 live_run: tech.run.clone(),
+                completed_file_ids,
             })
             .map_err(|_| AppError::Unavailable("async duckdb sink closed".into()))?;
             tech.run.artifact_count += count;
@@ -3537,6 +3914,11 @@ impl IngestService {
         };
 
         while !stdout_done {
+            if self.is_shutting_down() {
+                paused_for_shutdown = true;
+                let _ = child.kill();
+                break;
+            }
             if self.technique_cancelled(technique) {
                 let _ = child.kill();
                 fatal_error = Some(ANALYSIS_CANCELLED.into());
@@ -3548,10 +3930,15 @@ impl IngestService {
                 break;
             }
             if sink_tx.is_some() {
-                if !async_rows.is_empty()
+                if (!async_rows.is_empty() || !pending_checkpoints.is_empty())
                     && async_oldest.is_some_and(|t| t.elapsed() >= LIVE_ARTIFACT_BATCH_AGE)
                 {
-                    if let Err(err) = flush_async(&mut async_rows, &mut async_oldest, technique) {
+                    if let Err(err) = flush_async(
+                        &mut async_rows,
+                        &mut pending_checkpoints,
+                        &mut async_oldest,
+                        technique,
+                    ) {
                         fatal_error = Some(err.to_string());
                         let _ = child.kill();
                         break;
@@ -3562,6 +3949,10 @@ impl IngestService {
                     fatal_error = Some(err.to_string());
                     let _ = child.kill();
                     break;
+                }
+                if !pending_checkpoints.is_empty() {
+                    let ids = std::mem::take(&mut pending_checkpoints);
+                    let _ = self.control.record_completed_inputs(&technique.run.id, &ids);
                 }
             }
 
@@ -3666,21 +4057,24 @@ impl IngestService {
                             }
 
                             if sink_tx.is_some() {
-                                if async_rows.is_empty() {
+                                if async_rows.is_empty() && async_oldest.is_none() {
                                     async_oldest = Some(Instant::now());
                                 }
                                 async_rows.push(artifact);
+                                session_artifacts += 1;
                                 if async_rows.len() >= 1_000 {
-                                    if let Err(err) =
-                                        flush_async(&mut async_rows, &mut async_oldest, technique)
-                                    {
+                                    if let Err(err) = flush_async(
+                                        &mut async_rows,
+                                        &mut pending_checkpoints,
+                                        &mut async_oldest,
+                                        technique,
+                                    ) {
                                         fatal_error = Some(err.to_string());
                                         let _ = child.kill();
                                         break;
                                     }
                                 }
-                                outcome.artifacts =
-                                    technique.run.artifact_count + async_rows.len() as u64;
+                                outcome.artifacts = session_artifacts;
                             } else {
                                 let mut counter = super::CountingWriter(0);
                                 let _ = serde_json::to_writer(&mut counter, &artifact);
@@ -3694,6 +4088,12 @@ impl IngestService {
                                         let _ = child.kill();
                                         break;
                                     }
+                                    if !pending_checkpoints.is_empty() {
+                                        let ids = std::mem::take(&mut pending_checkpoints);
+                                        let _ = self
+                                            .control
+                                            .record_completed_inputs(&technique.run.id, &ids);
+                                    }
                                 }
                                 if sync_artifacts.rows.is_empty() {
                                     sync_artifacts.deadline =
@@ -3701,6 +4101,7 @@ impl IngestService {
                                 }
                                 sync_artifacts.rows.push(artifact);
                                 sync_artifacts.bytes = sync_artifacts.bytes.saturating_add(bytes);
+                                session_artifacts += 1;
                                 if sync_artifacts.rows.len() >= self.config.ingest_batch_rows
                                     || sync_artifacts.bytes >= MAX_ARTIFACT_BATCH_BYTES
                                 {
@@ -3710,9 +4111,14 @@ impl IngestService {
                                         let _ = child.kill();
                                         break;
                                     }
+                                    if !pending_checkpoints.is_empty() {
+                                        let ids = std::mem::take(&mut pending_checkpoints);
+                                        let _ = self
+                                            .control
+                                            .record_completed_inputs(&technique.run.id, &ids);
+                                    }
                                 }
-                                outcome.artifacts =
-                                    technique.run.artifact_count + sync_artifacts.rows.len() as u64;
+                                outcome.artifacts = session_artifacts;
                             }
                         }
                         "warning" => {
@@ -3735,12 +4141,16 @@ impl IngestService {
                                         .lock()
                                         .unwrap_or_else(|e| e.into_inner())
                                         .remove(id);
-                                    if removed.is_some() {
+                                    if let Some(env) = removed {
                                         completed_count += 1;
                                         outcome.rejected += 1;
                                         outcome.processed += 1;
                                         technique.job.processed += 1;
                                         technique.run.processed = technique.job.processed;
+                                        if async_oldest.is_none() {
+                                            async_oldest = Some(Instant::now());
+                                        }
+                                        pending_checkpoints.push(env.staged.file_id);
                                     }
                                 }
                                 outcome.warnings += 1;
@@ -3760,12 +4170,29 @@ impl IngestService {
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .remove(input_id);
-                            if removed.is_some() {
+                            if let Some(env) = removed {
                                 completed_count += 1;
                                 outcome.processed += 1;
                                 technique.job.processed += 1;
                                 technique.run.processed = technique.job.processed;
+                                if async_oldest.is_none() {
+                                    async_oldest = Some(Instant::now());
+                                }
+                                pending_checkpoints.push(env.staged.file_id);
+                                if sink_tx.is_some() && pending_checkpoints.len() >= 200 {
+                                    if let Err(err) = flush_async(
+                                        &mut async_rows,
+                                        &mut pending_checkpoints,
+                                        &mut async_oldest,
+                                        technique,
+                                    ) {
+                                        fatal_error = Some(err.to_string());
+                                        let _ = child.kill();
+                                        break;
+                                    }
+                                }
                                 if last_persist.elapsed() >= Duration::from_millis(250) {
+                                    update_worker_elapsed(technique);
                                     if self.is_technique_defer_requested(&technique.job.id) {
                                         technique.job.status = "queued".into();
                                         technique.job.phase = "deferred".into();
@@ -3800,19 +4227,32 @@ impl IngestService {
         }
 
         child.receiver.take();
+        update_worker_elapsed(technique);
         if fatal_error.is_none() && !self.technique_cancelled(technique) {
             if sink_tx.is_some() {
-                if let Err(err) = flush_async(&mut async_rows, &mut async_oldest, technique) {
+                if let Err(err) = flush_async(
+                    &mut async_rows,
+                    &mut pending_checkpoints,
+                    &mut async_oldest,
+                    technique,
+                ) {
                     fatal_error = Some(err.to_string());
                     let _ = child.kill();
                 }
-            } else if let Err(err) = sync_artifacts.flush(self, source, technique) {
-                fatal_error = Some(err.to_string());
-                let _ = child.kill();
+            } else {
+                if let Err(err) = sync_artifacts.flush(self, source, technique) {
+                    fatal_error = Some(err.to_string());
+                    let _ = child.kill();
+                } else if !pending_checkpoints.is_empty() {
+                    let ids = std::mem::take(&mut pending_checkpoints);
+                    let _ = self.control.record_completed_inputs(&technique.run.id, &ids);
+                }
             }
         }
 
-        let status = wait_after_protocol(&mut child, deadline, || self.technique_cancelled(technique));
+        let status = wait_after_protocol(&mut child, deadline, || {
+            self.is_shutting_down() || self.technique_cancelled(technique)
+        });
         child.stop_io();
         let writer_res = child.writer.take().expect("writer").join();
         let reader_res = child.reader.take().expect("reader").join();
@@ -3823,6 +4263,11 @@ impl IngestService {
             .join()
             .unwrap_or_default();
 
+        if paused_for_shutdown || self.is_shutting_down() {
+            let _ = (status, writer_res, reader_res, stderr_text);
+            update_worker_elapsed(technique);
+            return Ok(outcome);
+        }
         if let Some(msg) = fatal_error {
             return Err(AppError::Unavailable(msg));
         }

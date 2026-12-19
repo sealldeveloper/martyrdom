@@ -9,6 +9,7 @@ pub mod config;
 mod content;
 pub mod control;
 pub mod deletion;
+pub(crate) mod direct_image;
 pub mod email;
 pub mod error;
 pub mod events;

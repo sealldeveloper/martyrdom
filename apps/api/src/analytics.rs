@@ -295,6 +295,19 @@ pub trait AnalyticsStore: Send + Sync {
         }
         Ok(last)
     }
+    /// Removes uncommitted (`is_current = FALSE`) artifacts for a resuming
+    /// `module_run_id` whose `file_id` was not durably checkpointed, and returns
+    /// the surviving artifact count for that run.
+    fn prune_uncheckpointed_run_artifacts(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        module_run_id: &str,
+        keep_file_ids: &std::collections::HashSet<String>,
+    ) -> AppResult<u64> {
+        let _ = (case_id, source_id, module_run_id, keep_file_ids);
+        Ok(0)
+    }
     /// Rebuilds current-result pointers from durable successful module-run
     /// history. Used at startup for migrations and crash reconciliation.
     fn reconcile_artifact_runs(&self, runs: &[ModuleRunRecord]) -> AppResult<()>;
@@ -1568,6 +1581,62 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                 connection.execute_batch("COMMIT")?;
                 self.watermark.store(watermark, Ordering::Release);
                 Ok(watermark)
+            }
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
+    }
+
+    fn prune_uncheckpointed_run_artifacts(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        module_run_id: &str,
+        keep_file_ids: &std::collections::HashSet<String>,
+    ) -> AppResult<u64> {
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| AppError::Internal("analytics writer lock poisoned".into()))?;
+        let connection = self.connect()?;
+        connection.execute_batch("BEGIN TRANSACTION")?;
+        let result = (|| -> AppResult<u64> {
+            if keep_file_ids.is_empty() {
+                connection.execute(
+                    "DELETE FROM artifacts WHERE case_id=? AND data_source_id=? AND module_run_id=? AND COALESCE(is_current,FALSE)=FALSE",
+                    params![case_id, source_id, module_run_id],
+                )?;
+                return Ok(0);
+            }
+            connection.execute_batch(
+                "CREATE TEMP TABLE resume_keep_files (file_id VARCHAR)",
+            )?;
+            {
+                let mut appender = connection.appender("resume_keep_files")?;
+                for file_id in keep_file_ids {
+                    appender.append_row(params![file_id])?;
+                }
+                appender.flush()?;
+            }
+            connection.execute(
+                "DELETE FROM artifacts WHERE case_id=? AND data_source_id=? AND module_run_id=? \
+                 AND COALESCE(is_current,FALSE)=FALSE \
+                 AND (file_id IS NULL OR file_id NOT IN (SELECT file_id FROM resume_keep_files))",
+                params![case_id, source_id, module_run_id],
+            )?;
+            let surviving: i64 = connection.query_row(
+                "SELECT COUNT(*) FROM artifacts WHERE case_id=? AND data_source_id=? AND module_run_id=?",
+                params![case_id, source_id, module_run_id],
+                |row| row.get(0),
+            )?;
+            Ok(surviving.max(0) as u64)
+        })();
+        match result {
+            Ok(count) => {
+                connection.execute_batch("COMMIT")?;
+                Ok(count)
             }
             Err(error) => {
                 let _ = connection.execute_batch("ROLLBACK");
@@ -6643,6 +6712,7 @@ mod tests {
                 "2026-01-01T00:00:0{}Z",
                 id.chars().last().unwrap_or('0')
             )),
+            elapsed_ms: 0,
         }
     }
 

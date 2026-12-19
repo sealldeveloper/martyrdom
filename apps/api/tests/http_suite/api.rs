@@ -2020,6 +2020,7 @@ async fn analysis_job_actions_are_scoped_idempotent_and_replay_only_safe_plans()
         created_at: timestamp.clone(),
         started_at: Some(timestamp.clone()),
         completed_at: Some(timestamp.clone()),
+        elapsed_ms: 0,
     };
     let child = JobRecord {
         id: "analysis-child".into(),
@@ -2038,6 +2039,7 @@ async fn analysis_job_actions_are_scoped_idempotent_and_replay_only_safe_plans()
         created_at: timestamp.clone(),
         started_at: Some(timestamp.clone()),
         completed_at: Some(timestamp.clone()),
+        elapsed_ms: 0,
     };
     let run = ModuleRunRecord {
         id: "analysis-run".into(),
@@ -2055,6 +2057,7 @@ async fn analysis_job_actions_are_scoped_idempotent_and_replay_only_safe_plans()
         created_at: timestamp.clone(),
         started_at: Some(timestamp.clone()),
         completed_at: Some(timestamp.clone()),
+        elapsed_ms: 0,
     };
     state
         .control

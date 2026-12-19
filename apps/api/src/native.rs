@@ -266,10 +266,23 @@ impl NativeCore {
             .thread_name("martyrdom-native-worker")
             .build()
             .map_err(|error| AppError::Task(error.to_string()))?;
+        let state = AppState::bootstrap(config)?;
+        {
+            let _guard = runtime.enter();
+            if let Err(error) = state.resume_interrupted_analyses() {
+                tracing::warn!(error = %error, "could not auto-resume interrupted analyses");
+            }
+        }
         Ok(Self {
-            state: AppState::bootstrap(config)?,
+            state,
             runtime: Arc::new(runtime),
         })
+    }
+
+    /// Gracefully pauses any running analysis jobs so they persist their
+    /// current elapsed timing and per-input checkpoints before process exit.
+    pub fn suspend_for_shutdown(&self) {
+        self.state.ingest.suspend_for_shutdown();
     }
 
     /// Returns the workspace data directory configured for this coordinator.
@@ -2442,6 +2455,7 @@ mod tests {
                 created_at: populated.created_at.clone(),
                 started_at: None,
                 completed_at: None,
+                elapsed_ms: 0,
             })
             .unwrap();
         assert_eq!(core.list_sources(&populated.id).unwrap().len(), 1);
@@ -2676,6 +2690,7 @@ mod tests {
             created_at: case.created_at.clone(),
             started_at: Some(case.created_at.clone()),
             completed_at: Some(case.updated_at.clone()),
+            elapsed_ms: 0,
         };
         let child_job = JobRecord {
             id: "job-child".into(),
@@ -2694,6 +2709,7 @@ mod tests {
             created_at: case.created_at.clone(),
             started_at: Some(case.created_at.clone()),
             completed_at: Some(case.updated_at.clone()),
+            elapsed_ms: 0,
         };
         let run = ModuleRunRecord {
             id: "run-1".into(),
@@ -2711,6 +2727,7 @@ mod tests {
             created_at: case.created_at.clone(),
             started_at: Some(case.created_at.clone()),
             completed_at: Some(case.updated_at.clone()),
+            elapsed_ms: 0,
         };
         core.state
             .control
@@ -3084,6 +3101,7 @@ mod tests {
             created_at: crate::control::now(),
             started_at: None,
             completed_at: None,
+            elapsed_ms: 0,
         };
         core.state.control.create_job(&stale_job).unwrap();
 
@@ -3091,5 +3109,777 @@ mod tests {
         assert!(core.list_sources(&case.id).unwrap().is_empty());
         assert!(seg1.is_file(), "original evidence segment 1 must remain intact");
         assert!(seg2.is_file(), "original evidence segment 2 must remain intact");
+    }
+
+    fn write_mock_resume_technique(
+        catalog_dir: &std::path::Path,
+        dir_name: &str,
+        tech_id: &str,
+        log_path: &std::path::Path,
+        sleep_ms: u64,
+    ) {
+        let dir = catalog_dir.join(dir_name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("worker.py");
+        let log_str = log_path.to_string_lossy().replace('\\', "/");
+        let py = format!(
+            r#"#!/usr/bin/env python3
+import json, sys, time
+
+log_path = {log_str:?}
+sleep_s = {sleep_ms} / 1000.0
+for line in sys.stdin:
+    frame = json.loads(line)
+    t = frame.get("type")
+    if t == "start":
+        print(json.dumps({{"type": "ready", "plugin_version": "1.0.0"}}), flush=True)
+    elif t == "input":
+        if sleep_s > 0:
+            time.sleep(sleep_s)
+        obj_id = frame["object_id"]
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(obj_id + "\n")
+        print(json.dumps({{
+            "type": "artifact",
+            "input_id": frame["input_id"],
+            "artifact": {{
+                "type": "test.resume_item",
+                "category": "file",
+                "sensitivity": "standard",
+                "title": f"Item {{obj_id}}",
+                "summary": f"Parsed {{obj_id}}",
+                "attributes": {{"object_id": obj_id}},
+                "provenance": {{}}
+            }}
+        }}), flush=True)
+        print(json.dumps({{"type": "complete", "input_id": frame["input_id"]}}), flush=True)
+    elif t == "finish":
+        break
+"#,
+        );
+        std::fs::write(&script, py).unwrap();
+        let manifest = json!({
+            "protocol": "martyrdom.plugin/v1",
+            "id": tech_id,
+            "name": format!("Mock {dir_name}"),
+            "version": "1.0.0",
+            "license": "GPL-3.0-only",
+            "executable": ["python3", script.to_string_lossy()],
+            "mode": "file",
+            "selectors": [{"extension": "txt"}],
+            "outputs": ["test.resume_item"],
+            "network": false,
+            "limits": {"memoryMb": 64, "timeoutSeconds": 60, "maxOutputMb": 16}
+        });
+        std::fs::write(
+            dir.join("technique.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn resumes_mid_run_analysis_preserving_timing_and_checkpoints() {
+        let temp = tempfile::tempdir().unwrap();
+        let data_dir = temp.path().join("state");
+        let evidence_dir = temp.path().join("evidence");
+        let catalog_dir = temp.path().join("catalog");
+        std::fs::create_dir_all(&evidence_dir).unwrap();
+        std::fs::create_dir_all(&catalog_dir).unwrap();
+
+        let log_done = temp.path().join("done.log");
+        let log_resume = temp.path().join("resume.log");
+        write_mock_resume_technique(
+            &catalog_dir,
+            "tech-done",
+            "org.martyrdom.test.done",
+            &log_done,
+            0,
+        );
+        write_mock_resume_technique(
+            &catalog_dir,
+            "tech-resume",
+            "org.martyrdom.test.resume",
+            &log_resume,
+            10,
+        );
+
+        let mut file_records = Vec::new();
+        for idx in 1..=5 {
+            let name = format!("doc{idx}.txt");
+            let path = evidence_dir.join(&name);
+            let body = format!("evidence file {idx}\n");
+            std::fs::write(&path, &body).unwrap();
+            file_records.push(FileRecord {
+                id: format!("file-{idx}"),
+                case_id: "case-resume".into(),
+                data_source_id: "src-resume".into(),
+                parent_id: None,
+                name: name.clone(),
+                path: name,
+                extension: "txt".into(),
+                mime_type: "text/plain".into(),
+                acquisition_mime_type: "text/plain".into(),
+                detected_mime_type: None,
+                detected_mime_confidence: None,
+                detected_mime_parser: None,
+                detected_mime_version: None,
+                size: Some(body.len() as u64),
+                modified_at: None,
+                created_at: None,
+                accessed_at: None,
+                hash: None,
+                kind: "file".into(),
+                allocation: "allocated".into(),
+                artifact_count: 0,
+                tags: Vec::new(),
+                owner: None,
+                permissions: None,
+                preview_text: None,
+                content_path: None,
+                derivation_depth: 0,
+                content_sha256: None,
+                ancestry_hashes: Vec::new(),
+            });
+        }
+
+        let make_config = || {
+            let mut cfg = Config::for_data_dir(data_dir.clone());
+            cfg.technique_root = Some(catalog_dir.clone());
+            cfg
+        };
+
+        let original_started_at = "2026-01-15T10:00:00Z".to_string();
+        let done_completed_at = "2026-01-15T10:00:05Z".to_string();
+
+        // Session 1: seed case, source, 5 indexed files, and a mid-run 2-technique plan
+        // where `tech-done` finished and `tech-resume` completed 2 of 5 files (plus 1 stray
+        // uncheckpointed artifact row for file-3 to verify duplicate-free pruning).
+        {
+            let core1 = NativeCore::bootstrap(make_config()).unwrap();
+            core1
+                .state
+                .control
+                .create_case(&CaseRecord {
+                    id: "case-resume".into(),
+                    name: "Resume Test".into(),
+                    number: "R-1".into(),
+                    examiner: "Tester".into(),
+                    description: String::new(),
+                    created_at: original_started_at.clone(),
+                    updated_at: original_started_at.clone(),
+                    status: "open".into(),
+                    data_source_count: 0,
+                })
+                .unwrap();
+            let canonical = std::fs::canonicalize(&evidence_dir)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            core1
+                .state
+                .control
+                .create_source(&DataSourceRecord {
+                    id: "src-resume".into(),
+                    case_id: "case-resume".into(),
+                    name: "Evidence".into(),
+                    path: canonical.clone(),
+                    canonical_path: canonical,
+                    kind: "directory".into(),
+                    status: "ready".into(),
+                    file_count: 5,
+                    artifact_count: 0,
+                    technique_ids: Vec::new(),
+                    error: None,
+                    created_at: original_started_at.clone(),
+                    updated_at: original_started_at.clone(),
+                })
+                .unwrap();
+            core1
+                .state
+                .analytics
+                .append_file_batch(&crate::models::FileBatch {
+                    case_id: "case-resume".into(),
+                    source_id: "src-resume".into(),
+                    rows: file_records,
+                    batch_sequence: 1,
+                })
+                .unwrap();
+
+            let parent_job = JobRecord {
+                id: "parent-1".into(),
+                case_id: "case-resume".into(),
+                data_source_id: "src-resume".into(),
+                technique_id: None,
+                technique_version: None,
+                parent_job_id: None,
+                status: "running".into(),
+                phase: "paused".into(),
+                processed: 1,
+                total: Some(2),
+                warning_count: 0,
+                message: "Paused".into(),
+                error: None,
+                created_at: original_started_at.clone(),
+                started_at: Some(original_started_at.clone()),
+                completed_at: None,
+                elapsed_ms: 8_200,
+            };
+            let child_done = JobRecord {
+                id: "child-done".into(),
+                case_id: "case-resume".into(),
+                data_source_id: "src-resume".into(),
+                technique_id: Some("org.martyrdom.test.done".into()),
+                technique_version: Some("1.0.0".into()),
+                parent_job_id: Some("parent-1".into()),
+                status: "complete".into(),
+                phase: "complete".into(),
+                processed: 5,
+                total: Some(5),
+                warning_count: 0,
+                message: "Done in session 1".into(),
+                error: None,
+                created_at: original_started_at.clone(),
+                started_at: Some(original_started_at.clone()),
+                completed_at: Some(done_completed_at.clone()),
+                elapsed_ms: 5_000,
+            };
+            let run_done = ModuleRunRecord {
+                id: "run-done".into(),
+                case_id: "case-resume".into(),
+                data_source_id: "src-resume".into(),
+                job_id: "child-done".into(),
+                technique_id: "org.martyrdom.test.done".into(),
+                technique_version: "1.0.0".into(),
+                status: "complete".into(),
+                processed: 5,
+                artifact_count: 0,
+                warning_count: 0,
+                message: "Done in session 1".into(),
+                error: None,
+                created_at: original_started_at.clone(),
+                started_at: Some(original_started_at.clone()),
+                completed_at: Some(done_completed_at.clone()),
+                elapsed_ms: 5_000,
+            };
+            let child_resume = JobRecord {
+                id: "child-resume".into(),
+                case_id: "case-resume".into(),
+                data_source_id: "src-resume".into(),
+                technique_id: Some("org.martyrdom.test.resume".into()),
+                technique_version: Some("1.0.0".into()),
+                parent_job_id: Some("parent-1".into()),
+                status: "running".into(),
+                phase: "paused".into(),
+                processed: 2,
+                total: Some(5),
+                warning_count: 0,
+                message: "Paused at 2/5".into(),
+                error: None,
+                created_at: original_started_at.clone(),
+                started_at: Some(original_started_at.clone()),
+                completed_at: None,
+                elapsed_ms: 3_200,
+            };
+            let run_resume = ModuleRunRecord {
+                id: "run-resume".into(),
+                case_id: "case-resume".into(),
+                data_source_id: "src-resume".into(),
+                job_id: "child-resume".into(),
+                technique_id: "org.martyrdom.test.resume".into(),
+                technique_version: "1.0.0".into(),
+                status: "running".into(),
+                processed: 2,
+                artifact_count: 2,
+                warning_count: 0,
+                message: "Paused at 2/5".into(),
+                error: None,
+                created_at: original_started_at.clone(),
+                started_at: Some(original_started_at.clone()),
+                completed_at: None,
+                elapsed_ms: 3_200,
+            };
+            let plan = crate::models::AnalysisPlanRecord {
+                job_id: "parent-1".into(),
+                case_id: "case-resume".into(),
+                data_source_id: "src-resume".into(),
+                technique_ids: vec![
+                    "org.martyrdom.test.done".into(),
+                    "org.martyrdom.test.resume".into(),
+                ],
+                technique_versions: std::collections::BTreeMap::from([
+                    ("org.martyrdom.test.done".into(), "1.0.0".into()),
+                    ("org.martyrdom.test.resume".into(), "1.0.0".into()),
+                ]),
+                firefox_decrypt_logins: false,
+                chromium_decrypt_secrets: false,
+                chromium_platform: "auto".into(),
+                electron_decrypt_secrets: false,
+                electron_platform: "auto".into(),
+                zoom_decrypt: false,
+                replayable: true,
+                replay_block_reason: None,
+                created_at: original_started_at.clone(),
+            };
+            core1
+                .state
+                .control
+                .create_analysis_plan(
+                    &parent_job,
+                    &[child_done, child_resume],
+                    &[run_done, run_resume],
+                    &plan,
+                )
+                .unwrap();
+
+            // Commit 3 uncommitted artifact rows for `run-resume` (file-1, file-2, and stray file-3),
+            // but only checkpoint file-1 and file-2 in SQLite!
+            let make_art = |idx: usize| ArtifactRecord {
+                id: format!("art-s1-{idx}"),
+                case_id: "case-resume".into(),
+                data_source_id: "src-resume".into(),
+                file_id: Some(format!("file-{idx}")),
+                artifact_type: "test.resume_item".into(),
+                title: format!("Item file-{idx}"),
+                value: format!("Parsed file-{idx}"),
+                source: format!("doc{idx}.txt"),
+                timestamp: None,
+                domain: None,
+                details: json!({"attributes": {"object_id": format!("file-{idx}")}}),
+                parser_id: "org.martyrdom.test.resume".into(),
+                parser_version: "1.0.0".into(),
+                provenance: json!({}),
+            };
+            core1
+                .state
+                .analytics
+                .append_artifact_batch(&crate::models::ArtifactBatch {
+                    case_id: "case-resume".into(),
+                    source_id: "src-resume".into(),
+                    rows: vec![make_art(1), make_art(2), make_art(3)],
+                    batch_sequence: 2,
+                    module_run_id: Some("run-resume".into()),
+                    technique_id: Some("org.martyrdom.test.resume".into()),
+                })
+                .unwrap();
+            core1
+                .state
+                .control
+                .record_completed_inputs("run-resume", &["file-1".into(), "file-2".into()])
+                .unwrap();
+        }
+
+        // Session 2: fresh NativeCore should automatically resume ONLY `tech-resume`
+        // for remaining files [file-3, file-4, file-5], prune stray file-3 first,
+        // and preserve started_at and elapsed_ms!
+        let core2 = NativeCore::bootstrap(make_config()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let jobs = core2.list_jobs("case-resume").unwrap();
+            if let Some(parent) = jobs.iter().find(|j| j.id == "parent-1")
+                && matches!(parent.status.as_str(), "complete" | "failed" | "cancelled")
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for resumed analysis to finish"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let jobs = core2.list_jobs("case-resume").unwrap();
+        let parent = jobs.iter().find(|j| j.id == "parent-1").unwrap();
+        let child_done = jobs.iter().find(|j| j.id == "child-done").unwrap();
+        let child_resume = jobs.iter().find(|j| j.id == "child-resume").unwrap();
+
+        assert_eq!(
+            parent.status, "complete",
+            "parent: {parent:?}, child_resume: {child_resume:?}"
+        );
+        assert_eq!(parent.started_at.as_deref(), Some(original_started_at.as_str()));
+        assert!(
+            parent.elapsed_ms >= 8_200,
+            "parent elapsed_ms should preserve prior 8200ms, got {}",
+            parent.elapsed_ms
+        );
+        assert!(
+            parent.elapsed_ms < 60_000,
+            "parent elapsed_ms must not include offline wall-clock gap, got {}",
+            parent.elapsed_ms
+        );
+
+        // Already-completed sibling technique was untouched.
+        assert!(!log_done.exists(), "completed sibling technique must not re-run");
+        assert_eq!(child_done.elapsed_ms, 5_000);
+        assert_eq!(child_done.completed_at.as_deref(), Some(done_completed_at.as_str()));
+
+        // Resumed technique processed ONLY file-3, file-4, file-5!
+        let resumed_log = std::fs::read_to_string(&log_resume).unwrap();
+        let mut processed_in_s2: Vec<&str> = resumed_log.lines().collect();
+        processed_in_s2.sort_unstable();
+        assert_eq!(processed_in_s2, vec!["file-3", "file-4", "file-5"]);
+        assert_eq!(child_resume.status, "complete", "child_resume: {child_resume:?}");
+        assert_eq!(
+            child_resume.started_at.as_deref(),
+            Some(original_started_at.as_str())
+        );
+        assert!(
+            child_resume.elapsed_ms >= 3_200,
+            "resumed technique elapsed_ms should preserve prior 3200ms, got {}",
+            child_resume.elapsed_ms
+        );
+
+        // Exact-once artifacts in DuckDB (2 kept from Session 1 + 3 from Session 2 = 5, no stray duplicate!).
+        let count = core2
+            .state
+            .analytics
+            .current_artifact_count("case-resume", "src-resume")
+            .unwrap();
+        assert_eq!(count, 5, "expected exact-once 5 artifacts after resume");
+
+        // Checkpoints cleared on completion.
+        let remaining_cp = core2
+            .state
+            .control
+            .list_completed_inputs("run-resume")
+            .unwrap();
+        assert!(remaining_cp.is_empty(), "checkpoints should be cleared after completion");
+    }
+
+    #[test]
+    fn does_not_auto_resume_non_replayable_secret_plan() {
+        let temp = tempfile::tempdir().unwrap();
+        let data_dir = temp.path().join("state");
+        let evidence_dir = temp.path().join("evidence");
+        let catalog_dir = temp.path().join("catalog");
+        std::fs::create_dir_all(&evidence_dir).unwrap();
+        std::fs::create_dir_all(&catalog_dir).unwrap();
+        let log_path = temp.path().join("secret.log");
+        write_mock_resume_technique(
+            &catalog_dir,
+            "tech-secret",
+            "org.martyrdom.test.secret",
+            &log_path,
+            0,
+        );
+        let make_config = || {
+            let mut cfg = Config::for_data_dir(data_dir.clone());
+            cfg.technique_root = Some(catalog_dir.clone());
+            cfg
+        };
+        let ts = "2026-01-15T10:00:00Z".to_string();
+        {
+            let core1 = NativeCore::bootstrap(make_config()).unwrap();
+            core1
+                .state
+                .control
+                .create_case(&CaseRecord {
+                    id: "case-sec".into(),
+                    name: "Secret Test".into(),
+                    number: String::new(),
+                    examiner: String::new(),
+                    description: String::new(),
+                    created_at: ts.clone(),
+                    updated_at: ts.clone(),
+                    status: "open".into(),
+                    data_source_count: 0,
+                })
+                .unwrap();
+            let canonical = std::fs::canonicalize(&evidence_dir)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            core1
+                .state
+                .control
+                .create_source(&DataSourceRecord {
+                    id: "src-sec".into(),
+                    case_id: "case-sec".into(),
+                    name: "Evidence".into(),
+                    path: canonical.clone(),
+                    canonical_path: canonical,
+                    kind: "directory".into(),
+                    status: "ready".into(),
+                    file_count: 0,
+                    artifact_count: 0,
+                    technique_ids: Vec::new(),
+                    error: None,
+                    created_at: ts.clone(),
+                    updated_at: ts.clone(),
+                })
+                .unwrap();
+            let parent = JobRecord {
+                id: "sec-parent".into(),
+                case_id: "case-sec".into(),
+                data_source_id: "src-sec".into(),
+                technique_id: None,
+                technique_version: None,
+                parent_job_id: None,
+                status: "running".into(),
+                phase: "techniques".into(),
+                processed: 0,
+                total: Some(1),
+                warning_count: 0,
+                message: "Running".into(),
+                error: None,
+                created_at: ts.clone(),
+                started_at: Some(ts.clone()),
+                completed_at: None,
+                elapsed_ms: 1_500,
+            };
+            let child = JobRecord {
+                id: "sec-child".into(),
+                case_id: "case-sec".into(),
+                data_source_id: "src-sec".into(),
+                technique_id: Some("org.martyrdom.test.secret".into()),
+                technique_version: Some("1.0.0".into()),
+                parent_job_id: Some("sec-parent".into()),
+                status: "running".into(),
+                phase: "parsing".into(),
+                processed: 0,
+                total: Some(1),
+                warning_count: 0,
+                message: "Running".into(),
+                error: None,
+                created_at: ts.clone(),
+                started_at: Some(ts.clone()),
+                completed_at: None,
+                elapsed_ms: 1_500,
+            };
+            let run = ModuleRunRecord {
+                id: "sec-run".into(),
+                case_id: "case-sec".into(),
+                data_source_id: "src-sec".into(),
+                job_id: "sec-child".into(),
+                technique_id: "org.martyrdom.test.secret".into(),
+                technique_version: "1.0.0".into(),
+                status: "running".into(),
+                processed: 0,
+                artifact_count: 0,
+                warning_count: 0,
+                message: "Running".into(),
+                error: None,
+                created_at: ts.clone(),
+                started_at: Some(ts.clone()),
+                completed_at: None,
+                elapsed_ms: 1_500,
+            };
+            let plan = crate::models::AnalysisPlanRecord {
+                job_id: "sec-parent".into(),
+                case_id: "case-sec".into(),
+                data_source_id: "src-sec".into(),
+                technique_ids: vec!["org.martyrdom.test.secret".into()],
+                technique_versions: std::collections::BTreeMap::from([(
+                    "org.martyrdom.test.secret".into(),
+                    "1.0.0".into(),
+                )]),
+                firefox_decrypt_logins: false,
+                chromium_decrypt_secrets: false,
+                chromium_platform: "auto".into(),
+                electron_decrypt_secrets: false,
+                electron_platform: "auto".into(),
+                zoom_decrypt: false,
+                replayable: false,
+                replay_block_reason: Some("contains ephemeral password".into()),
+                created_at: ts,
+            };
+            core1
+                .state
+                .control
+                .create_analysis_plan(&parent, &[child], &[run], &plan)
+                .unwrap();
+        }
+
+        let core2 = NativeCore::bootstrap(make_config()).unwrap();
+        let jobs = core2.list_jobs("case-sec").unwrap();
+        let parent = jobs.iter().find(|j| j.id == "sec-parent").unwrap();
+        assert_eq!(parent.status, "failed");
+        assert_eq!(parent.phase, "interrupted");
+        assert!(!log_path.exists());
+    }
+
+    #[test]
+    fn suspend_for_shutdown_pauses_live_run_and_resumes_on_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let data_dir = temp.path().join("state");
+        let evidence_dir = temp.path().join("evidence");
+        let catalog_dir = temp.path().join("catalog");
+        std::fs::create_dir_all(&evidence_dir).unwrap();
+        std::fs::create_dir_all(&catalog_dir).unwrap();
+        let log_path = temp.path().join("live.log");
+        write_mock_resume_technique(
+            &catalog_dir,
+            "tech-live",
+            "org.martyrdom.test.live",
+            &log_path,
+            120,
+        );
+        let mut files = Vec::new();
+        for idx in 1..=6 {
+            let name = format!("item{idx}.txt");
+            let body = format!("payload {idx}\n");
+            std::fs::write(evidence_dir.join(&name), &body).unwrap();
+            files.push(FileRecord {
+                id: format!("live-file-{idx}"),
+                case_id: "case-live".into(),
+                data_source_id: "src-live".into(),
+                parent_id: None,
+                name: name.clone(),
+                path: name,
+                extension: "txt".into(),
+                mime_type: "text/plain".into(),
+                acquisition_mime_type: "text/plain".into(),
+                detected_mime_type: None,
+                detected_mime_confidence: None,
+                detected_mime_parser: None,
+                detected_mime_version: None,
+                size: Some(body.len() as u64),
+                modified_at: None,
+                created_at: None,
+                accessed_at: None,
+                hash: None,
+                kind: "file".into(),
+                allocation: "allocated".into(),
+                artifact_count: 0,
+                tags: Vec::new(),
+                owner: None,
+                permissions: None,
+                preview_text: None,
+                content_path: None,
+                derivation_depth: 0,
+                content_sha256: None,
+                ancestry_hashes: Vec::new(),
+            });
+        }
+        let make_config = || {
+            let mut cfg = Config::for_data_dir(data_dir.clone());
+            cfg.technique_root = Some(catalog_dir.clone());
+            cfg
+        };
+
+        let (parent_id, session1_started_at, session1_elapsed);
+        {
+            let core1 = NativeCore::bootstrap(make_config()).unwrap();
+            let ts = now();
+            core1
+                .state
+                .control
+                .create_case(&CaseRecord {
+                    id: "case-live".into(),
+                    name: "Live Pause".into(),
+                    number: String::new(),
+                    examiner: String::new(),
+                    description: String::new(),
+                    created_at: ts.clone(),
+                    updated_at: ts.clone(),
+                    status: "open".into(),
+                    data_source_count: 0,
+                })
+                .unwrap();
+            let canonical = std::fs::canonicalize(&evidence_dir)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            core1
+                .state
+                .control
+                .create_source(&DataSourceRecord {
+                    id: "src-live".into(),
+                    case_id: "case-live".into(),
+                    name: "Evidence".into(),
+                    path: canonical.clone(),
+                    canonical_path: canonical,
+                    kind: "directory".into(),
+                    status: "ready".into(),
+                    file_count: 6,
+                    artifact_count: 0,
+                    technique_ids: Vec::new(),
+                    error: None,
+                    created_at: ts.clone(),
+                    updated_at: ts,
+                })
+                .unwrap();
+            core1
+                .state
+                .analytics
+                .append_file_batch(&crate::models::FileBatch {
+                    case_id: "case-live".into(),
+                    source_id: "src-live".into(),
+                    rows: files,
+                    batch_sequence: 1,
+                })
+                .unwrap();
+            let started = core1
+                .start_analysis(
+                    "case-live",
+                    "src-live",
+                    serde_json::from_value(json!({
+                        "techniqueIds": ["org.martyrdom.test.live"]
+                    }))
+                    .unwrap(),
+                )
+                .unwrap();
+            parent_id = started.job.id.clone();
+
+            // Wait until at least 1 file has been processed by the worker, then gracefully shut down!
+            let wait_deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Ok(content) = std::fs::read_to_string(&log_path)
+                    && content.lines().count() >= 2
+                {
+                    break;
+                }
+                assert!(std::time::Instant::now() < wait_deadline, "worker did not start");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+
+            core1.suspend_for_shutdown();
+
+            let jobs = core1.list_jobs("case-live").unwrap();
+            let parent = jobs.iter().find(|j| j.id == parent_id).unwrap();
+            assert_eq!(parent.status, "running", "paused parent should stay running: {parent:?}");
+            assert_eq!(parent.phase, "paused", "parent phase should be paused: {parent:?}");
+            assert!(parent.elapsed_ms > 0, "parent elapsed_ms should be recorded on pause");
+            session1_started_at = parent.started_at.clone().unwrap();
+            session1_elapsed = parent.elapsed_ms;
+        }
+
+        // Simulate app being closed for 200ms.
+        std::thread::sleep(Duration::from_millis(200));
+
+        // Session 2: reopen and verify automatic resume to completion with exact-once artifacts!
+        let core2 = NativeCore::bootstrap(make_config()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let jobs = core2.list_jobs("case-live").unwrap();
+            if let Some(parent) = jobs.iter().find(|j| j.id == parent_id)
+                && matches!(parent.status.as_str(), "complete" | "failed" | "cancelled")
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for live-paused analysis to complete"
+            );
+            std::thread::sleep(Duration::from_millis(40));
+        }
+
+        let jobs = core2.list_jobs("case-live").unwrap();
+        let parent = jobs.iter().find(|j| j.id == parent_id).unwrap();
+        assert_eq!(parent.status, "complete", "parent after resume: {parent:?}");
+        assert_eq!(parent.started_at.as_deref(), Some(session1_started_at.as_str()));
+        assert!(
+            parent.elapsed_ms >= session1_elapsed,
+            "elapsed_ms must accumulate across pause/resume ({} < {})",
+            parent.elapsed_ms,
+            session1_elapsed
+        );
+        let count = core2
+            .state
+            .analytics
+            .current_artifact_count("case-live", "src-live")
+            .unwrap();
+        assert_eq!(count, 6, "expected exact-once 6 artifacts across pause and resume");
     }
 }

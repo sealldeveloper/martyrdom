@@ -272,6 +272,7 @@ mod tests {
             created_at: timestamp.clone(),
             started_at: None,
             completed_at: None,
+            elapsed_ms: 0,
         };
         let mut job = JobRecord {
             id: "job".into(),
@@ -290,6 +291,7 @@ mod tests {
             created_at: timestamp.clone(),
             started_at: None,
             completed_at: None,
+            elapsed_ms: 0,
         };
         let mut run = ModuleRunRecord {
             id: "run".into(),
@@ -307,6 +309,7 @@ mod tests {
             created_at: timestamp,
             started_at: None,
             completed_at: None,
+            elapsed_ms: 0,
         };
         store
             .create_source_with_plan(&source, &parent, &[job.clone()], &[run.clone()])
