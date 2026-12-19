@@ -70,7 +70,7 @@ mod capacity;
 const EXECUTION_PARENT_LIMIT: usize = 8;
 const EXECUTION_QUANTUM_BYTES: u64 = 256 * 1024 * 1024;
 const LIGHT_EXECUTION_BYTES: u64 = 32 * 1024 * 1024;
-const LIGHT_EXECUTION_INPUTS: usize = 16;
+const LIGHT_EXECUTION_INPUTS: usize = 256;
 const LIGHT_BUDGET_CHANGED: &str = "materialization requires heavy-I/O admission";
 
 #[derive(Debug, Default)]
@@ -4897,8 +4897,9 @@ impl IngestService {
         Ok(())
     }
 
-    // Metadata only: at most sixteen primary capabilities and three exact
-    // SQLite siblings per primary. Group discovery and unknown costs are heavy.
+    // Metadata only: up to LIGHT_EXECUTION_INPUTS primary capabilities within
+    // LIGHT_EXECUTION_BYTES and at most three exact SQLite siblings per primary.
+    // Group discovery and unknown costs are heavy.
     fn light_materialization_plan(
         &self,
         root: Option<&Path>,
@@ -21838,6 +21839,42 @@ mod tests {
         assert!(is_non_firmware_mime("text/plain"));
         assert!(!is_non_firmware_mime("application/octet-stream"));
         assert!(!is_non_firmware_mime(""));
+    }
+
+    #[test]
+    fn windows_prefetch_light_plan_batches_up_to_256_inputs_within_byte_budget() {
+        let temp = tempdir().unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let source = source_for_test();
+        let mut technique = scheduled_embedded();
+        technique.definition.manifest.id = "org.martyrdom.windows.prefetch".into();
+        assert!(can_parallel_stage_image_batch("org.martyrdom.windows.prefetch"));
+
+        let small_pending: VecDeque<TechniqueCandidate> = (0..300)
+            .map(|index| TechniqueCandidate {
+                relative_path: format!("Windows/Prefetch/APP-{index:04}.pf").into(),
+                ..candidate(index, 32 * 1024)
+            })
+            .collect();
+        let plan = state
+            .ingest
+            .light_materialization_plan(None, &source, &technique.definition, &small_pending, 256)
+            .expect("small prefetch files should fit the light lane");
+        assert_eq!(plan.inputs, LIGHT_EXECUTION_INPUTS);
+        assert_eq!(plan.geometry.len(), LIGHT_EXECUTION_INPUTS);
+
+        // Byte budget still strictly bounds larger files below LIGHT_EXECUTION_INPUTS.
+        let large_pending: VecDeque<TechniqueCandidate> = (0..32)
+            .map(|index| TechniqueCandidate {
+                relative_path: format!("Windows/Prefetch/BIG-{index:02}.pf").into(),
+                ..candidate(index, 4 * 1024 * 1024)
+            })
+            .collect();
+        let bounded = state
+            .ingest
+            .light_materialization_plan(None, &source, &technique.definition, &large_pending, 256)
+            .expect("larger prefetch files should stop at LIGHT_EXECUTION_BYTES");
+        assert_eq!(bounded.inputs, (LIGHT_EXECUTION_BYTES / (4 * 1024 * 1024)) as usize);
     }
 
     #[test]

@@ -20,7 +20,6 @@ use crate::{
 
 const SUPPORTED_VERSIONS: &[u32] = &[17, 23, 26, 30, 31];
 const SCCA_HEADER_SIZE: usize = 84;
-const MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 
 pub trait ArtifactSink {
     fn artifact(&mut self, artifact: Artifact) -> Result<(), PluginError>;
@@ -246,11 +245,6 @@ pub fn parse_input(
         sensitivity: "internal".into(),
     };
 
-    let mut counter = CountingWriter(0);
-    serde_json::to_writer(&mut counter, &artifact)?;
-    if counter.0 as u64 > MAX_OUTPUT_BYTES {
-        return Err(PluginError::OutputLimit(MAX_OUTPUT_BYTES));
-    }
     sink.artifact(artifact)?;
     stats.record("os.prefetch_execution");
     sink.progress(
@@ -916,6 +910,25 @@ fn parse_directory_strings(
 }
 
 fn decode_utf16_fixed(bytes: &[u8]) -> String {
+    let mut ascii_end = 0;
+    let mut is_ascii = true;
+    for pair in bytes.chunks_exact(2) {
+        if pair[0] == 0 && pair[1] == 0 {
+            break;
+        }
+        if pair[1] != 0 || pair[0] >= 0x80 {
+            is_ascii = false;
+            break;
+        }
+        ascii_end += 2;
+    }
+    if is_ascii {
+        let mut out = String::with_capacity(ascii_end / 2);
+        for pair in bytes[..ascii_end].chunks_exact(2) {
+            out.push(pair[0] as char);
+        }
+        return out;
+    }
     let units: Vec<u16> = bytes
         .chunks_exact(2)
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
@@ -972,19 +985,6 @@ fn u64_at(data: &[u8], offset: usize, label: &str) -> Result<u64, PluginError> {
     Ok(u64::from_le_bytes(
         bytes.try_into().expect("checked eight-byte range"),
     ))
-}
-
-struct CountingWriter(usize);
-
-impl std::io::Write for CountingWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0 = self.0.saturating_add(buf.len());
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<(), PluginError> {
