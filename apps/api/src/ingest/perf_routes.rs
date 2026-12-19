@@ -50,6 +50,9 @@ use super::inprocess_hash::{
     ComputedInProcessHashes, InProcessHashConfig, InProcessHashError, StreamingMultiHasher,
     build_hash_artifact_frame, hash_file_inprocess,
 };
+use super::inprocess_malware::{
+    InProcessMalwareConfig, build_malware_artifact_frames, scan_file_hashes_and_sample,
+};
 use super::inprocess_perceptual::{
     PERCEPTUAL_INMEMORY_MAX_BYTES, build_perceptual_artifact_frame, hash_image_bytes,
     hash_image_file,
@@ -2385,6 +2388,17 @@ impl IngestService {
                 {
                     inproc_full_limit = Some(PERCEPTUAL_INMEMORY_MAX_BYTES);
                     SlotBackend::InProcess
+                } else if id == "org.martyrdom.malware.scanner"
+                    && manifest_exe.as_deref() == Some("martyrdom-malware-scanner")
+                    && let Ok(start_cfg) =
+                        self.technique_start_config(&mut techniques[tech_idx], None)
+                    && let Some(malware_cfg) = InProcessMalwareConfig::from_start_config(
+                        &serde_json::Value::Object(start_cfg.values),
+                    )
+                {
+                    inproc_hash_cfg = Some(malware_cfg.required_hash_config());
+                    inproc_read_bytes = malware_cfg.signature_sample_bytes;
+                    SlotBackend::InProcess
                 } else if let Some(exe) =
                     self.resolve_technique_executable(&techniques[tech_idx].definition)
                 {
@@ -2879,9 +2893,22 @@ impl IngestService {
                                 // bytes <= 16 MiB for perceptual hashing) with ZERO temp files on
                                 // disk and ZERO OS AV scanner overhead.
                                 let t0 = Instant::now();
-                                let hash_cfg = targets
-                                    .iter()
-                                    .find_map(|&s| slot_inprocess_hash_cfg_ref[s].as_ref());
+                                let mut merged_hash_cfg: Option<InProcessHashConfig> = None;
+                                for &s in targets {
+                                    if let Some(cfg) = slot_inprocess_hash_cfg_ref[s].as_ref() {
+                                        match merged_hash_cfg.as_mut() {
+                                            None => merged_hash_cfg = Some(cfg.clone()),
+                                            Some(acc) => {
+                                                acc.has_md5 |= cfg.has_md5;
+                                                acc.has_sha1 |= cfg.has_sha1;
+                                                acc.has_sha256 |= cfg.has_sha256;
+                                                acc.max_input_bytes =
+                                                    acc.max_input_bytes.max(cfg.max_input_bytes);
+                                            }
+                                        }
+                                    }
+                                }
+                                let hash_cfg = merged_hash_cfg.as_ref();
                                 let needs_full_capture = targets
                                     .iter()
                                     .any(|&s| slot_inprocess_full_limit_ref[s].is_some());
@@ -4229,6 +4256,188 @@ impl IngestService {
                                                 pending_oldest = Some(Instant::now());
                                             }
                                             pending_rows.push(record);
+                                        }
+                                        proc_c.fetch_add(1, Ordering::Relaxed);
+                                        maybe_persist_ref(&coord);
+                                    }
+                                    Err(_) => {
+                                        warn_c.fetch_add(1, Ordering::Relaxed);
+                                        proc_c.fetch_add(1, Ordering::Relaxed);
+                                        rej_c.fetch_add(1, Ordering::Relaxed);
+                                        maybe_persist_ref(&coord);
+                                    }
+                                }
+                                if pending_checkpoints.is_empty() && pending_oldest.is_none() {
+                                    pending_oldest = Some(Instant::now());
+                                }
+                                pending_checkpoints.push(staged.file_id.clone());
+                                if pending_rows.len() >= 1_000
+                                    || pending_checkpoints.len() >= 500
+                                    || pending_oldest
+                                        .is_some_and(|t| t.elapsed() >= LIVE_ARTIFACT_BATCH_AGE)
+                                {
+                                    if let Err(err) = flush_rows(
+                                        &mut pending_rows,
+                                        &mut pending_checkpoints,
+                                        &mut pending_oldest,
+                                    ) {
+                                        let mut g = err_c.lock().unwrap();
+                                        if g.is_none() {
+                                            *g = Some(err.to_string());
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Err(err) = flush_rows(
+                                &mut pending_rows,
+                                &mut pending_checkpoints,
+                                &mut pending_oldest,
+                            ) {
+                                let mut g = err_c.lock().unwrap();
+                                if g.is_none() {
+                                    *g = Some(err.to_string());
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+            "org.martyrdom.malware.scanner" => {
+                let start_cfg = self.technique_start_config(technique, None)?;
+                let malware_cfg = InProcessMalwareConfig::from_start_config(
+                    &serde_json::Value::Object(start_cfg.values),
+                )
+                .ok_or_else(|| {
+                    AppError::Internal(
+                        "in-process malware.scanner invoked with unsupported config".into(),
+                    )
+                })?;
+                let malware_cfg = Arc::new(malware_cfg);
+                let tech_template = technique.clone();
+                let abort = Arc::new(AtomicBool::new(false));
+                let first_input_ref = &first_input_at;
+                thread::scope(|scope| {
+                    for rx in rxs {
+                        let coord = self.clone();
+                        let tech_c = tech_template.clone();
+                        let sink_c = sink_tx.cloned();
+                        let cfg_c = malware_cfg.clone();
+                        let proc_c = &total_processed;
+                        let rej_c = &total_rejected;
+                        let arts_c = &total_artifacts;
+                        let warn_c = &total_warnings;
+                        let err_c = &first_error;
+                        let abort_c = abort.clone();
+                        scope.spawn(move || {
+                            let mut pending_rows: Vec<ArtifactRecord> = Vec::new();
+                            let mut pending_checkpoints: Vec<String> = Vec::new();
+                            let mut pending_oldest: Option<Instant> = None;
+
+                            let flush_rows = |rows: &mut Vec<ArtifactRecord>,
+                                              checkpoints: &mut Vec<String>,
+                                              oldest: &mut Option<Instant>|
+                             -> AppResult<()> {
+                                if rows.is_empty() && checkpoints.is_empty() {
+                                    return Ok(());
+                                }
+                                let count = rows.len() as u64;
+                                let seq = coord
+                                    .artifact_batch_sequence
+                                    .fetch_add(1, Ordering::AcqRel);
+                                let batch = ArtifactBatch {
+                                    case_id: source.case_id.clone(),
+                                    source_id: source.id.clone(),
+                                    rows: std::mem::take(rows),
+                                    batch_sequence: seq,
+                                    module_run_id: Some(tech_c.run.id.clone()),
+                                    technique_id: Some(tech_c.run.technique_id.clone()),
+                                };
+                                let completed_file_ids = std::mem::take(checkpoints);
+                                *oldest = None;
+                                if let Some(tx) = sink_c.as_ref() {
+                                    tx.send(SinkSubmission {
+                                        batch,
+                                        job_id: tech_c.job.id.clone(),
+                                        live_run: tech_c.run.clone(),
+                                        completed_file_ids,
+                                    })
+                                    .map_err(|_| {
+                                        AppError::Unavailable("async duckdb sink closed".into())
+                                    })?;
+                                } else {
+                                    if !batch.rows.is_empty() {
+                                        let t0 = Instant::now();
+                                        let commit = coord.analytics.append_artifact_batch(&batch)?;
+                                        perf_metrics::add_duckdb_append(
+                                            t0.elapsed().as_nanos() as u64,
+                                        );
+                                        if commit.rows > 0 {
+                                            perf_metrics::record_first_artifact();
+                                        }
+                                    }
+                                    if !completed_file_ids.is_empty() {
+                                        coord
+                                            .control
+                                            .record_completed_inputs(&tech_c.run.id, &completed_file_ids)?;
+                                    }
+                                }
+                                arts_c.fetch_add(count, Ordering::Relaxed);
+                                Ok(())
+                            };
+
+                            while let Ok(env) = rx.recv() {
+                                let _ = first_input_ref.set(Instant::now());
+                                if abort_c.load(Ordering::Relaxed)
+                                    || coord.is_shutting_down()
+                                    || coord.technique_cancelled(&tech_c)
+                                {
+                                    abort_c.store(true, Ordering::Release);
+                                    break;
+                                }
+                                let staged = &env.staged;
+                                let frames_res = if let Some(mem) = env.in_memory.as_ref()
+                                    && let Some(hashes) = mem.digests.as_ref()
+                                    && hashes.md5.is_some()
+                                    && hashes.sha1.is_some()
+                                    && hashes.sha256.is_some()
+                                    && hashes.bytes <= cfg_c.max_input_bytes
+                                {
+                                    Ok(build_malware_artifact_frames(
+                                        staged,
+                                        hashes,
+                                        &mem.prefix,
+                                        &cfg_c,
+                                    ))
+                                } else {
+                                    scan_file_hashes_and_sample(
+                                        &staged.staged_path,
+                                        &cfg_c,
+                                        &abort_c,
+                                    )
+                                    .map(|(hashes, sample)| {
+                                        build_malware_artifact_frames(
+                                            staged, &hashes, &sample, &cfg_c,
+                                        )
+                                    })
+                                };
+                                match frames_res {
+                                    Ok(frames) => {
+                                        for frame in frames {
+                                            if validate_artifact_payload(
+                                                &frame,
+                                                &tech_c.definition.manifest.outputs,
+                                            )
+                                            .is_ok()
+                                                && let Ok(record) = normalize_artifact(
+                                                    source, &tech_c, staged, &frame,
+                                                )
+                                            {
+                                                if pending_rows.is_empty() {
+                                                    pending_oldest = Some(Instant::now());
+                                                }
+                                                pending_rows.push(record);
+                                            }
                                         }
                                         proc_c.fetch_add(1, Ordering::Relaxed);
                                         maybe_persist_ref(&coord);
