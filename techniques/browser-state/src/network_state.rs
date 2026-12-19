@@ -100,7 +100,7 @@ fn emit_server(
     stats: &mut ParseStats,
     sink: &mut dyn ArtifactSink,
 ) -> Result<(), PluginError> {
-    let server = sanitize_origin(raw_server);
+    let server = bound_origin(raw_server);
     let mut attributes = base_context.clone();
     attributes.insert(
         "name".into(),
@@ -198,25 +198,8 @@ fn sanitize_alternative_service(value: &Value) -> Option<Value> {
     (!output.is_empty()).then_some(Value::Object(output))
 }
 
-fn sanitize_origin(value: &str) -> String {
-    let without_fragment = value.split('#').next().unwrap_or(value);
-    let without_query = without_fragment
-        .split('?')
-        .next()
-        .unwrap_or(without_fragment);
-    let mut output = without_query.to_owned();
-    if let Some(scheme_end) = output.find("://") {
-        let authority_start = scheme_end + 3;
-        let authority_end = output[authority_start..]
-            .find('/')
-            .map(|offset| authority_start + offset)
-            .unwrap_or(output.len());
-        if let Some(at_offset) = output[authority_start..authority_end].rfind('@') {
-            let at = authority_start + at_offset;
-            output.replace_range(authority_start..at, "[redacted]");
-        }
-    }
-    output.chars().take(4_096).collect()
+fn bound_origin(value: &str) -> String {
+    value.chars().take(4_096).collect()
 }
 
 fn origin_host(value: &str) -> Option<String> {
@@ -224,7 +207,7 @@ fn origin_host(value: &str) -> Option<String> {
         .split_once("://")
         .map(|(_, rest)| rest)
         .unwrap_or(value);
-    let authority = remainder.split('/').next()?;
+    let authority = remainder.split(['/', '?', '#']).next()?;
     let host_port = authority.rsplit('@').next()?;
     let host = if let Some(stripped) = host_port.strip_prefix('[') {
         stripped.split(']').next()?
@@ -242,16 +225,20 @@ fn copy_bool(source: &Value, target: &mut Map<String, Value>, key: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{origin_host, sanitize_origin};
+    use super::{bound_origin, origin_host};
 
     #[test]
-    fn sanitizes_network_origins() {
-        assert_eq!(
-            sanitize_origin("https://user:secret@example.test:443/path?token=bad#frag"),
-            "https://[redacted]@example.test:443/path"
-        );
+    fn preserves_network_origins_verbatim() {
+        let full = "https://user:secret@example.test:443/path?token=bad#frag";
+        assert_eq!(bound_origin(full), full);
+        let oversized = format!("https://example.test/{}", "x".repeat(5_000));
+        assert_eq!(bound_origin(&oversized).chars().count(), 4_096);
         assert_eq!(
             origin_host("https://example.test:443"),
+            Some("example.test".into())
+        );
+        assert_eq!(
+            origin_host("https://user:secret@example.test?token=1#frag"),
             Some("example.test".into())
         );
     }

@@ -32,7 +32,7 @@
     "shadowPasswordHashesEmitted": false,
     "networkPasswordsEmitted": false,
     "containerEnvironmentEmitted": false,
-    "credentialLikeCommands": "redacted"
+    "credentialLikeCommands": "preserved"
   },
   "timestampContract": {
     "topLevel": "normalized UTC RFC3339 only",

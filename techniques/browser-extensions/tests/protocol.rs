@@ -39,7 +39,7 @@ fn run_protocol(messages: &[Value]) -> Vec<Value> {
 }
 
 #[test]
-fn speaks_martyrdom_jsonl_protocol_without_leaking_url_secrets() {
+fn speaks_martyrdom_jsonl_protocol_preserving_full_urls() {
     let frames = run_protocol(&[
         json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{}}),
         json!({
@@ -66,10 +66,25 @@ fn speaks_martyrdom_jsonl_protocol_without_leaking_url_secrets() {
         artifact["artifact"]["attributes"]["browser"],
         "Microsoft Edge"
     );
+    assert_eq!(
+        artifact["artifact"]["attributes"]["update_url"],
+        "https://updates.example.test/service/update2/crx?token=SECRET_UPDATE_TOKEN#fragment"
+    );
+    assert_eq!(
+        artifact["artifact"]["attributes"]["homepage_url"],
+        "https://user:password@example.test/product?session=SECRET_SESSION"
+    );
+    assert!(
+        artifact["artifact"]["attributes"]
+            .get("update_url_credentials_or_query_redacted")
+            .is_none()
+    );
+    assert!(
+        artifact["artifact"]["attributes"]
+            .get("homepage_url_credentials_or_query_redacted")
+            .is_none()
+    );
     assert_eq!(frames.last().unwrap()["type"], "complete");
-    let output = serde_json::to_string(&frames).unwrap();
-    assert!(!output.contains("SECRET_UPDATE_TOKEN"));
-    assert!(!output.contains("SECRET_SESSION"));
 }
 
 #[test]

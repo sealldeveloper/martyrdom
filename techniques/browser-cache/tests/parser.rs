@@ -187,9 +187,12 @@ fn parses_chromium_simple_metadata_without_body_or_cookie_secrets() {
     assert_eq!(artifact.attributes["status_code"], 200);
     assert_eq!(artifact.attributes["mime_type"], "text/html; charset=utf-8");
     assert_eq!(artifact.attributes["profile"], "Default");
-    assert_eq!(artifact.attributes["url_redacted"], true);
+    assert_eq!(
+        artifact.attributes["url"],
+        "https://cache.example/resource?token=SECRET_TOKEN&ok=1"
+    );
+    assert!(artifact.attributes.get("url_redacted").is_none());
     let output = serde_json::to_string(artifact).unwrap();
-    assert!(!output.contains("SECRET_TOKEN"));
     assert!(!output.contains("BODY_SECRET_SHOULD_NOT_LEAK"));
     assert!(!output.contains("COOKIE_SECRET_SHOULD_NOT_LEAK"));
 }
@@ -215,8 +218,11 @@ fn parses_conservative_chromium_blockfile_entry_records() {
     assert_eq!(artifact.attributes["reuse_count"], 4);
     assert_eq!(artifact.attributes["profile"], "Profile 2");
     assert_eq!(artifact.provenance.offset, Some(8192));
-    let output = serde_json::to_string(artifact).unwrap();
-    assert!(!output.contains("BLOCK_SECRET"));
+    assert_eq!(
+        artifact.attributes["url"],
+        "https://legacy.example/cache.css?api_key=BLOCK_SECRET"
+    );
+    assert!(artifact.attributes.get("url_redacted").is_none());
 }
 
 #[test]
@@ -296,8 +302,12 @@ fn parses_firefox_cache2_trailer_header_key_and_allowlisted_response_metadata() 
         artifact.attributes["profile_path"],
         "/Users/alice/AppData/Roaming/Mozilla/Firefox/Profiles/abc.default-release"
     );
+    assert_eq!(
+        artifact.attributes["url"],
+        "https://firefox.example/data?access_token=FF_SECRET&ok=2"
+    );
+    assert!(artifact.attributes.get("url_redacted").is_none());
     let output = serde_json::to_string(artifact).unwrap();
-    assert!(!output.contains("FF_SECRET"));
     assert!(!output.contains("FIREFOX_BODY_SECRET_SHOULD_NOT_LEAK"));
     assert!(!output.contains("COOKIE_SECRET_SHOULD_NOT_LEAK"));
 }
@@ -512,8 +522,12 @@ fn parses_safari_cache_db_without_selecting_blob_values() {
     assert_eq!(artifact.attributes["payload_bytes_emitted"], false);
     assert_eq!(artifact.attributes["profile"], "Default");
     assert_eq!(artifact.provenance.schema_version, Some(25));
+    assert_eq!(
+        artifact.attributes["url"],
+        "https://safari.example/page?signature=SAFARI_SECRET&ok=3"
+    );
+    assert!(artifact.attributes.get("url_redacted").is_none());
     let output = serde_json::to_string(artifact).unwrap();
-    assert!(!output.contains("SAFARI_SECRET"));
     assert!(!output.contains("SAFARI_COOKIE_SECRET"));
     assert!(!output.contains("BODY_SECRET"));
 }
@@ -604,10 +618,13 @@ fn parses_grouped_legacy_firefox_cache_without_body_or_header_secrets() {
             .source
             .ends_with("/Cache/C/26/02356d01")
     );
+    assert_eq!(
+        artifact.attributes["url"],
+        "https://legacy.example/item?token=LEGACY_SECRET&cookie=URL_COOKIE_SECRET&ok=1"
+    );
+    assert!(artifact.attributes.get("url_redacted").is_none());
     let output = serde_json::to_string(artifact).unwrap();
-    assert!(!output.contains("LEGACY_SECRET"));
     assert!(!output.contains("LEGACY_COOKIE_SECRET"));
-    assert!(!output.contains("URL_COOKIE_SECRET"));
     assert!(!output.contains("LEGACY_FIREFOX_BODY_SECRET_SHOULD_NOT_LEAK"));
 }
 

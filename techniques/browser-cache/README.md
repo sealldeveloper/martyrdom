@@ -8,9 +8,9 @@ Yandex Browser paths under its documented Windows `AppData/Local/Yandex/YandexBr
 
 | Browser/cache format | Current manifest discovery | Parsed metadata |
 |---|---|---|
-| Chromium Simple Cache | Explicitly staged `*_0` input only; dynamic hashed filenames are not auto-selected by the current manifest | validated file header/footer, redacted URL derived from the key, SHA-256 of the exact key, format/key hashes, stream-0 metadata size, stream-1 response-body size, HTTP status and an allowlist of safe response headers |
+| Chromium Simple Cache | Explicitly staged `*_0` input only; dynamic hashed filenames are not auto-selected by the current manifest | validated file header/footer, full URL derived from the key, SHA-256 of the exact key, format/key hashes, stream-0 metadata size, stream-1 response-body size, HTTP status and an allowlist of safe response headers |
 | Chromium legacy blockfile | Exact narrow markers `data_0` … `data_3` under recognized Chromium-family cache paths, or directly inside a deliberately selected cache root; the parser additionally validates the Chromium blockfile magic/version before emitting anything | validated 8 KiB block header; conservative live 256-byte `EntryStore` records with inline keys, creation time, reuse/refetch counters, flags, four stream sizes and addresses |
-| Firefox cache2 | Preferred: one explicitly grouped `cache2/index` primary plus allocated regular 40-hex `cache2/entries` companions from the same profile. A deliberately staged individual 40-hex entry remains supported for diagnostics. | current v13 index header/records plus plaintext v1-v4 entry metadata: redacted URL, SHA-256 key identifier, filename SHA-1 check, index/entry fetch counters and frecency, fetch/modify/expiration times, state flags, body presence/size, request method and allowlisted response metadata |
+| Firefox cache2 | Preferred: one explicitly grouped `cache2/index` primary plus allocated regular 40-hex `cache2/entries` companions from the same profile. A deliberately staged individual 40-hex entry remains supported for diagnostics. | current v13 index header/records plus plaintext v1-v4 entry metadata: full URL, SHA-256 key identifier, filename SHA-1 check, index/entry fetch counters and frecency, fetch/modify/expiration times, state flags, body presence/size, request method and allowlisted response metadata |
 | Firefox legacy cache v1 | One explicitly grouped `Cache/_CACHE_MAP_` primary, all three allocated block files, and regular allocated nested `<5hex>[dm]<2hex>` companions from the same profile; slack/deleted/trash are excluded. | validated map header/records and allocation bitmaps; conservative `nsDiskCacheEntry` headers/keys/flattened metadata, fetch count, fetch/modify/expiration times, data size/location/presence, request method and allowlisted response metadata |
 | Safari / MobileSafari CFURL cache | Exact, ASCII-case-insensitive `Cache.db` under recognized Safari cache paths, or directly inside a deliberately selected cache root; the parser requires the CFURL cache response schema before emitting records | `cfurl_cache_response` rows plus `isDataOnFS` and `length(...)` metadata from receiver/blob tables; request key, timestamp, partition, storage policy and payload/serialized-object lengths |
 
@@ -74,12 +74,11 @@ The parser validates map version 1.5 through 1.19, the 276-byte header, 512–81
 The worker does **not** copy raw cache keys into output. It emits:
 
 - a SHA-256 identifier of the exact key;
-- a URL derived from the key when one is recognizable;
-- credentials, fragments, and secret-looking query parameter values redacted from that URL.
+- the full URL derived from the key (including userinfo, query parameters, and fragments) when a valid HTTP/HTTPS URL is recognizable.
 
 Only these HTTP response fields are allowlisted: status/version, `Content-Type`, numeric `Content-Length`, `Content-Encoding`, `Cache-Control`, `Date`, `Last-Modified`, `Expires`, and `Vary`. `Set-Cookie`, `Authorization`, `Location`, arbitrary headers, body bytes, and serialized request/response objects are never emitted. Safari SQLite BLOBs are queried only through `length(...)`.
 
-Synthetic fixtures contain body, cookie, and query-token canaries. Tests assert that none reach artifact or protocol output.
+Synthetic fixtures contain body and cookie-header canaries (asserted never to reach artifact or protocol output) alongside query-parameter URLs (asserted to be preserved verbatim).
 
 ## Format boundaries and unsupported variants
 
@@ -158,6 +157,6 @@ Stdout is reserved for `ready`, `progress`, `artifact`, `warning`, `error`, and 
 - a valid 256-byte Chromium blockfile entry and a non-entry rankings blockfile;
 - a plaintext Firefox cache2 v4 entry, a current-v13 grouped `index + entries/` fixture, an encrypted-metadata warning fixture, and a grouped legacy v1 map/block/data fixture;
 - complete and partial Safari `Cache.db` schemas;
-- canary body/cookie/token strings used to prove payload exclusion.
+- canary body and cookie-header strings used to prove payload and sensitive-header exclusion, plus full query-parameter URLs.
 
 `tests/parser.rs` covers all supported formats, timestamps/context/provenance, partial schemas, grouped legacy/cache2 staging, dirty maps, location-copy mismatches, allocation and reserved-bit failures, key/metadata bounds, invalid payload relationships, cancellation, and byte limits. `tests/protocol.rs` covers the executable JSONL exchange, cancellation frames, manifest declarations, and secret-canary exclusion.

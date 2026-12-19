@@ -1,4 +1,4 @@
-//! Bounded metadata-only IIS W3C parser. Never returns raw query/header values.
+//! Bounded IIS W3C request metadata parser.
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -306,8 +306,7 @@ pub fn parse(
         });
         let status = numeric("sc-status").filter(|n| (100..=599).contains(n));
         let uri_path = privacy::path(get("cs-uri-stem"));
-        // Display metadata is derived exclusively from validated/sanitized
-        // request fields, never raw query/header/account/host text.
+        // Display metadata is derived from validated method/status and the preserved path.
         let status_display = status
             .map(|n| n.to_string())
             .unwrap_or_else(|| "[status unavailable]".into());
@@ -319,8 +318,13 @@ pub fn parse(
             "{} {status_display} {path_display}",
             method.unwrap_or("[method unavailable]")
         );
-        // The path filter retains ASCII only, so this is also a UTF-8 boundary.
-        summary.truncate(512);
+        if summary.len() > 512 {
+            let mut end = 512;
+            while !summary.is_char_boundary(end) {
+                end -= 1;
+            }
+            summary.truncate(end);
+        }
         let present = |k: &str| get(k).is_some();
         let mut attributes = json!({
             "title":summary,"value":summary,
@@ -328,9 +332,9 @@ pub fn parse(
             "date_raw":date,"time_raw":time,"time_basis":if timestamp.is_some(){"W3C UTC convention; server clock not verified"}else{"unresolved"},
             "method":method,"server_ip":ip("s-ip"),"client_ip":ip("c-ip"),"server_port":numeric("s-port").filter(|n|*n<=65535),
             "status":status,"substatus":numeric("sc-substatus"),"win32_status":numeric("sc-win32-status"),"duration_ms":numeric("time-taken"),
-            "uri_path":uri_path,"host":privacy::host(get("cs-host")),"account":privacy::account(get("cs-username")),"query":privacy::query(get("cs-uri-query")),"user_agent":privacy::user_agent(get("cs(user-agent)")),
+            "uri_path":uri_path,"host":privacy::host(get("cs-host")),"account":privacy::account(get("cs-username")),"query":privacy::query(get("cs-uri-query")),"user_agent":privacy::user_agent(get("cs(user-agent)")),"referer":privacy::referer(get("cs(referer)")),
             "uri_path_bytes":get("cs-uri-stem").map(str::len),"query_present":present("cs-uri-query"),"cookie_present":present("cs(cookie)"),"username_present":present("cs-username"),"user_agent_present":present("cs(user-agent)"),"referer_present":present("cs(referer)"),
-            "redaction_policy":"omit_query_values_cookie_authorization_referer_unknown_values; conservative_path_host_account_filters; allowlisted_UA_products_only; not_general_secret_detection",
+            "redaction_policy":"preserve_bounded_path_host_account_query_user_agent_referer; omit_cookie_authorization_unknown_columns",
             "field_count":fields.len(),"fields_line":fields_line,"fields_byte_offset":fields_offset
         });
         // Only known names may leave the parser; custom field names are untrusted text.

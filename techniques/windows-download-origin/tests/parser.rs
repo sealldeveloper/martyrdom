@@ -38,7 +38,7 @@ fn sidecar_input() -> InputMessage {
 }
 
 #[test]
-fn parses_motw_and_never_emits_url_secrets() {
+fn parses_motw_and_preserves_full_urls() {
     let mut sink = CollectingSink::default();
     let stats = parse_input(
         &sidecar_input(),
@@ -74,11 +74,28 @@ fn parses_motw_and_never_emits_url_secrets() {
         artifact.attributes["hostUrl"]["origin"],
         "https://downloads.example"
     );
-    assert_eq!(artifact.attributes["hostUrl"]["userinfoRedacted"], true);
-    assert_eq!(artifact.attributes["hostUrl"]["pathRedacted"], true);
-    assert_eq!(artifact.attributes["hostUrl"]["queryRedacted"], true);
-    assert_eq!(artifact.attributes["hostUrl"]["fragmentRedacted"], true);
-    assert_eq!(artifact.attributes["hostUrl"]["rawValueEmitted"], false);
+    assert_eq!(artifact.attributes["hostUrl"]["userinfoRedacted"], false);
+    assert_eq!(artifact.attributes["hostUrl"]["pathRedacted"], false);
+    assert_eq!(artifact.attributes["hostUrl"]["queryRedacted"], false);
+    assert_eq!(artifact.attributes["hostUrl"]["fragmentRedacted"], false);
+    assert_eq!(artifact.attributes["hostUrl"]["rawValueEmitted"], true);
+    assert_eq!(
+        artifact.attributes["hostUrl"]["path"],
+        "/private/build/payload.exe"
+    );
+    assert_eq!(
+        artifact.attributes["hostUrl"]["query"],
+        "sig=HOST_SECRET&key=ANOTHER_SECRET"
+    );
+    assert_eq!(artifact.attributes["hostUrl"]["fragment"], "download-fragment");
+    assert_eq!(
+        artifact.attributes["hostUrl"]["url"],
+        "https://download-user:download-password@downloads.example/private/build/payload.exe?sig=HOST_SECRET&key=ANOTHER_SECRET#download-fragment"
+    );
+    assert_eq!(
+        artifact.attributes["hostUrl"]["safeDisplay"],
+        artifact.attributes["hostUrl"]["url"]
+    );
     assert_eq!(artifact.attributes["parentEvidence"]["objectId"], 42);
     assert_eq!(
         artifact.attributes["parentEvidence"]["path"],
@@ -94,23 +111,8 @@ fn parses_motw_and_never_emits_url_secrets() {
     );
 
     let serialized = serde_json::to_string(artifact).unwrap();
-    for canary in [
-        "ref-user",
-        "ref-password",
-        "REFERRER_SECRET",
-        "download-user",
-        "download-password",
-        "HOST_SECRET",
-        "ANOTHER_SECRET",
-        "private-fragment",
-        "SHOULD_NOT_LEAK",
-        "/private/build/payload.exe",
-    ] {
-        assert!(
-            !serialized.contains(canary),
-            "secret canary leaked: {canary}"
-        );
-    }
+    assert!(serialized.contains("/private/build/payload.exe"));
+    assert!(!serialized.contains("SHOULD_NOT_LEAK"));
 }
 
 #[test]
@@ -180,7 +182,15 @@ fn parses_utf16le_ads_and_metadata_parent_relationship() {
     );
     assert_eq!(artifact.attributes["zoneName"], "trusted-sites");
     assert_eq!(artifact.attributes["hostUrl"]["scheme"], "file");
-    assert_eq!(artifact.attributes["hostUrl"]["rawValueEmitted"], false);
+    assert_eq!(artifact.attributes["hostUrl"]["rawValueEmitted"], true);
+    assert_eq!(
+        artifact.attributes["hostUrl"]["url"],
+        "file:///C:/Users/Alice/secret/payload.zip"
+    );
+    assert_eq!(
+        artifact.attributes["hostUrl"]["path"],
+        "/C:/Users/Alice/secret/payload.zip"
+    );
     assert_eq!(
         artifact.attributes["parentEvidence"]["objectId"],
         "file-object"
@@ -188,11 +198,6 @@ fn parses_utf16le_ads_and_metadata_parent_relationship() {
     assert_eq!(
         artifact.attributes["parentEvidence"]["targetResolved"],
         true
-    );
-    assert!(
-        !serde_json::to_string(artifact)
-            .unwrap()
-            .contains("secret/payload.zip")
     );
 }
 
@@ -228,7 +233,7 @@ fn duplicate_fields_use_last_occurrence_with_all_locations() {
 }
 
 #[test]
-fn malformed_url_is_fingerprinted_without_echoing_it() {
+fn malformed_url_preserves_raw_value_and_warns() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("payload.exe.Zone.Identifier");
     std::fs::write(
@@ -258,13 +263,11 @@ fn malformed_url_is_fingerprinted_without_echoing_it() {
         sink.artifacts[0].attributes["hostUrl"]["parseStatus"],
         "invalid"
     );
-    assert!(
-        !serde_json::to_string(&sink.artifacts)
-            .unwrap()
-            .contains("TOKEN_CANARY")
+    assert_eq!(
+        sink.artifacts[0].attributes["hostUrl"]["url"],
+        "not a URL with TOKEN_CANARY"
     );
-    assert_eq!(sink.warnings[0].code, "INVALID_OR_REDACTED_URL");
-    assert!(!sink.warnings[0].message.contains("TOKEN_CANARY"));
+    assert_eq!(sink.warnings[0].code, "INVALID_URL");
 }
 
 #[test]

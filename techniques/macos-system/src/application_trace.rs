@@ -1,7 +1,7 @@
 //! References only. Never follow a referenced path or inspect window/preference payloads.
 use crate::{
     model::{Artifact, InputMessage, ParseConfig, ParseStats, PluginError, source_name},
-    parser::{ArtifactSink, artifact, emit_artifact, looks_secret},
+    parser::{ArtifactSink, artifact, emit_artifact},
 };
 use plist::Value as Plist;
 use serde_json::{Map, Value, json};
@@ -12,7 +12,6 @@ fn identifier(s: &str) -> bool {
         && s.starts_with(|c: char| c.is_ascii_alphabetic())
         && s.split('.')
             .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-        && !looks_secret(s)
 }
 
 fn trace(
@@ -25,7 +24,7 @@ fn trace(
     config: ParseConfig,
 ) -> Option<Artifact> {
     let source = source_name(input);
-    if looks_secret(&source) || source.contains(['=', '?', '#', '@']) {
+    if source.contains(['=', '?', '#', '@']) {
         return None;
     }
     let id = id.filter(|s| identifier(s) && s.len() <= config.max_text_bytes);
@@ -33,7 +32,6 @@ fn trace(
         .filter(|s| {
             !s.trim().is_empty()
                 && s.len() <= config.max_text_bytes.min(255)
-                && !looks_secret(s)
                 && s.chars()
                     .all(|c| c.is_alphanumeric() || " .-_()+&'".contains(c))
         })

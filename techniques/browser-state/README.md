@@ -12,7 +12,7 @@ The parser emits only allowlisted structures; it never serializes the complete p
   - per-origin exceptions and profile defaults for notifications, geolocation, camera, microphone, MIDI, clipboard, sensors, background sync, automatic downloads, USB/serial/Bluetooth/HID guards, storage access, local fonts, file-system guards, idle detection, VR/AR and related permission types;
 - `web.site_setting`
   - per-origin exceptions and profile defaults for cookies, JavaScript, images, pop-ups, sound, insecure/mixed content, ads, protocol handling, protected media and other curated site-setting types;
-  - registered custom protocol handlers, with URL credentials, queries and fragments redacted.
+  - registered custom protocol handlers, preserving handler URLs verbatim (bounded to 4,096 characters).
 
 Numeric Chromium content-setting values are retained and labelled using the stable core mapping: `0=default`, `1=allow`, `2=block`, `3=ask`, `4=session_only`, and `5=detect_important_content`. Unknown future values remain numeric instead of being guessed.
 
@@ -59,8 +59,7 @@ Yandex Browser selection uses documented Windows `AppData/Local/Yandex/YandexBro
 
 - Only explicitly allowlisted fields are copied.
 - `protection`, `super_mac`, opaque signed dictionaries, arbitrary account state and QUIC blobs are ignored.
-- Custom-handler credentials, queries and fragments are redacted.
-- Network origins have credentials and query/fragment material removed.
+- Custom-handler URLs and network origins are preserved verbatim (including userinfo, query strings and fragments), bounded to 4,096 characters.
 - Output is bounded to 256 MiB, individual inputs to 128 MiB and artifacts to a configurable hard maximum.
 
 ## Protocol

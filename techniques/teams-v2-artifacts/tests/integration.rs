@@ -470,7 +470,7 @@ fn parses_synthetic_teams_v2_leveldb_json_and_blink_v8_with_deleted_preservation
     assert_eq!(v8_msg.provenance["encoding"], "blink_v8");
     assert_eq!(v8_msg.provenance["store"], "replychains");
 
-    // Check extracted attachment: credentials and query string stripped from objectUrl.
+    // Check extracted attachment: objectUrl preserved verbatim including userinfo and query string.
     let att = sink
         .artifacts
         .iter()
@@ -483,7 +483,7 @@ fn parses_synthetic_teams_v2_leveldb_json_and_blink_v8_with_deleted_preservation
     assert_eq!(att.attributes["file_size"], 48128);
     assert_eq!(
         att.attributes["object_url"],
-        "https://contoso.sharepoint.com/sites/sec/triage-report.pdf"
+        "https://user:pass@contoso.sharepoint.com/sites/sec/triage-report.pdf?token=secret"
     );
     assert_eq!(att.attributes["message_id"], "1768473000123");
 

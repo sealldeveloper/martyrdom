@@ -1807,6 +1807,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "linux.recent_document" => schema("Document", "Added", "Modified", "Visited"),
         "linux.desktop_launcher" => schema("Launcher", "Entry type", "Desktop file", "Source"),
         "linux.mime_association" => schema("MIME type", "Association", "First handler", "Source"),
+        "os.download_origin" => schema("Host URL", "Zone", "Downloaded file", "Timestamp"),
         "os.system_info" => schema("Operating system", "Version", "Kernel", "Source"),
         "os.volume_mount" => schema("Mount point", "Filesystem", "Device", "Source"),
         "os.service" => schema("Service", "Description", "Manager", "Source"),
@@ -3118,6 +3119,22 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                     .unwrap_or(""),
             )
         }
+        "os.download_origin" => (
+            a["hostUrl"]["url"]
+                .as_str()
+                .and_then(text)
+                .or_else(|| a["hostUrl"]["safeDisplay"].as_str().and_then(text))
+                .or_else(|| a["hostUrl"]["origin"].as_str().and_then(text))
+                .or_else(|| a["referrerUrl"]["url"].as_str().and_then(text))
+                .or_else(|| a["referrerUrl"]["safeDisplay"].as_str().and_then(text))
+                .or_else(title)
+                .unwrap_or(file),
+            field("zoneName").or(field("zoneIdRaw")).unwrap_or(""),
+            a["parentEvidence"]["path"]
+                .as_str()
+                .and_then(text)
+                .unwrap_or(file),
+        ),
         "geo.location" => {
             last = row
                 .timestamp

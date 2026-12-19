@@ -64,11 +64,19 @@ fn speaks_protocol_and_never_emits_cache_payload_or_secret_headers() {
         .unwrap();
     assert_eq!(artifact["artifact"]["type"], "web.cache");
     assert_eq!(artifact["artifact"]["attributes"]["status_code"], 200);
+    assert_eq!(
+        artifact["artifact"]["attributes"]["url"],
+        "https://cache.example/resource?token=SECRET_TOKEN&ok=1"
+    );
+    assert!(
+        artifact["artifact"]["attributes"]
+            .get("url_redacted")
+            .is_none()
+    );
     assert!(frames.iter().any(|frame| frame["type"] == "progress"));
     assert_eq!(frames.last().unwrap()["type"], "complete");
     let output = serde_json::to_string(&frames).unwrap();
     for canary in [
-        "SECRET_TOKEN",
         "BODY_SECRET_SHOULD_NOT_LEAK",
         "COOKIE_SECRET_SHOULD_NOT_LEAK",
     ] {

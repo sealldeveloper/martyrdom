@@ -18,7 +18,7 @@ Standalone, opt-in Martyrdom forensic technique (`martyrdom.plugin/v1`) for offl
   - `chat.conversation`: Threads and conversations from `conversations` store (`threadProperties.topic`, `type`, `members`, `lastMessageTime`).
   - `chat.contact`: People and users from `people` / `users` stores (`mri`, `displayName`, `email` / `userPrincipalName`, `jobTitle`, `tenantId`).
   - `chat.call`: Call logs and `Event/Call` messages (JSON and `<partlist>` XML payloads: `callId`, `callDirection`, `callState`, `duration`, `participants`, `startTime`).
-  - `chat.attachment`: File metadata from `properties.files` (`fileName`, `fileType`, sanitized `objectUrl`, `itemId`, `fileSize`, `recovered: false`).
+  - `chat.attachment`: File metadata from `properties.files` (`fileName`, `fileType`, validated HTTP/HTTPS `objectUrl` preserved verbatim, `itemId`, `fileSize`, `recovered: false`).
 
 ## Verification
 

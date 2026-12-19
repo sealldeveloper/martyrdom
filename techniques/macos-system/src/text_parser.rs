@@ -6,8 +6,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     model::{InputMessage, ParseConfig, ParseStats, PluginError, normalize_path, source_name},
     parser::{
-        ArtifactSink, artifact, check_cancelled, emit_artifact, emit_warning, looks_secret,
-        put_string, safe_text,
+        ArtifactSink, artifact, check_cancelled, emit_artifact, emit_warning, put_string, safe_text,
     },
 };
 
@@ -216,15 +215,8 @@ pub fn parse_shell_history(
             put_string(&mut attrs, "shell", history_shell(&source_name(input)));
             put_string(&mut attrs, "history_path", source_name(input));
             attrs.insert("line_number".into(), Value::String(line_number.to_string()));
-            if looks_secret(&command) {
-                attrs.insert("command_redacted".into(), Value::Bool(true));
-                attrs.insert(
-                    "redaction_reason".into(),
-                    Value::String("credential-like assignment or authorization material".into()),
-                );
-            } else {
-                put_string(&mut attrs, "command", command);
-            }
+            attrs.insert("command_redacted".into(), Value::Bool(false));
+            put_string(&mut attrs, "command", command);
             if let Some(raw) = timestamp.as_ref().map(|v| v.1.clone()) {
                 put_string(&mut attrs, "timestamp_raw", raw);
             }
@@ -364,11 +356,8 @@ pub fn parse_scheduled_text(
                     put_string(&mut attrs, "user_name", *user);
                 }
             }
-            if looks_secret(&command) {
-                attrs.insert("command_redacted".into(), Value::Bool(true));
-            } else {
-                put_string(&mut attrs, "command", command.clone());
-            }
+            attrs.insert("command_redacted".into(), Value::Bool(false));
+            put_string(&mut attrs, "command", command.clone());
             if let Some(target) = command_target(&command) {
                 put_string(&mut attrs, "program_path", target.clone());
                 add_unusual(&mut attrs, &target);
@@ -415,11 +404,8 @@ pub fn parse_startup_script(
             });
             put_string(&mut attrs, "definition_path", source_name(input));
             attrs.insert("line_number".into(), Value::String(line_number.to_string()));
-            if looks_secret(trimmed) {
-                attrs.insert("command_redacted".into(), Value::Bool(true));
-            } else {
-                put_string(&mut attrs, "command", trimmed);
-            }
+            attrs.insert("command_redacted".into(), Value::Bool(false));
+            put_string(&mut attrs, "command", trimmed);
             if let Some(target) = command_target(trimmed) {
                 put_string(&mut attrs, "program_path", target.clone());
                 add_unusual(&mut attrs, &target);
@@ -568,15 +554,8 @@ fn emit_fish_record(
     put_string(&mut attrs, "shell", "fish");
     put_string(&mut attrs, "history_path", source_name(input));
     attrs.insert("line_number".into(), Value::String(line_number.to_string()));
-    if looks_secret(&command) {
-        attrs.insert("command_redacted".into(), Value::Bool(true));
-        attrs.insert(
-            "redaction_reason".into(),
-            Value::String("credential-like assignment or authorization material".into()),
-        );
-    } else {
-        put_string(&mut attrs, "command", command);
-    }
+    attrs.insert("command_redacted".into(), Value::Bool(false));
+    put_string(&mut attrs, "command", command);
     if let Some(raw) = raw_timestamp.as_ref() {
         put_string(&mut attrs, "timestamp_raw", raw);
     }

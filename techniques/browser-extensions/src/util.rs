@@ -111,19 +111,11 @@ pub(crate) fn sanitize_url(value: &str) -> Option<(String, bool)> {
     if value.is_empty() {
         return None;
     }
-    let mut url = Url::parse(value).ok()?;
+    let url = Url::parse(value).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
-    let redacted = !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some();
-    let _ = url.set_username("");
-    let _ = url.set_password(None);
-    url.set_query(None);
-    url.set_fragment(None);
-    Some((truncate(url.as_str(), MAX_ATTRIBUTE_CHARS), redacted))
+    Some((truncate(value, MAX_ATTRIBUTE_CHARS), false))
 }
 
 pub(crate) fn insert_sanitized_url(
@@ -210,4 +202,21 @@ pub(crate) fn path_components(path: &str) -> Vec<&str> {
 
 pub(crate) fn eq_ignore_ascii(value: &str, expected: &str) -> bool {
     value.eq_ignore_ascii_case(expected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_ATTRIBUTE_CHARS, sanitize_url};
+
+    #[test]
+    fn preserves_full_http_urls_verbatim_and_bounded() {
+        let full = "https://user:password@example.test/product?session=abc#section";
+        assert_eq!(sanitize_url(full), Some((full.to_owned(), false)));
+        let oversized = format!("https://example.test/{}", "a".repeat(MAX_ATTRIBUTE_CHARS + 50));
+        let (bounded, redacted) = sanitize_url(&oversized).unwrap();
+        assert_eq!(bounded.chars().count(), MAX_ATTRIBUTE_CHARS);
+        assert!(!redacted);
+        assert_eq!(sanitize_url("javascript:alert(1)"), None);
+        assert_eq!(sanitize_url("   "), None);
+    }
 }

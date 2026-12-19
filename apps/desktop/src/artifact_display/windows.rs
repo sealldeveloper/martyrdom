@@ -37,7 +37,7 @@ pub(super) fn columns(kind: &str) -> Option<[(&'static str, &'static str); 4]> {
 
 fn safe<'a>(row: &ArtifactRecord, v: &'a Value) -> Option<&'a str> {
     let s = text(v.as_str()?)?;
-    if s.contains("://") || s.contains(['?', '=', '\n', '\r']) || candidate_is_sensitive(row, s) {
+    if s.bytes().any(|b| b.is_ascii_control()) || candidate_is_sensitive(row, s) {
         return None;
     }
     Some(s)
@@ -586,5 +586,72 @@ mod tests {
             assert!(display.contains(detail), "{kind}");
             assert!(!display.contains("hidden-marker"));
         }
+    }
+
+    #[test]
+    fn safe_allows_urls_queries_and_equals_but_rejects_controls_and_secrets() {
+        let url_mru = row(
+            "os.application_mru",
+            json!({
+                "application": "Edge",
+                "item": "https://example.test/download?id=42&mode=raw",
+                "profile_name": "analyst"
+            }),
+        );
+        assert_eq!(
+            cells(&url_mru, false),
+            [
+                "Edge",
+                "https://example.test/download?id=42&mode=raw",
+                "analyst",
+                "now"
+            ]
+        );
+        assert!(
+            redacted_record(&url_mru)
+                .contains("Recent item: https://example.test/download?id=42&mode=raw")
+        );
+
+        let eq_path = row(
+            "os.deleted_item",
+            json!({
+                "original_name": "report=final.txt",
+                "original_path": "C:\\Users\\analyst\\report=final.txt",
+                "payload_state": "present"
+            }),
+        );
+        assert_eq!(
+            cells(&eq_path, false),
+            [
+                "report=final.txt",
+                "C:\\Users\\analyst\\report=final.txt",
+                "present",
+                "now"
+            ]
+        );
+
+        for bad in [
+            "line1\nline2",
+            "line1\rline2",
+            "nul\x00byte",
+            "tab\tchar",
+            "del\x7fchar",
+        ] {
+            let record = row(
+                "os.application_mru",
+                json!({"application": "App", "item": bad}),
+            );
+            assert_eq!(cells(&record, false)[1], "");
+        }
+
+        let sensitive = row(
+            "os.application_mru",
+            json!({
+                "application": "App",
+                "item": "super-secret-value",
+                "password": "super-secret-value"
+            }),
+        );
+        assert_eq!(cells(&sensitive, false)[1], "");
     }
 }

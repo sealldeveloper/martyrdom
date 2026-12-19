@@ -20360,11 +20360,13 @@ fn windows_artifact_display(
                 .or_else(|| {
                     first_scalar(attributes, &["zoneId"]).map(|value| format!("Zone {value}"))
                 });
-            let host = nested_string(attributes, &["hostUrl", "origin"])
+            let host = nested_string(attributes, &["hostUrl", "url"])
                 .or_else(|| nested_string(attributes, &["hostUrl", "safeDisplay"]))
+                .or_else(|| nested_string(attributes, &["hostUrl", "origin"]))
                 .or_else(|| nested_string(attributes, &["hostUrl", "host"]));
-            let referrer = nested_string(attributes, &["referrerUrl", "origin"])
+            let referrer = nested_string(attributes, &["referrerUrl", "url"])
                 .or_else(|| nested_string(attributes, &["referrerUrl", "safeDisplay"]))
+                .or_else(|| nested_string(attributes, &["referrerUrl", "origin"]))
                 .or_else(|| nested_string(attributes, &["referrerUrl", "host"]))
                 .map(|value| format!("referrer {value}"));
             let value = [zone, host, referrer, parent]
@@ -25670,16 +25672,16 @@ mod tests {
     fn finalized_windows_artifacts_receive_useful_safe_display_values() {
         let download = serde_json::json!({
             "zoneName":"internet",
-            "hostUrl":{"origin":"https://downloads.example.test","host":"downloads.example.test","safeDisplay":"https://downloads.example.test/[path redacted]"},
-            "referrerUrl":{"origin":"https://referrer.example.test"},
+            "hostUrl":{"url":"https://downloads.example.test/releases/payload.exe?v=2","origin":"https://downloads.example.test","host":"downloads.example.test","safeDisplay":"https://downloads.example.test/releases/payload.exe?v=2"},
+            "referrerUrl":{"url":"https://referrer.example.test/download-page","origin":"https://referrer.example.test"},
             "parentEvidence":{"path":"Users/Alice/Downloads/payload.exe","relationship":"download_origin_of"}
         });
         let (title, value) =
             windows_artifact_display("os.download_origin", download.as_object().unwrap());
         assert_eq!(title, "Download origin · payload.exe");
         assert!(value.contains("Internet zone"));
-        assert!(value.contains("https://downloads.example.test"));
-        assert!(!value.contains("query"));
+        assert!(value.contains("https://downloads.example.test/releases/payload.exe?v=2"));
+        assert!(value.contains("referrer https://referrer.example.test/download-page"));
         assert_eq!(
             nested_string(download.as_object().unwrap(), &["hostUrl", "host"]),
             Some("downloads.example.test".into())

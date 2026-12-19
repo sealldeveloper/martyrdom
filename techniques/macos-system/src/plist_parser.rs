@@ -7,8 +7,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     model::{InputMessage, ParseConfig, ParseStats, PluginError, normalize_path, source_name},
     parser::{
-        ArtifactSink, artifact, check_cancelled, emit_artifact, emit_warning, looks_secret,
-        put_string, safe_text,
+        ArtifactSink, artifact, check_cancelled, emit_artifact, emit_warning, put_string, safe_text,
     },
 };
 
@@ -561,15 +560,8 @@ fn parse_launch_item(
         put_string(&mut attrs, "program_path", program);
     }
     if !args.is_empty() {
-        if args.iter().any(|value| looks_secret(value)) {
-            attrs.insert("program_arguments_redacted".into(), Value::Bool(true));
-            attrs.insert(
-                "redaction_reason".into(),
-                Value::String("credential-like launch argument".into()),
-            );
-        } else {
-            attrs.insert("program_arguments".into(), json!(args));
-        }
+        attrs.insert("program_arguments".into(), json!(args));
+        attrs.insert("program_arguments_redacted".into(), Value::Bool(false));
     }
     copy_first(dict, &mut attrs, "working_directory", &["WorkingDirectory"]);
     copy_first(dict, &mut attrs, "user_name", &["UserName"]);

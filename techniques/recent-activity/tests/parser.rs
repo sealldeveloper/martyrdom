@@ -54,22 +54,26 @@ fn parses_linux_recent_items_shell_history_and_system_metadata() {
         ".zsh_history",
         "/home/alice/.zsh_history",
     ));
-    assert_eq!(shell.artifacts.len(), 3);
-    let redacted = shell
+    assert_eq!(shell.artifacts.len(), 4);
+    assert!(
+        shell
+            .artifacts
+            .iter()
+            .all(|artifact| artifact.attributes["command_redacted"] == false)
+    );
+    let commands: Vec<_> = shell
         .artifacts
         .iter()
-        .find(|artifact| artifact.attributes["command_redacted"] == true)
-        .unwrap();
-    assert!(
-        redacted.attributes["command"]
-            .as_str()
-            .unwrap()
-            .starts_with("[REDACTED")
-    );
-    assert!(
-        !serde_json::to_string(redacted)
-            .unwrap()
-            .contains("supersecret")
+        .map(|artifact| artifact.attributes["command"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        commands,
+        vec![
+            "git status",
+            "cat /etc/passwd",
+            "curl --password supersecret https://example.test/",
+            "plain command without timestamp",
+        ]
     );
 
     let os = parse(input("os-release", "os-release", "/etc/os-release"));

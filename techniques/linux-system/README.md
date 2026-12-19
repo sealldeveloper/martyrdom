@@ -18,7 +18,7 @@
 | `analysis.unusual_startup_location` | A neutral review signal when a configured startup target is under a temporary, memory-backed, downloaded, removable, per-user runtime, or hidden user location. `maliciousness_asserted=false` is mandatory. |
 | `os.volume_mount` | Configured `fstab`/systemd mounts and observed `/proc/mounts` or `mtab` records. |
 | `network.interface` | ifupdown, Netplan, systemd-networkd, NetworkManager, and `/proc/net/dev` evidence. Network credentials are never emitted. |
-| `os.shell_history` | Bash, zsh, and fish history with raw string epochs, normalized UTC timestamps where available, username context, exact lines, and credential-aware redaction. |
+| `os.shell_history` | Bash, zsh, and fish history with raw string epochs, normalized UTC timestamps where available, username context, and exact verbatim command lines (controlled by `includeShellCommands`). |
 
 ## Desktop metadata (private)
 
@@ -63,7 +63,7 @@ Legacy Berkeley DB/NDB RPM `Packages` files are preserved and produce an honest 
 - last-change, minimum, maximum, warning, inactive, and expiry day values;
 - normalized dates when representable.
 
-Password hashes, hash schemes, salts, hash lengths, and raw shadow fields are never emitted. NetworkManager PSKs/passwords, container environment arrays, private keys, tokens, and credential-like commands are also excluded or redacted. Shell bodies and startup command previews are `private` or `restricted` evidence.
+Password hashes, hash schemes, salts, hash lengths, and raw shadow fields are never emitted. NetworkManager PSKs/passwords and container environment arrays are also excluded. Shell history lines and startup commands are preserved verbatim as `private` or `restricted` evidence so forensic commands (such as `cat /etc/passwd`, `passwd`, or credential-like flags/arguments) are not censored; set `includeShellCommands=false` to omit shell command bodies.
 
 ## Bounds and cancellation
 
@@ -121,4 +121,4 @@ Run:
 ./scripts/release-validate.sh
 ```
 
-The suite covers cross-file account correlation, shadow/NetworkManager/container/command secret exclusion, all supported package ecosystems, evidence-backed install paths, RPM SQLite header parsing, system identity aggregation, services/timers/cron/container startup, neutral unusual-location output, mounts, interfaces, shell history, protocol cancellation, manifest validation, schema parsing, warnings-as-errors checking, documentation, and release construction.
+The suite covers cross-file account correlation, shadow/NetworkManager/container secret exclusion, verbatim shell command preservation, all supported package ecosystems, evidence-backed install paths, RPM SQLite header parsing, system identity aggregation, services/timers/cron/container startup, neutral unusual-location output, mounts, interfaces, shell history, protocol cancellation, manifest validation, schema parsing, warnings-as-errors checking, documentation, and release construction.

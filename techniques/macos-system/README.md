@@ -21,7 +21,7 @@ replaces, the browser, email, picture, Plaso, and recent-activity techniques.
 | MacPorts `registry.db` | `os.installed_application` | Read-only schema-probed records, staged WAL/SHM support and up to 64 directly recorded file paths. |
 | launchd plists | `os.service`, `os.autorun_entry`, `os.scheduled_task` | Program/arguments, user/group, launch and calendar/interval evidence. |
 | StartupItems/login-item plists | `os.autorun_entry` | Only explicit paths. Opaque bookmark blobs are not guessed. |
-| cron, at, periodic and shell startup files | `os.scheduled_task`, `os.autorun_entry` | Exact line and byte-range provenance. Credential-looking commands are redacted. |
+| cron, at, periodic and shell startup files | `os.scheduled_task`, `os.autorun_entry` | Exact line and byte-range provenance. Commands are preserved verbatim. |
 | fstab/autofs maps | `os.volume_mount` | Device/source, mount point, type/map and options. |
 | shell histories | `os.shell_history` | Optional (enabled by default), bounded and sensitivity-marked. zsh epoch timestamps are normalized while retaining the decimal raw value. |
 | recent-item plists, SFL and `.webloc` | `os.recent_item` | Explicit paths/URLs only. |
@@ -46,7 +46,9 @@ is not classified as malicious.
   binary length and a redaction marker.
 - Shell commands are `restricted`; account/profile/network/recent evidence is
   `private` or `internal`.
-- Secret-looking shell lines are redacted wholesale.
+- Shell history, cron, startup script, and launchd commands are preserved verbatim
+  (classified `restricted` where applicable); set `includeShellCommands=false` to
+  disable shell history parsing.
 
 Configuration keys are `maxInputBytes`, `maxArtifacts`, `maxRecords`,
 `maxTextBytes`, `maxPlistDepth`, `progressInterval`, `includeShellCommands`, and

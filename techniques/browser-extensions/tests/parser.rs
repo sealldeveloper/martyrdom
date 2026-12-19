@@ -37,7 +37,7 @@ fn parse(input: &InputMessage) -> Result<CollectingSink, PluginError> {
 }
 
 #[test]
-fn parses_canonical_chromium_manifest_with_secret_safe_urls() {
+fn parses_canonical_chromium_manifest_preserving_full_urls() {
     let input = make_input(
         fixture("chromium-manifest.json"),
         "C:\\Users\\analyst\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Extensions\\abcdefghijklmnopabcdefghijklmnop\\1.2.3_0\\manifest.json",
@@ -60,20 +60,24 @@ fn parses_canonical_chromium_manifest_with_secret_safe_urls() {
     );
     assert_eq!(
         artifact.attributes["update_url"],
-        "https://updates.example.test/service/update2/crx"
+        "https://updates.example.test/service/update2/crx?token=SECRET_UPDATE_TOKEN#fragment"
     );
-    assert_eq!(
-        artifact.attributes["update_url_credentials_or_query_redacted"],
-        true
+    assert!(
+        artifact
+            .attributes
+            .get("update_url_credentials_or_query_redacted")
+            .is_none()
     );
     assert_eq!(
         artifact.attributes["homepage_url"],
-        "https://example.test/product"
+        "https://user:password@example.test/product?session=SECRET_SESSION"
     );
-    let serialized = serde_json::to_string(artifact).unwrap();
-    assert!(!serialized.contains("SECRET_UPDATE_TOKEN"));
-    assert!(!serialized.contains("SECRET_SESSION"));
-    assert!(!serialized.contains("password"));
+    assert!(
+        artifact
+            .attributes
+            .get("homepage_url_credentials_or_query_redacted")
+            .is_none()
+    );
     assert!(
         sink.warnings
             .iter()
@@ -147,10 +151,24 @@ fn parses_legacy_safari_extension_permissions() {
     );
     assert_eq!(
         artifact.attributes["homepage_url"],
-        "https://example.test/extension"
+        "https://example.test/extension?private=SECRET"
     );
-    let serialized = serde_json::to_string(artifact).unwrap();
-    assert!(!serialized.contains("SECRET"));
+    assert_eq!(
+        artifact.attributes["update_url"],
+        "https://updates.example.test/safari.plist?token=SECRET"
+    );
+    assert!(
+        artifact
+            .attributes
+            .get("homepage_url_credentials_or_query_redacted")
+            .is_none()
+    );
+    assert!(
+        artifact
+            .attributes
+            .get("update_url_credentials_or_query_redacted")
+            .is_none()
+    );
 }
 
 #[test]

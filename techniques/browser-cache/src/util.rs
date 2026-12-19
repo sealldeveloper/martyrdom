@@ -309,72 +309,11 @@ fn extract_http_url(value: &str) -> Option<&str> {
 }
 
 fn sanitize_url(value: &str) -> Option<(String, bool)> {
-    let mut url = Url::parse(value).ok()?;
-    let mut redacted = false;
-    if !url.username().is_empty() {
-        let _ = url.set_username("");
-        redacted = true;
+    let url = Url::parse(value).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
     }
-    if url.password().is_some() {
-        let _ = url.set_password(None);
-        redacted = true;
-    }
-    if url.fragment().is_some() {
-        url.set_fragment(None);
-        redacted = true;
-    }
-    if url.query().is_some() {
-        let pairs = url
-            .query_pairs()
-            .map(|(key, value)| {
-                if secret_parameter(&key) {
-                    redacted = true;
-                    (key.into_owned(), "[redacted]".to_owned())
-                } else {
-                    (key.into_owned(), value.into_owned())
-                }
-            })
-            .collect::<Vec<_>>();
-        url.set_query(None);
-        if !pairs.is_empty() {
-            let mut query = url.query_pairs_mut();
-            for (key, value) in pairs {
-                query.append_pair(&key, &value);
-            }
-        }
-    }
-    Some((url.into(), redacted))
-}
-
-fn secret_parameter(name: &str) -> bool {
-    let normalized = name
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
-        .map(|character| character.to_ascii_lowercase())
-        .collect::<String>();
-    [
-        "accesskey",
-        "accesstoken",
-        "apikey",
-        "auth",
-        "authorization",
-        "code",
-        "credential",
-        "cookie",
-        "jwt",
-        "key",
-        "password",
-        "passwd",
-        "secret",
-        "session",
-        "sid",
-        "signature",
-        "sig",
-        "token",
-        "utmcc",
-    ]
-    .iter()
-    .any(|candidate| normalized == *candidate || normalized.ends_with(candidate))
+    Some((value.to_owned(), false))
 }
 
 pub fn add_timestamp(
@@ -735,5 +674,17 @@ trait DateYear {
 impl DateYear for DateTime<Utc> {
     fn year(&self) -> i32 {
         chrono::Datelike::year(self)
+    }
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::sanitize_url;
+
+    #[test]
+    fn preserves_cached_urls_verbatim() {
+        let full = "https://user:pass@cache.example/resource?token=SECRET_TOKEN&sig=abc#frag";
+        assert_eq!(sanitize_url(full), Some((full.to_owned(), false)));
+        assert_eq!(sanitize_url("not a url"), None);
     }
 }

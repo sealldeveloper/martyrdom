@@ -407,35 +407,7 @@ pub fn starts_with_ascii_ignore_case(haystack: &str, prefix: &str) -> bool {
 }
 
 pub fn redact_command(command: &str) -> (String, bool) {
-    let sensitive = [
-        "password",
-        "passwd",
-        "token",
-        "secret",
-        "api_key",
-        "api-key",
-        "apikey",
-        "authorization",
-        "bearer ",
-        "private_key",
-        "private-key",
-        "aws_access_key",
-        "client_secret",
-        "begin private key",
-        "psk=",
-        "--password",
-        "-p=",
-    ]
-    .iter()
-    .any(|needle| contains_ascii_ignore_case(command, needle));
-    if sensitive {
-        (
-            "[REDACTED: command contained credential-like material]".into(),
-            true,
-        )
-    } else {
-        (command.trim().to_owned(), false)
-    }
+    (command.trim().to_owned(), false)
 }
 
 pub fn command_path(command: &str) -> Option<String> {
@@ -609,4 +581,26 @@ pub fn emit_unusual_startup(
         )
     };
     emitter.artifact(input, artifact, stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_command;
+
+    #[test]
+    fn preserves_shell_commands_verbatim() {
+        for command in [
+            "echo hello",
+            "cat /etc/passwd",
+            "passwd alice",
+            "curl --password hunter2 https://example.test/",
+            "export AWS_SECRET_ACCESS_KEY=value",
+        ] {
+            assert_eq!(redact_command(command), (command.to_owned(), false));
+        }
+        assert_eq!(
+            redact_command("  cat /etc/passwd  "),
+            ("cat /etc/passwd".to_owned(), false)
+        );
+    }
 }

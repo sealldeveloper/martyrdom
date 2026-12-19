@@ -116,11 +116,11 @@ class Evidence:
             negative_schema_checks(artifact)
         if self.path == ROOT / 'fixtures/display.log.txt':
             expected = ['GET 200 /admin/login.aspx',
-                        '[method unavailable] [status unavailable] /[REDACTED]/[REDACTED]',
-                        'GET 404 [path omitted]',
+                        '[method unavailable] [status unavailable] /token/RAW_AUTH_SENTINEL',
+                        'GET 404 /bad%2FRAW_AUTH_SENTINEL',
                         '[method unavailable] [status unavailable] [path omitted]']
             assert attributes['title'] == attributes['value'] == expected[self.counts['artifacts'] - 1]
-            assert 'RAW_AUTH_SENTINEL' not in json.dumps(artifact), 'raw authentication sentinel escaped'
+            assert attributes['uri_path']['redacted_segments'] == 0
 
     def completion(self, stats):
         assert not self.complete, 'duplicate completion'

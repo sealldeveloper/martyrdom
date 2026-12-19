@@ -814,10 +814,8 @@ fn add_url_field(
         warn(
             sink,
             stats,
-            "INVALID_OR_REDACTED_URL",
-            format!(
-                "{source_name} could not be represented as a parsed URL; only a secret-safe fingerprint was emitted"
-            ),
+            "INVALID_URL",
+            format!("{source_name} could not be parsed as a standard URL; raw value preserved"),
         )?;
     }
     attributes.insert(attribute_name.into(), summary);
@@ -900,37 +898,39 @@ fn zone_name(value: u32) -> &'static str {
 fn safe_url_summary(value: &str) -> Value {
     let fingerprint = hex_sha256(value.as_bytes());
     let mut object = Map::new();
-    object.insert("rawValueEmitted".into(), Value::Bool(false));
+    object.insert("rawValueEmitted".into(), Value::Bool(true));
+    object.insert("url".into(), Value::String(value.to_owned()));
+    object.insert("safeDisplay".into(), Value::String(value.to_owned()));
     object.insert("valueSha256".into(), Value::String(fingerprint));
     object.insert(
         "valueLengthBytes".into(),
         Value::String(value.len().to_string()),
     );
-    object.insert(
-        "redactionPolicy".into(),
-        Value::String("userinfo, path, query, and fragment values are never emitted".into()),
-    );
+    object.insert("redactionPolicy".into(), Value::String("none".into()));
+    object.insert("userinfoRedacted".into(), json!(false));
+    object.insert("pathRedacted".into(), json!(false));
+    object.insert("queryRedacted".into(), json!(false));
+    object.insert("fragmentRedacted".into(), json!(false));
     if value.is_empty() || has_disallowed_control(value) {
         object.insert("parseStatus".into(), json!("invalid"));
-        object.insert("safeDisplay".into(), json!("[redacted-invalid-url]"));
         return Value::Object(object);
     }
     let Ok(url) = Url::parse(value) else {
         object.insert("parseStatus".into(), json!("invalid"));
-        object.insert("safeDisplay".into(), json!("[redacted-invalid-url]"));
         return Value::Object(object);
     };
     let scheme = url.scheme().to_ascii_lowercase();
     object.insert("parseStatus".into(), json!("parsed"));
     object.insert("scheme".into(), Value::String(scheme.clone()));
-    let userinfo_redacted = !url.username().is_empty() || url.password().is_some();
-    let path_redacted = !url.path().is_empty() && url.path() != "/";
-    let query_redacted = url.query().is_some();
-    let fragment_redacted = url.fragment().is_some();
-    object.insert("userinfoRedacted".into(), json!(userinfo_redacted));
-    object.insert("pathRedacted".into(), json!(path_redacted));
-    object.insert("queryRedacted".into(), json!(query_redacted));
-    object.insert("fragmentRedacted".into(), json!(fragment_redacted));
+    if !url.path().is_empty() {
+        object.insert("path".into(), Value::String(url.path().to_owned()));
+    }
+    if let Some(query) = url.query() {
+        object.insert("query".into(), Value::String(query.to_owned()));
+    }
+    if let Some(fragment) = url.fragment() {
+        object.insert("fragment".into(), Value::String(fragment.to_owned()));
+    }
 
     if let Some(host) = url.host_str() {
         let lower_host = host.to_ascii_lowercase();
@@ -941,23 +941,7 @@ fn safe_url_summary(value: &str) -> Value {
             use std::fmt::Write as _;
             let _ = write!(&mut origin, ":{port}");
         }
-        let mut display = format!("{origin}/");
         object.insert("origin".into(), Value::String(origin));
-        if path_redacted {
-            display.push_str("[path-redacted]");
-        }
-        if query_redacted {
-            display.push_str("?[query-redacted]");
-        }
-        if fragment_redacted {
-            display.push_str("#[fragment-redacted]");
-        }
-        object.insert("safeDisplay".into(), Value::String(display));
-    } else {
-        object.insert(
-            "safeDisplay".into(),
-            Value::String(format!("{scheme}:[resource-redacted]")),
-        );
     }
     Value::Object(object)
 }

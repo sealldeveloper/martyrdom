@@ -84,11 +84,19 @@ fn parses_allowlisted_permissions_site_settings_and_handlers_without_secrets() {
             .contains("notifications")
     );
 
+    let handler = sink
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.attributes["record_kind"] == "protocol_handler")
+        .unwrap();
+    assert_eq!(
+        handler.attributes["handler_url"],
+        "https://user:password@calendar.example.test/open?token=handler-token&url=%s#fragment"
+    );
+
     let encoded = serde_json::to_string(&sink.artifacts).unwrap();
     assert!(!encoded.contains("PREFERENCE_SECRET_DO_NOT_LEAK"));
-    assert!(!encoded.contains("user:password"));
-    assert!(!encoded.contains("token="));
-    assert!(encoded.contains("?[redacted]"));
+    assert!(!encoded.contains("[redacted]"));
     assert_eq!(sink.progress_messages.len(), 5);
 }
 
