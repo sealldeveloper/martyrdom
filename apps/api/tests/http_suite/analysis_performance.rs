@@ -125,7 +125,7 @@ for line in sys.stdin:
         run_id = message['run_id']
         config = message.get('config', {})
         if ROLE.startswith('chat-'):
-            assert config['maxInputBytes'] == 33554432
+            assert 'maxInputBytes' not in config
         record('start')
         if ROLE == 'type' and (BASE / 'block-type').exists():
             deadline = time.monotonic() + 20

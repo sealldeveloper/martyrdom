@@ -3092,7 +3092,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         sources: &[DataSourceRecord],
         query: &AccountProjectionQuery,
     ) -> AppResult<CursorPage<AccountRecordSummary>> {
-        let connection = self.connect()?;
+        let connection = self.browse(case_id)?;
         windows::search_accounts(&connection, case_id, sources, query, self.watermark())
     }
 
@@ -3103,7 +3103,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         account_id: &str,
         data_source_id: Option<&str>,
     ) -> AppResult<Option<AccountDetails>> {
-        let connection = self.connect()?;
+        let connection = self.browse(case_id)?;
         windows::get_account(&connection, case_id, sources, account_id, data_source_id)
     }
 
@@ -3114,7 +3114,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         account_id: &str,
         query: &AccountChildQuery,
     ) -> AppResult<Option<CursorPage<AccountAttribute>>> {
-        let connection = self.connect()?;
+        let connection = self.browse(case_id)?;
         windows::list_account_attributes(
             &connection,
             case_id,
@@ -3132,7 +3132,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         account_id: &str,
         query: &AccountAssociationQuery,
     ) -> AppResult<Option<CursorPage<AssociatedObject>>> {
-        let connection = self.connect()?;
+        let connection = self.browse(case_id)?;
         windows::list_account_associations(
             &connection,
             case_id,
@@ -3150,7 +3150,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         account_id: &str,
         query: &AccountCredentialQuery,
     ) -> AppResult<Option<CursorPage<AccountCredentialSummary>>> {
-        let connection = self.connect()?;
+        let connection = self.browse(case_id)?;
         windows::list_account_credentials(
             &connection,
             case_id,
@@ -3169,7 +3169,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         credential_id: &str,
         data_source_id: Option<&str>,
     ) -> AppResult<Option<AccountCredential>> {
-        let connection = self.connect()?;
+        let connection = self.browse(case_id)?;
         windows::get_account_credential(
             &connection,
             case_id,
@@ -3187,7 +3187,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         runs: &[ModuleRunRecord],
         facet_limit: u16,
     ) -> AppResult<DataSourceSummarySnapshot> {
-        let connection = self.connect()?;
+        let connection = self.browse(case_id)?;
         windows::build_source_summary(&connection, case_id, source, runs, facet_limit)
     }
 
@@ -8337,6 +8337,96 @@ mod tests {
         );
         assert_eq!(summary.counts.artifacts.0, 2);
         assert!(!summary.watermark.token.is_empty());
+    }
+
+    #[test]
+    fn live_unpromoted_accounts_are_visible_in_account_projection_and_source_summary() {
+        let temp = tempdir().unwrap();
+        let store = DuckDbAnalyticsStore::new(temp.path().join("analytics.duckdb"));
+        store.initialize().unwrap();
+        store
+            .append_file_batch(&FileBatch {
+                case_id: "case".into(),
+                source_id: "source".into(),
+                rows: vec![file("sam-file", "SAM")],
+                batch_sequence: 1,
+            })
+            .unwrap();
+        let technique = "org.martyrdom.windows.accounts";
+        let mut account = artifact("live-account-row", "os.account", "bob");
+        account.file_id = Some("sam-file".into());
+        account.parser_id = technique.into();
+        account.details = serde_json::json!({
+            "attributes": {
+                "id": "windows:sid:S-1-5-21-1-1002",
+                "account_type": "user",
+                "username": "bob",
+                "full_name": "Bob Live",
+                "status": "active",
+                "sid": "S-1-5-21-1-1002",
+                "rid": "1002"
+            }
+        });
+        store
+            .append_artifact_batch(&ArtifactBatch {
+                case_id: "case".into(),
+                source_id: "source".into(),
+                rows: vec![account],
+                batch_sequence: 2,
+                module_run_id: Some("live-run-1".into()),
+                technique_id: Some(technique.into()),
+            })
+            .unwrap();
+        let source = source("case", "source", temp.path().to_str().unwrap());
+        let query = AccountProjectionQuery {
+            search: String::new(),
+            data_source_id: Some("source".into()),
+            realm_id: None,
+            host_id: None,
+            cursor: None,
+            limit: 50,
+        };
+        // Unpromoted run without live visibility stays hidden.
+        assert_eq!(
+            store
+                .search_accounts("case", std::slice::from_ref(&source), &query)
+                .unwrap()
+                .total,
+            Some(0)
+        );
+        // Once the active run is registered as live, OS Accounts, details,
+        // navigation presence, and source summary all agree immediately.
+        let running = module_run("live-run-1", technique, "0.1.0", "running");
+        store.set_live_run(&running, true);
+        let presence = store
+            .navigation_presence("case", Some("source"), std::slice::from_ref(&source))
+            .unwrap();
+        assert!(presence.accounts);
+        let accounts = store
+            .search_accounts("case", std::slice::from_ref(&source), &query)
+            .unwrap();
+        assert_eq!(accounts.total, Some(1));
+        assert_eq!(accounts.items[0].login_name.as_deref(), Some("bob"));
+        let details = store
+            .get_account(
+                "case",
+                std::slice::from_ref(&source),
+                "windows:sid:S-1-5-21-1-1002",
+                Some("source"),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(details.identifiers[0].value, "S-1-5-21-1-1002");
+        let summary = store.source_summary("case", &source, &[], 12).unwrap();
+        assert_eq!(summary.accounts.total.0, 1);
+        store.set_live_run(&running, false);
+        assert_eq!(
+            store
+                .search_accounts("case", std::slice::from_ref(&source), &query)
+                .unwrap()
+                .total,
+            Some(0)
+        );
     }
 
     #[test]

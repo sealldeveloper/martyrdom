@@ -1405,6 +1405,16 @@ enum Command {
         source_id: String,
         job_id: String,
     },
+    CancelTechnique {
+        case_id: String,
+        source_id: String,
+        job_id: String,
+    },
+    DeferTechnique {
+        case_id: String,
+        source_id: String,
+        job_id: String,
+    },
     RetryAnalysis {
         case_id: String,
         source_id: String,
@@ -1530,6 +1540,11 @@ enum Event {
     },
     AnalysisCancelled {
         case_id: String,
+        result: Result<AnalysisJobActionResponse>,
+    },
+    TechniqueAction {
+        case_id: String,
+        message: &'static str,
         result: Result<AnalysisJobActionResponse>,
     },
     AnalysisRetried {
@@ -2287,6 +2302,28 @@ fn run_core(
             } => Event::AnalysisCancelled {
                 result: core
                     .cancel_analysis_job(&case_id, &source_id, &job_id)
+                    .map_err(|e| e.to_string()),
+                case_id,
+            },
+            Command::CancelTechnique {
+                case_id,
+                source_id,
+                job_id,
+            } => Event::TechniqueAction {
+                message: "Technique cancellation requested.",
+                result: core
+                    .cancel_technique_job(&case_id, &source_id, &job_id)
+                    .map_err(|e| e.to_string()),
+                case_id,
+            },
+            Command::DeferTechnique {
+                case_id,
+                source_id,
+                job_id,
+            } => Event::TechniqueAction {
+                message: "Technique moved later in queue.",
+                result: core
+                    .defer_technique_job(&case_id, &source_id, &job_id)
                     .map_err(|e| e.to_string()),
                 case_id,
             },
@@ -5630,6 +5667,19 @@ impl Desktop {
                     match result {
                         Ok(action) => {
                             self.notice = Some(format!("Cancellation requested or job already terminal: {}. Refresh to confirm final status.", action.job.id));
+                            self.dispatch(Command::OpenCase(case_id));
+                        }
+                        Err(error) => self.error = Some(error),
+                    }
+                }
+                Event::TechniqueAction {
+                    case_id,
+                    message,
+                    result,
+                } if self.active_case.as_deref() == Some(&case_id) => {
+                    match result {
+                        Ok(_) => {
+                            self.notice = Some(message.into());
                             self.dispatch(Command::OpenCase(case_id));
                         }
                         Err(error) => self.error = Some(error),

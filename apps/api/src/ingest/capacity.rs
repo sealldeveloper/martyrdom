@@ -58,7 +58,7 @@ pub(super) fn slots() -> usize {
     let resources = sample();
     let previous = cache
         .as_ref()
-        .filter(|s| now.duration_since(s.at) < Duration::from_secs(5));
+        .filter(|s| now.duration_since(s.at) < Duration::from_secs(60));
     let limit = match &resources {
         Some(current) => {
             let busy = previous

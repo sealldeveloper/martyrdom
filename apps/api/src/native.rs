@@ -28,7 +28,8 @@ use crate::{
     AppState, Config,
     commands::{
         PortableImportResult, analysis_progress_snapshot_command, artifact_facets_command,
-        browse_local_filesystem, cancel_analysis_job_command, create_source_command,
+        browse_local_filesystem, cancel_analysis_job_command, cancel_technique_job_command,
+        create_source_command, defer_technique_job_command,
         email_clients_command, export_portable_case_command, file_type_facets_command,
         health_snapshot_command, import_portable_case_command, list_audit_events_command,
         list_technique_runs_command, probe_bitlocker_source_command, retry_analysis_job_command,
@@ -551,6 +552,30 @@ impl NativeCore {
             .runtime
             .block_on(self.state.deletion.admission.clone().lock_owned());
         cancel_analysis_job_command(&self.state, case_id, source_id, job_id)
+    }
+
+    pub fn cancel_technique_job(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        job_id: &str,
+    ) -> AppResult<AnalysisJobActionResponse> {
+        let _admission = self
+            .runtime
+            .block_on(self.state.deletion.admission.clone().lock_owned());
+        cancel_technique_job_command(&self.state, case_id, source_id, job_id)
+    }
+
+    pub fn defer_technique_job(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        job_id: &str,
+    ) -> AppResult<AnalysisJobActionResponse> {
+        let _admission = self
+            .runtime
+            .block_on(self.state.deletion.admission.clone().lock_owned());
+        defer_technique_job_command(&self.state, case_id, source_id, job_id)
     }
 
     /// Retry a replayable root or failed child without double-locking the

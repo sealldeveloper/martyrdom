@@ -2036,6 +2036,100 @@ pub(crate) fn cancel_analysis_job_command(
     Ok(AnalysisJobActionResponse { job: root })
 }
 
+pub(crate) fn cancel_technique_job_command(
+    state: &AppState,
+    case_id: &str,
+    source_id: &str,
+    job_id: &str,
+) -> AppResult<AnalysisJobActionResponse> {
+    ensure_analysis_scope(state, case_id, source_id, false)?;
+    let job = state
+        .control
+        .get_job(case_id, source_id, job_id)?
+        .ok_or_else(|| AppError::NotFound("technique job".into()))?;
+    let Some(root_id) = job.parent_job_id.as_deref() else {
+        return Err(AppError::BadRequest(
+            "use analysis cancellation to cancel a parent analysis run".into(),
+        ));
+    };
+    if state
+        .control
+        .get_analysis_plan(case_id, source_id, root_id)?
+        .is_none()
+    {
+        return Err(AppError::Conflict(
+            "source-ingest jobs cannot be cancelled through technique actions".into(),
+        ));
+    }
+    if matches!(
+        job.status.as_str(),
+        "complete" | "failed" | "skipped" | "cancelled"
+    ) {
+        return Ok(AnalysisJobActionResponse { job });
+    }
+    if !state.ingest.request_technique_cancel(&job.id) {
+        return Err(AppError::Conflict(
+            "technique job is not active in this coordinator process".into(),
+        ));
+    }
+    if let Err(error) = state.events.publish(
+        case_id,
+        "case.notice",
+        &json!({"level":"info","message":"Technique cancellation requested","jobId":job.id}),
+    ) {
+        tracing::warn!(case_id, error = %error, "technique cancellation was requested but its notice could not be journaled");
+    }
+    Ok(AnalysisJobActionResponse { job })
+}
+
+pub(crate) fn defer_technique_job_command(
+    state: &AppState,
+    case_id: &str,
+    source_id: &str,
+    job_id: &str,
+) -> AppResult<AnalysisJobActionResponse> {
+    ensure_analysis_scope(state, case_id, source_id, false)?;
+    let mut job = state
+        .control
+        .get_job(case_id, source_id, job_id)?
+        .ok_or_else(|| AppError::NotFound("technique job".into()))?;
+    let Some(root_id) = job.parent_job_id.as_deref() else {
+        return Err(AppError::BadRequest(
+            "only individual technique jobs can be deferred in the queue".into(),
+        ));
+    };
+    if state
+        .control
+        .get_analysis_plan(case_id, source_id, root_id)?
+        .is_none()
+    {
+        return Err(AppError::Conflict(
+            "source-ingest jobs cannot be deferred in the queue".into(),
+        ));
+    }
+    if !matches!(job.status.as_str(), "queued" | "running") {
+        return Ok(AnalysisJobActionResponse { job });
+    }
+    if !state.ingest.defer_technique(&job.id) {
+        return Err(AppError::Conflict(
+            "technique job is not active in this coordinator process".into(),
+        ));
+    }
+    if job.status == "queued" {
+        job.phase = "deferred".into();
+        job.message = "Moved later in queue".into();
+        let _ = state.control.update_job(&job);
+    }
+    if let Err(error) = state.events.publish(
+        case_id,
+        "case.notice",
+        &json!({"level":"info","message":"Technique moved later in queue","jobId":job.id}),
+    ) {
+        tracing::warn!(case_id, error = %error, "technique deferral notice could not be journaled");
+    }
+    Ok(AnalysisJobActionResponse { job })
+}
+
 pub(crate) fn retry_analysis_job_command(
     state: &AppState,
     case_id: &str,

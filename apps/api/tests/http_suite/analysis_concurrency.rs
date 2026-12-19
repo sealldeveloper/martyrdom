@@ -1540,3 +1540,65 @@ async fn ready_parent_gets_a_turn_before_a_busy_parent_repeats_its_next_batch() 
         );
     }
 }
+
+#[tokio::test]
+async fn single_technique_cancel_cancels_only_selected_child_while_siblings_complete() {
+    let f = fixture(1, 2, "directory");
+    fs::write(f.base.join("block-hash"), b"block").unwrap();
+    let run = start(&f, 0, &[HASH, HEAVY, TARGET]).await;
+    wait(|| {
+        events(&f)
+            .iter()
+            .any(|event| event["role"] == "hash" && event["event"] == "start")
+    })
+    .await;
+    let heavy_job_id = child(&run, HEAVY)["jobId"].as_str().unwrap().to_owned();
+    assert!(f.state.ingest.request_technique_cancel(&heavy_job_id));
+    wait_jobs(&f, "cancelled child reaches terminal state", || {
+        job(&f, 0, &heavy_job_id).status == "cancelled"
+    })
+    .await;
+    fs::write(f.base.join("release-all"), b"release").unwrap();
+    let parent = terminal(&f, 0, &run).await;
+    assert_eq!(parent.status, "complete");
+    assert_eq!(job(&f, 0, &heavy_job_id).status, "cancelled");
+    assert_eq!(
+        job(&f, 0, child(&run, HASH)["jobId"].as_str().unwrap()).status,
+        "complete"
+    );
+    assert_eq!(
+        job(&f, 0, child(&run, TARGET)["jobId"].as_str().unwrap()).status,
+        "complete"
+    );
+    assert!(
+        !events(&f)
+            .iter()
+            .any(|event| event["role"] == "b-heavy" && event["event"] == "start")
+    );
+}
+
+#[tokio::test]
+async fn deferred_technique_runs_after_non_deferred_siblings() {
+    let f = fixture(1, 300, "directory");
+    fs::write(f.base.join("block-hash"), b"block").unwrap();
+    let run = start(&f, 0, &[HASH, HEAVY]).await;
+    wait(|| {
+        events(&f)
+            .iter()
+            .any(|event| event["role"] == "hash" && event["event"] == "start")
+    })
+    .await;
+    let hash_job_id = child(&run, HASH)["jobId"].as_str().unwrap().to_owned();
+    assert!(f.state.ingest.defer_technique(&hash_job_id));
+    fs::write(f.base.join("release-all"), b"release").unwrap();
+    assert_eq!(terminal(&f, 0, &run).await.status, "complete");
+    let recorded = events(&f);
+    let starts: Vec<&str> = recorded
+        .iter()
+        .filter(|event| event["event"] == "start")
+        .map(|event| event["role"].as_str().unwrap())
+        .collect();
+    // Without deferral, hash and b-heavy alternate [hash, b-heavy, hash, b-heavy].
+    // With hash deferred after its first batch, BOTH b-heavy batches run before hash's second batch.
+    assert_eq!(starts, ["hash", "b-heavy", "b-heavy", "hash"]);
+}

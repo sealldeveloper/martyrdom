@@ -1492,6 +1492,11 @@ impl CatalogConnectionPool {
     }
 }
 
+pub struct ImageExtractSession {
+    catalog_path: PathBuf,
+    spec: crate::image::DiskImageSpec,
+}
+
 #[derive(Clone)]
 pub struct TskImageContentReader {
     data_dir: PathBuf,
@@ -1669,6 +1674,19 @@ impl TskImageContentReader {
         )
     }
 
+    pub fn open_extract_session(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+    ) -> AppResult<ImageExtractSession> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let spec = resolve_image(&self.data_dir, source)?;
+        Ok(ImageExtractSession { catalog_path, spec })
+    }
+
     pub fn extract_file(
         &self,
         case_id: &str,
@@ -1676,6 +1694,37 @@ impl TskImageContentReader {
         file_id: &str,
         expected_size: u64,
         target: &Path,
+    ) -> AppResult<()> {
+        self.extract_file_inner(case_id, source, file_id, expected_size, target, None)
+    }
+
+    pub fn extract_file_with_session(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        session: &ImageExtractSession,
+        file_id: &str,
+        expected_size: u64,
+        target: &Path,
+    ) -> AppResult<()> {
+        self.extract_file_inner(
+            case_id,
+            source,
+            file_id,
+            expected_size,
+            target,
+            Some(session),
+        )
+    }
+
+    fn extract_file_inner(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+        expected_size: u64,
+        target: &Path,
+        session: Option<&ImageExtractSession>,
     ) -> AppResult<()> {
         if source.case_id != case_id {
             return Err(AppError::NotFound("data source".into()));
@@ -1692,12 +1741,20 @@ impl TskImageContentReader {
             );
         }
         let locator = parse_image_locator(&source.id, file_id)?;
-        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        let spec = resolve_image(&self.data_dir, source)?;
+        let owned_session;
+        let session = match session {
+            Some(session) => session,
+            None => {
+                owned_session = self.open_extract_session(case_id, source)?;
+                &owned_session
+            }
+        };
+        let catalog_path = &session.catalog_path;
+        let spec = &session.spec;
         if crate::image::is_ad1(&spec.primary) {
             return ad1_catalog::Member::load(
                 &self.data_dir,
-                &catalog_path,
+                catalog_path,
                 source,
                 &locator,
                 expected_size,
@@ -1707,21 +1764,21 @@ impl TskImageContentReader {
         if crate::image::is_zip(&spec.primary) {
             return zip_catalog::Member::load(
                 &self.data_dir,
-                &catalog_path,
+                catalog_path,
                 source,
                 &locator,
                 expected_size,
             )?
             .stage(target, expected_size);
         }
-        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let connection = self.catalog_pool.checkout(catalog_path)?;
         let invocation =
             load_locator_invocation_with_connection(&connection, &locator, expected_size)?;
         drop(connection);
         if let Err(error) = self.runner.extract_to(
             &self.program,
             &TskInvocation {
-                segments: spec.segments,
+                segments: spec.segments.clone(),
                 image_type: spec.tsk_image_type.map(str::to_owned),
                 ..invocation
             },
@@ -1759,6 +1816,49 @@ impl TskImageContentReader {
         prefix_length: usize,
         target: &Path,
     ) -> AppResult<()> {
+        self.extract_file_prefix_inner(
+            case_id,
+            source,
+            file_id,
+            expected_logical_size,
+            prefix_length,
+            target,
+            None,
+        )
+    }
+
+    pub fn extract_file_prefix_with_session(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        session: &ImageExtractSession,
+        file_id: &str,
+        expected_logical_size: u64,
+        prefix_length: usize,
+        target: &Path,
+    ) -> AppResult<()> {
+        self.extract_file_prefix_inner(
+            case_id,
+            source,
+            file_id,
+            expected_logical_size,
+            prefix_length,
+            target,
+            Some(session),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn extract_file_prefix_inner(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+        expected_logical_size: u64,
+        prefix_length: usize,
+        target: &Path,
+        session: Option<&ImageExtractSession>,
+    ) -> AppResult<()> {
         if source.case_id != case_id {
             return Err(AppError::NotFound("data source".into()));
         }
@@ -1779,12 +1879,20 @@ impl TskImageContentReader {
             );
         }
         let locator = parse_image_locator(&source.id, file_id)?;
-        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        let spec = resolve_image(&self.data_dir, source)?;
+        let owned_session;
+        let session = match session {
+            Some(session) => session,
+            None => {
+                owned_session = self.open_extract_session(case_id, source)?;
+                &owned_session
+            }
+        };
+        let catalog_path = &session.catalog_path;
+        let spec = &session.spec;
         if crate::image::is_ad1(&spec.primary) {
             return ad1_catalog::Member::load(
                 &self.data_dir,
-                &catalog_path,
+                catalog_path,
                 source,
                 &locator,
                 expected_logical_size,
@@ -1794,14 +1902,14 @@ impl TskImageContentReader {
         if crate::image::is_zip(&spec.primary) {
             return zip_catalog::Member::load(
                 &self.data_dir,
-                &catalog_path,
+                catalog_path,
                 source,
                 &locator,
                 expected_logical_size,
             )?
             .stage(target, expected_logical_size.min(prefix_length as u64));
         }
-        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let connection = self.catalog_pool.checkout(catalog_path)?;
         let invocation =
             load_locator_invocation_with_connection(&connection, &locator, expected_logical_size)?;
         drop(connection);
@@ -1817,7 +1925,7 @@ impl TskImageContentReader {
                 self.runner.read_range(
                     &self.program,
                     &TskInvocation {
-                        segments: spec.segments,
+                        segments: spec.segments.clone(),
                         image_type: spec.tsk_image_type.map(str::to_owned),
                         ..invocation
                     },

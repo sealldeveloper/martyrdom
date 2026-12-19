@@ -462,6 +462,45 @@ fn display_job_status(job: &JobRecord) -> &str {
     }
 }
 
+fn job_eta_seconds(job: &JobRecord, now: chrono::DateTime<chrono::Utc>) -> Option<u64> {
+    if job.status != "running" || is_waiting_job(job) {
+        return None;
+    }
+    let total = job.total.filter(|&t| t > 0)?;
+    if job.processed == 0 || job.processed >= total {
+        return None;
+    }
+    let elapsed = job_elapsed_seconds(job, now)?;
+    if elapsed < 2 {
+        return None;
+    }
+    let remaining = total - job.processed;
+    let eta = (u128::from(elapsed) * u128::from(remaining) + u128::from(job.processed) / 2)
+        / u128::from(job.processed);
+    Some(u64::try_from(eta.max(1)).unwrap_or(u64::MAX))
+}
+
+fn waiting_display_message(job: &JobRecord) -> Cow<'_, str> {
+    if job.phase == "waiting-heavy-io" {
+        return Cow::Borrowed("Waiting for heavy I/O slot");
+    }
+    let lower = job.message.to_ascii_lowercase();
+    if lower.contains("waiting for selected producer/classification closure")
+        || lower.contains("waiting for selected derived producers")
+    {
+        if job.processed == 0 {
+            return Cow::Borrowed(
+                "No initial matches; waiting for extractors/carvers to finish",
+            );
+        }
+        return Cow::Owned(format!(
+            "Initial {} done; waiting for extractors/carvers to finish",
+            crate::count_label(job.processed, "file")
+        ));
+    }
+    Cow::Borrowed(job.message.as_str())
+}
+
 fn job_progress_display(job: &JobRecord) -> (f32, String) {
     if job.phase == "extracting-image"
         && let Some(total) = job.total.filter(|&n| n > 0)
@@ -671,7 +710,14 @@ impl ProgressView {
                             ui.ctx().request_repaint_after(Duration::from_secs(1));
                         }
                         let timer_text = if is_live {
-                            format!("Elapsed {elapsed}")
+                            if let Some(eta) = job_eta_seconds(current, now_utc) {
+                                format!(
+                                    "Elapsed {elapsed} · ETA {}",
+                                    format_elapsed_seconds(eta)
+                                )
+                            } else {
+                                format!("Elapsed {elapsed}")
+                            }
                         } else {
                             elapsed
                         };
@@ -901,7 +947,14 @@ impl ProgressView {
                                         let is_live =
                                             matches!(job.status.as_str(), "running" | "queued");
                                         let label = if is_live {
-                                            format!("Elapsed {elapsed}")
+                                            if let Some(eta) = job_eta_seconds(job, now_utc) {
+                                                format!(
+                                                    "Elapsed {elapsed} · ETA {}",
+                                                    format_elapsed_seconds(eta)
+                                                )
+                                            } else {
+                                                format!("Elapsed {elapsed}")
+                                            }
                                         } else {
                                             format!("Duration {elapsed}")
                                         };
@@ -1053,11 +1106,12 @@ impl ProgressView {
                                         .copied()
                                         .filter(|&c_idx| is_waiting_job(&jobs[c_idx]))
                                         .collect();
-                                    let queued: Vec<usize> = children
+                                    let mut queued: Vec<usize> = children
                                         .iter()
                                         .copied()
                                         .filter(|&c_idx| jobs[c_idx].status == "queued")
                                         .collect();
+                                    queued.sort_by_key(|&idx| jobs[idx].phase == "deferred");
                                     let failed: Vec<usize> = children
                                         .iter()
                                         .copied()
@@ -1081,10 +1135,15 @@ impl ProgressView {
                                     let has_active = !running.is_empty()
                                         || !waiting.is_empty()
                                         || !queued.is_empty();
-                                    let render_group =
+                                    let now_utc = chrono::DateTime::<chrono::Utc>::from(
+                                        std::time::SystemTime::now(),
+                                    );
+                                    let mut group_action = None;
+                                    let mut render_group =
                                         |ui: &mut egui::Ui,
                                          key: &str,
                                          title: String,
+                                         subtitle: Option<&str>,
                                          color: egui::Color32,
                                          default_open: bool,
                                          group: &[usize]| {
@@ -1097,22 +1156,34 @@ impl ProgressView {
                                             .id_salt(("progress-group", &parent.id, key))
                                             .default_open(default_open)
                                             .show(ui, |ui| {
+                                                if let Some(note) = subtitle {
+                                                    ui.small(
+                                                        egui::RichText::new(note)
+                                                            .color(super::theme::SECONDARY),
+                                                    );
+                                                }
                                                 for (i, &c_idx) in group.iter().enumerate() {
                                                     let child = &jobs[c_idx];
                                                     let run = self
                                                         .data
                                                         .as_ref()
                                                         .and_then(|s| s.run_for(&child.id));
-                                                    current_row_indexed(
+                                                    if let Some(row_action) = current_row_indexed(
                                                         ui,
+                                                        case,
                                                         child,
                                                         run,
                                                         techniques,
                                                         sources,
                                                         tech_map.as_ref(),
                                                         src_map.as_ref(),
+                                                        now_utc,
                                                         i,
-                                                    );
+                                                        enabled,
+                                                        can_retry,
+                                                    ) {
+                                                        group_action = Some(row_action);
+                                                    }
                                                 }
                                             });
                                         };
@@ -1120,6 +1191,7 @@ impl ProgressView {
                                         ui,
                                         "running",
                                         format!("Running ({})", running.len()),
+                                        None,
                                         super::theme::ACCENT,
                                         true,
                                         &running,
@@ -1128,6 +1200,7 @@ impl ProgressView {
                                         ui,
                                         "waiting",
                                         format!("Waiting ({})", waiting.len()),
+                                        Some("Initial indexed files are done; holding open until selected extractors/carvers finish in case new matching files are uncovered."),
                                         ui.visuals().warn_fg_color,
                                         true,
                                         &waiting,
@@ -1136,6 +1209,7 @@ impl ProgressView {
                                         ui,
                                         "queued",
                                         format!("Queued ({})", queued.len()),
+                                        None,
                                         super::theme::TEXT,
                                         true,
                                         &queued,
@@ -1144,6 +1218,7 @@ impl ProgressView {
                                         ui,
                                         "failed",
                                         format!("Failed ({})", failed.len()),
+                                        None,
                                         ui.visuals().error_fg_color,
                                         true,
                                         &failed,
@@ -1152,6 +1227,7 @@ impl ProgressView {
                                         ui,
                                         "completed",
                                         format!("Completed ({})", completed.len()),
+                                        None,
                                         egui::Color32::from_rgb(114, 189, 145),
                                         !has_active,
                                         &completed,
@@ -1160,10 +1236,17 @@ impl ProgressView {
                                         ui,
                                         "skipped",
                                         skipped_group_label(jobs, &skipped),
+                                        None,
                                         super::theme::SECONDARY,
                                         false,
                                         &skipped,
                                     );
+                                    drop(render_group);
+                                    if let Some(row_action) = group_action {
+                                        drop(attempt);
+                                        action = Some(row_action);
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -1404,21 +1487,39 @@ fn current_row(
     techniques: &[TechniqueSummary],
     sources: &[DataSourceRecord],
     index: usize,
-) {
-    current_row_indexed(ui, job, run, techniques, sources, None, None, index);
+) -> Option<DockAction> {
+    let now_utc = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
+    current_row_indexed(
+        ui,
+        &job.case_id,
+        job,
+        run,
+        techniques,
+        sources,
+        None,
+        None,
+        now_utc,
+        index,
+        true,
+        true,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn current_row_indexed(
     ui: &mut egui::Ui,
+    case: &str,
     job: &JobRecord,
     run: Option<&ModuleRunRecord>,
     techniques: &[TechniqueSummary],
     sources: &[DataSourceRecord],
     tech_map: Option<&HashMap<&str, &str>>,
     src_map: Option<&HashMap<&str, &str>>,
+    now_utc: chrono::DateTime<chrono::Utc>,
     index: usize,
-) {
+    enabled: bool,
+    can_retry: bool,
+) -> Option<DockAction> {
     use super::theme;
     let name = job
         .technique_id
@@ -1438,10 +1539,13 @@ fn current_row_indexed(
     } else {
         theme::BG
     };
-    egui::Frame::new()
-        .fill(fill)
-        .inner_margin(egui::Margin::symmetric(5, 1))
-        .show(ui, |ui| {
+    let mut row_action = None;
+    let frame_resp = ui
+        .push_id(("current-worker-row", &job.id), |ui| {
+            egui::Frame::new()
+                .fill(fill)
+                .inner_margin(egui::Margin::symmetric(5, 1))
+                .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.spacing_mut().interact_size.y = 21.;
             ui.spacing_mut().item_spacing.x = 6.;
@@ -1492,12 +1596,29 @@ fn current_row_indexed(
                     }
                 }
                 if width > 580. {
-                    cell(
-                        ui,
-                        132.,
-                        if job.status == "queued" { "" } else { &counts },
-                        theme::SECONDARY,
-                    );
+                    let count_text: Cow<'_, str> = if job.status == "queued" {
+                        Cow::Borrowed("")
+                    } else if status == "waiting" {
+                        match job.total {
+                            Some(t) if t > 0 && job.processed >= t => {
+                                Cow::Owned(format!("{} / {} · initial done", job.processed, t))
+                            }
+                            Some(0) | None if job.processed == 0 => {
+                                Cow::Borrowed("initial pass")
+                            }
+                            _ => Cow::Borrowed(&counts),
+                        }
+                    } else {
+                        Cow::Borrowed(&counts)
+                    };
+                    cell(ui, 136., &count_text, theme::SECONDARY);
+                }
+                if width > 680. && status == "running" {
+                    let eta_text = match job_eta_seconds(job, now_utc) {
+                        Some(secs) => format!("ETA {}", format_elapsed_seconds(secs)),
+                        None => "ETA ...".to_owned(),
+                    };
+                    cell(ui, 92., &eta_text, theme::SECONDARY);
                 }
                 let findings: Cow<'_, str> = match run.map(|r| r.artifact_count) {
                     Some(1) => Cow::Borrowed("1 finding"),
@@ -1514,19 +1635,25 @@ fn current_row_indexed(
                         warn,
                     );
                 }
-                let message = job.error.as_ref().unwrap_or(&job.message);
+                let message: Cow<'_, str> = if let Some(err) = job.error.as_deref() {
+                    Cow::Borrowed(err)
+                } else if status == "waiting" {
+                    waiting_display_message(job)
+                } else {
+                    Cow::Borrowed(job.message.as_str())
+                };
                 let ink = if job.status == "failed" {
                     color
                 } else {
                     theme::SECONDARY
                 };
                 let msg_resp = ui.add(
-                    egui::Label::new(egui::RichText::new(single_line(message)).color(ink))
+                    egui::Label::new(egui::RichText::new(single_line(&message)).color(ink))
                         .truncate(),
                 );
                 if !message.is_empty() {
                     msg_resp.on_hover_ui(|ui| {
-                        ui.label(message);
+                        ui.label(message.as_ref());
                     });
                 }
             })
@@ -1539,7 +1666,64 @@ fn current_row_indexed(
             if toggle.gained_focus() {
                 toggle.scroll_to_me(None);
             }
+        })
+        })
+        .inner;
+    let can_defer = matches!(job.status.as_str(), "queued" | "running")
+        && status != "waiting"
+        && job.parent_job_id.is_some();
+    let can_cancel = matches!(job.status.as_str(), "queued" | "running")
+        && job.parent_job_id.is_some();
+    let can_retry_child = matches!(
+        job.status.as_str(),
+        "failed" | "skipped" | "cancelled"
+    ) && job.parent_job_id.is_some();
+    if can_defer || can_cancel || can_retry_child {
+        frame_resp.response.container_context_menu(|ui| {
+            ui.small(egui::RichText::new(single_line(name)).color(theme::SECONDARY));
+            ui.separator();
+            if can_defer
+                && ui
+                    .add_enabled(enabled, egui::Button::new("Move later in queue"))
+                    .clicked()
+            {
+                row_action = Some(DockAction::Command(super::Command::DeferTechnique {
+                    case_id: case.into(),
+                    source_id: job.data_source_id.clone(),
+                    job_id: job.id.clone(),
+                }));
+                ui.close();
+            }
+            if can_cancel
+                && ui
+                    .add_enabled(enabled, egui::Button::new("Cancel technique"))
+                    .clicked()
+            {
+                row_action = Some(DockAction::Command(super::Command::CancelTechnique {
+                    case_id: case.into(),
+                    source_id: job.data_source_id.clone(),
+                    job_id: job.id.clone(),
+                }));
+                ui.close();
+            }
+            if can_retry_child
+                && ui
+                    .add_enabled(
+                        enabled && can_retry,
+                        egui::Button::new("Retry technique"),
+                    )
+                    .clicked()
+            {
+                row_action = Some(DockAction::Command(super::Command::RetryAnalysis {
+                    case_id: case.into(),
+                    source_id: job.data_source_id.clone(),
+                    job_id: job.id.clone(),
+                }));
+                ui.close();
+            }
         });
+    }
+    row_action
 }
 
 #[cfg(test)]
@@ -2230,5 +2414,131 @@ mod tests {
         timed.status = "running".into();
         timed.completed_at = None;
         assert_eq!(job_elapsed_seconds(&timed, now), Some(600));
+        // Per-technique ETA calculation checks (10/20 after 600s -> 600s remaining; waiting has no ETA).
+        timed.processed = 10;
+        timed.total = Some(20);
+        timed.phase = "analyzing".into();
+        assert_eq!(job_eta_seconds(&timed, now), Some(600));
+        timed.processed = 20;
+        assert_eq!(job_eta_seconds(&timed, now), None);
+        timed.processed = 10;
+        timed.phase = "waiting-upstream".into();
+        assert_eq!(job_eta_seconds(&timed, now), None);
+        assert!(
+            waiting_display_message(&JobRecord {
+                phase: "waiting-heavy-io".into(),
+                ..timed.clone()
+            })
+            .contains("heavy I/O")
+        );
+    }
+
+    #[test]
+    fn technique_row_context_menu_offers_defer_and_cancel() {
+        let ctx = egui::Context::default();
+        let source = DataSourceRecord {
+            id: "s".into(),
+            case_id: "c".into(),
+            name: "image.e01".into(),
+            path: "/evidence/image.e01".into(),
+            canonical_path: "/evidence/image.e01".into(),
+            kind: "disk-image".into(),
+            status: "complete".into(),
+            created_at: "2026-12-19T00:00:00Z".into(),
+            updated_at: "2026-12-19T00:00:00Z".into(),
+            file_count: 100,
+            artifact_count: 5,
+            technique_ids: Vec::new(),
+            error: None,
+        };
+        let child = JobRecord {
+            id: "child-run".into(),
+            case_id: "c".into(),
+            data_source_id: "s".into(),
+            parent_job_id: Some("parent".into()),
+            technique_id: Some("org.martyrdom.file.type".into()),
+            technique_version: Some("1.0".into()),
+            status: "running".into(),
+            phase: "analyzing".into(),
+            processed: 50,
+            total: Some(100),
+            warning_count: 0,
+            message: "Scanning files".into(),
+            error: None,
+            created_at: "2026-12-19T00:00:00Z".into(),
+            started_at: Some("2026-12-19T00:00:00Z".into()),
+            completed_at: None,
+        };
+        let mut row_pos = egui::pos2(0.0, 0.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 300.0),
+            )),
+            ..Default::default()
+        };
+        let mut out1 = ctx.run_ui(input.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let start = ui.cursor().min;
+                let _ = current_row(ui, &child, None, &[], &[source.clone()], 0);
+                row_pos = egui::pos2(start.x + 80.0, start.y + 10.0);
+            });
+        });
+        out1.textures_delta.clear();
+        // Right-click on the technique row to open the context menu.
+        let mut click = input.clone();
+        click.time = Some(0.1);
+        click.events.push(egui::Event::PointerMoved(row_pos));
+        click.events.push(egui::Event::PointerButton {
+            pos: row_pos,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut out2 = ctx.run_ui(click, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = current_row(ui, &child, None, &[], &[source.clone()], 0);
+            });
+        });
+        out2.textures_delta.clear();
+        let mut release = input.clone();
+        release.time = Some(0.2);
+        release.events.push(egui::Event::PointerMoved(row_pos));
+        release.events.push(egui::Event::PointerButton {
+            pos: row_pos,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut out3 = ctx.run_ui(release, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = current_row(ui, &child, None, &[], &[source.clone()], 0);
+            });
+        });
+        out3.textures_delta.clear();
+        let mut settled = input.clone();
+        settled.time = Some(0.3);
+        let mut output = ctx.run_ui(settled, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = current_row(ui, &child, None, &[], &[source.clone()], 0);
+            });
+        });
+        output.textures_delta.clear();
+        let texts: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.contains(&"Move later in queue"),
+            "missing Move later in queue in {texts:?}"
+        );
+        assert!(
+            texts.contains(&"Cancel technique"),
+            "missing Cancel technique in {texts:?}"
+        );
     }
 }

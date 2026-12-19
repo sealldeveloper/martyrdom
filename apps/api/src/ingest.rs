@@ -64,7 +64,7 @@ const FILE_TYPE_PREFIX_BYTES: u64 = 1024 * 1024;
 const FILE_TYPE_BATCH_INPUTS: usize = 256;
 const STREAMING_TECHNIQUE_BATCH_INPUTS: usize = 4_096;
 const MAX_STAGING_PARENT_CACHE_HANDLES: usize = 64;
-const EARLY_TECHNIQUE_INPUTS: usize = 1024;
+const EARLY_TECHNIQUE_INPUTS: usize = 16_384;
 const STAGING_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 mod capacity;
 const EXECUTION_PARENT_LIMIT: usize = 8;
@@ -583,7 +583,7 @@ struct ReadyParent {
 #[derive(Default)]
 struct GovernorState {
     active: usize,
-    heavy_sources: HashSet<(String, String)>,
+    heavy_sources: HashMap<(String, String), (String, usize)>,
     parents: VecDeque<ReadyParent>,
 }
 
@@ -621,7 +621,12 @@ impl Drop for ExecutionAdmission {
         if let Ok(mut state) = self.governor.state.lock() {
             state.active = state.active.saturating_sub(1);
             if let Some(source) = &self.heavy_source {
-                state.heavy_sources.remove(source);
+                if let Some((_, count)) = state.heavy_sources.get_mut(source) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        state.heavy_sources.remove(source);
+                    }
+                }
             }
             self.governor.changed.notify_all();
         }
@@ -684,6 +689,7 @@ impl ExecutionGovernor {
         if state.active >= limit {
             return None;
         }
+        let per_source_heavy_limit = limit.saturating_sub(1).clamp(1, 6);
         let selected = state
             .parents
             .iter()
@@ -693,7 +699,13 @@ impl ExecutionGovernor {
                     .ready
                     .iter()
                     .position(|request| {
-                        !request.heavy || !state.heavy_sources.contains(&parent.source)
+                        !request.heavy
+                            || match state.heavy_sources.get(&parent.source) {
+                                None => true,
+                                Some((owner, count)) => {
+                                    owner == &parent.id && *count < per_source_heavy_limit
+                                }
+                            }
                     })
                     .map(|request_index| (parent_index, request_index))
             })?;
@@ -710,7 +722,17 @@ impl ExecutionGovernor {
             .expect("selected request exists");
         let heavy_source = request.heavy.then(|| parent.source.clone());
         if let Some(source) = &heavy_source {
-            assert!(state.heavy_sources.insert(source.clone()));
+            match state.heavy_sources.get_mut(source) {
+                Some((owner, count)) => {
+                    assert_eq!(owner, &parent.id);
+                    *count += 1;
+                }
+                None => {
+                    state
+                        .heavy_sources
+                        .insert(source.clone(), (parent.id.clone(), 1));
+                }
+            }
         }
         state.active += 1;
         state.parents.push_back(parent);
@@ -753,6 +775,8 @@ struct ScheduledExecution {
     failure: Option<String>,
     completion: Option<TechniqueCompletion>,
     keychain_handoff_pending: bool,
+    job_id: String,
+    cancel_flag: Arc<AtomicBool>,
 }
 
 struct TechniqueCompletion {
@@ -990,8 +1014,12 @@ pub struct IngestService {
     execution_light_limit: Option<u64>,
     execution_plan: Option<Arc<HashMap<String, u64>>>,
     execution_abort: Option<Arc<AtomicBool>>,
+    technique_abort: Option<Arc<AtomicBool>>,
     artifact_batch_sequence: Arc<AtomicU64>,
     analysis_cancellations: Arc<Mutex<HashMap<String, Arc<AnalysisCancellation>>>>,
+    technique_cancellations: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    technique_deferrals: Arc<Mutex<HashMap<String, u64>>>,
+    technique_defer_seq: Arc<AtomicU64>,
     activity: Arc<crate::deletion::ActivityRegistry>,
     bitlocker_leases: crate::bitlocker::BitlockerLeases,
 }
@@ -1038,8 +1066,12 @@ impl IngestService {
             execution_light_limit: None,
             execution_plan: None,
             execution_abort: None,
+            technique_abort: None,
             artifact_batch_sequence,
             analysis_cancellations: Arc::new(Mutex::new(HashMap::new())),
+            technique_cancellations: Arc::new(Mutex::new(HashMap::new())),
+            technique_deferrals: Arc::new(Mutex::new(HashMap::new())),
+            technique_defer_seq: Arc::new(AtomicU64::new(0)),
             activity: Arc::new(crate::deletion::ActivityRegistry::default()),
             bitlocker_leases: crate::bitlocker::BitlockerLeases::default(),
         };
@@ -1298,11 +1330,47 @@ impl IngestService {
             .is_some_and(|cancellation| cancellation.is_cancelled())
     }
 
+    pub fn request_technique_cancel(&self, child_job_id: &str) -> bool {
+        let flag = self
+            .technique_cancellations
+            .lock()
+            .ok()
+            .and_then(|active| active.get(child_job_id).cloned());
+        if let Some(flag) = flag {
+            flag.store(true, Ordering::Release);
+            self.execution_governor.changed.notify_all();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn defer_technique(&self, child_job_id: &str) -> bool {
+        let active = self
+            .technique_cancellations
+            .lock()
+            .ok()
+            .is_some_and(|map| map.contains_key(child_job_id));
+        if !active {
+            return false;
+        }
+        let rank = self.technique_defer_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Ok(mut deferrals) = self.technique_deferrals.lock() {
+            deferrals.insert(child_job_id.to_owned(), rank);
+        }
+        self.execution_governor.changed.notify_all();
+        true
+    }
+
     fn technique_cancelled(&self, technique: &ScheduledTechnique) -> bool {
         if self
             .execution_abort
             .as_ref()
             .is_some_and(|abort| abort.load(Ordering::Acquire))
+            || self
+                .technique_abort
+                .as_ref()
+                .is_some_and(|abort| abort.load(Ordering::Acquire))
         {
             return true;
         }
@@ -2608,6 +2676,8 @@ impl IngestService {
                     || id == "org.martyrdom.photorec.carver"
                     || (root.is_none() && id == "org.martyrdom.filesystem.deleted-recovery");
                 let keychain_handoff_pending = handoff_requested;
+                let job_id = item.job.id.clone();
+                let cancel_flag = Arc::new(AtomicBool::new(false));
                 let record = ScheduledTechnique {
                     definition: definition.clone(),
                     job: item.job.clone(),
@@ -2636,6 +2706,8 @@ impl IngestService {
                     failure: None,
                     completion: None,
                     keychain_handoff_pending,
+                    job_id,
+                    cancel_flag,
                 };
                 node.enqueue(initial);
                 if let Some(record) = &mut node.record {
@@ -2660,6 +2732,36 @@ impl IngestService {
                 node
             })
             .collect::<Vec<_>>();
+        struct TechniqueControlCleanup {
+            cancellations: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+            deferrals: Arc<Mutex<HashMap<String, u64>>>,
+            job_ids: Vec<String>,
+        }
+        impl Drop for TechniqueControlCleanup {
+            fn drop(&mut self) {
+                if let Ok(mut map) = self.cancellations.lock() {
+                    for id in &self.job_ids {
+                        map.remove(id);
+                    }
+                }
+                if let Ok(mut map) = self.deferrals.lock() {
+                    for id in &self.job_ids {
+                        map.remove(id);
+                    }
+                }
+            }
+        }
+        let registered_job_ids = nodes.iter().map(|node| node.job_id.clone()).collect::<Vec<_>>();
+        if let Ok(mut map) = self.technique_cancellations.lock() {
+            for node in &nodes {
+                map.insert(node.job_id.clone(), node.cancel_flag.clone());
+            }
+        }
+        let _technique_controls = TechniqueControlCleanup {
+            cancellations: self.technique_cancellations.clone(),
+            deferrals: self.technique_deferrals.clone(),
+            job_ids: registered_job_ids,
+        };
         let keychain_index = nodes
             .iter()
             .position(|node| node.definition.manifest.id == "org.martyrdom.macos.keychain");
@@ -2831,9 +2933,11 @@ impl IngestService {
                 let type_idle = classifier.is_none_or(|index| {
                     let node = &nodes[index];
                     !node.in_flight
-                        && (node.pending.is_empty()
+                        && (node.finalized
+                            || node.pending.is_empty()
                             || node.failure.is_some()
-                            || node.completion.is_some())
+                            || node.completion.is_some()
+                            || node.cancel_flag.load(Ordering::Acquire))
                 });
                 if !cancelled && type_idle && projection_dirty {
                     match self.refresh_execution_selection(source, &templates, &mut nodes, false) {
@@ -2883,7 +2987,9 @@ impl IngestService {
                     if nodes[index].finalized || nodes[index].in_flight {
                         continue;
                     }
-                    let ready_to_finish = cancelled
+                    let node_cancelled =
+                        cancelled || nodes[index].cancel_flag.load(Ordering::Acquire);
+                    let ready_to_finish = node_cancelled
                         || nodes[index].failure.is_some()
                         || nodes[index].completion.is_some()
                         || (!nodes[index].keychain_handoff_pending
@@ -2902,15 +3008,30 @@ impl IngestService {
                             });
                     if ready_to_finish {
                         aggregate.warnings = aggregate.warnings.saturating_add(
-                            self.finish_scheduled_execution(&mut nodes[index], cancelled),
+                            self.finish_scheduled_execution(&mut nodes[index], node_cancelled),
                         );
                     } else if nodes[index].pending.is_empty() && !nodes[index].adapter {
+                        let waiting_producers: Vec<&str> = nodes
+                            .iter()
+                            .filter(|node| node.producer && !node.finalized)
+                            .map(|node| node.definition.manifest.name.as_str())
+                            .collect();
+                        let next_message = format_waiting_upstream_message(
+                            nodes[index]
+                                .record
+                                .as_ref()
+                                .map_or(0, |record| record.job.processed),
+                            &waiting_producers,
+                            !type_idle || projection_dirty,
+                        );
                         if let Some(record) = &mut nodes[index].record {
-                            if record.job.phase != "waiting-upstream" {
+                            if record.job.phase != "waiting-upstream"
+                                || record.job.message != next_message
+                            {
                                 record.job.status = "running".into();
                                 record.run.status = "running".into();
                                 record.job.phase = "waiting-upstream".into();
-                                record.job.message = "Current indexed inputs processed; waiting for selected producer/classification closure before final input selection and promotion".into();
+                                record.job.message = next_message;
                                 record.run.message = record.job.message.clone();
                                 self.persist_technique(record);
                             }
@@ -3005,15 +3126,40 @@ impl IngestService {
                             && (!node.pending.is_empty() || (node.adapter && !node.adapter_started))
                     })
                     .count();
-                let mut frontiers = [None, None];
+                let defer_ranks: Vec<u64> = self
+                    .technique_deferrals
+                    .lock()
+                    .ok()
+                    .map(|map| {
+                        if map.is_empty() {
+                            Vec::new()
+                        } else {
+                            nodes
+                                .iter()
+                                .map(|node| map.get(&node.job_id).copied().unwrap_or(0))
+                                .collect()
+                        }
+                    })
+                    .unwrap_or_default();
+                let rank_of = |index: usize| defer_ranks.get(index).copied().unwrap_or(0);
+                let mut frontiers: [Option<ReadyExecution>; 2] = [None, None];
                 for lane in 0..2 {
+                    let mut best: Option<(u64, usize, ReadyExecution)> = None;
                     for step in 0..nodes.len() {
                         let index = (technique_cursor + step) % nodes.len();
+                        let rank = rank_of(index);
+                        if best
+                            .as_ref()
+                            .is_some_and(|(best_rank, _, _)| rank >= *best_rank)
+                        {
+                            continue;
+                        }
                         let node = &mut nodes[index];
                         if node.finalized
                             || node.in_flight
                             || node.failure.is_some()
                             || node.completion.is_some()
+                            || node.cancel_flag.load(Ordering::Acquire)
                         {
                             continue;
                         }
@@ -3080,17 +3226,22 @@ impl IngestService {
                         }
                         let request = node.plan.as_ref().expect("planned request");
                         if usize::from(!request.heavy) == lane {
-                            frontiers[lane] = Some(request.clone());
-                            break;
+                            best = Some((rank, step, request.clone()));
+                            if rank == 0 {
+                                break;
+                            }
                         }
                     }
+                    frontiers[lane] = best.map(|(_, _, req)| req);
                 }
                 let mut ready = frontiers.into_iter().flatten().collect::<Vec<_>>();
-                // A single cyclic technique cursor orders BOTH lanes. Always
-                // preferring the heavy head would starve light work whenever
-                // other parents occupy the remaining global slots.
+                // A single cyclic technique cursor orders BOTH lanes, while
+                // user-deferred techniques sort behind non-deferred work.
                 ready.sort_by_key(|request| {
-                    (request.index + nodes.len() - technique_cursor) % nodes.len()
+                    (
+                        rank_of(request.index),
+                        (request.index + nodes.len() - technique_cursor) % nodes.len(),
+                    )
                 });
                 self.execution_governor.publish(&parent_id, ready);
                 if let Some((request, admission)) = self.execution_governor.try_admit(&parent_id) {
@@ -3178,6 +3329,7 @@ impl IngestService {
                         light_plan.as_ref().map(|_| LIGHT_EXECUTION_BYTES);
                     worker.execution_plan = light_plan.map(|plan| Arc::new(plan.geometry));
                     worker.execution_abort = Some(abort.clone());
+                    worker.technique_abort = Some(node.cancel_flag.clone());
                     let inputs = batch.clone();
                     let sender = sender.clone();
                     let handle = scope.spawn(move || {
@@ -10432,6 +10584,20 @@ impl IngestService {
         let prefix_bytes = materialization_prefix_bytes(&technique.definition.manifest.id);
         let mut last_progress = Instant::now();
 
+        if can_parallel_stage_image_batch(&technique.definition.manifest.id)
+            && candidates.len() > 1
+        {
+            return self.stage_image_technique_inputs_parallel(
+                source,
+                technique,
+                candidates,
+                batch_index,
+                stage_root,
+                byte_limit,
+                prefix_bytes,
+            );
+        }
+
         let efs_groups: Option<Result<HashMap<String, EfsImageGroup>, String>> =
             if technique.definition.manifest.id == "org.martyrdom.windows.efs-recovery" {
                 Some(
@@ -12740,6 +12906,346 @@ impl IngestService {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn stage_image_technique_inputs_parallel(
+        &self,
+        source: &DataSourceRecord,
+        technique: &mut ScheduledTechnique,
+        candidates: &[TechniqueCandidate],
+        batch_index: usize,
+        stage_root: PathBuf,
+        byte_limit: u64,
+        prefix_bytes: Option<u64>,
+    ) -> AppResult<ImageStageOutcome> {
+        struct PlannedInput<'a> {
+            index: usize,
+            candidate: &'a TechniqueCandidate,
+            materialized_size: u64,
+            input_directory: PathBuf,
+            staged_path: PathBuf,
+        }
+        enum SlotOutcome {
+            Staged {
+                input: StagedInput,
+                bytes: u64,
+            },
+            Skipped(String),
+        }
+
+        let mut planned = Vec::with_capacity(candidates.len());
+        let mut planned_bytes = 0_u64;
+        let mut warnings = 0_u64;
+        let mut skipped_reasons = Vec::new();
+        let mut deferred_inputs = Vec::new();
+
+        for (index, candidate) in candidates.iter().enumerate() {
+            if self.technique_cancelled(technique) {
+                return Err(AppError::Unavailable(ANALYSIS_CANCELLED.into()));
+            }
+            let materialized_size =
+                prefix_bytes.map_or(candidate.size, |limit| candidate.size.min(limit));
+            let Some(next_bytes) = planned_bytes.checked_add(materialized_size) else {
+                warnings += 1;
+                skipped_reasons.push(format!(
+                    "{} exceeded the staging byte counter",
+                    candidate.relative_path.display()
+                ));
+                continue;
+            };
+            if next_bytes > byte_limit
+                || (self.execution_mode
+                    && !planned.is_empty()
+                    && next_bytes > EXECUTION_QUANTUM_BYTES)
+            {
+                if self.execution_mode && !planned.is_empty() {
+                    deferred_inputs.extend_from_slice(&candidates[index..]);
+                    break;
+                }
+                warnings += 1;
+                skipped_reasons.push(format!(
+                    "{} would exceed the {byte_limit}-byte staging limit",
+                    candidate.relative_path.display()
+                ));
+                continue;
+            }
+            self.check_execution_geometry(
+                &format!("primary:{}", candidate.file_id),
+                candidate.size,
+            )?;
+            self.check_execution_bytes(next_bytes)?;
+            let name = match safe_basename(&candidate.relative_path) {
+                Ok(name) => name,
+                Err(error) => {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "{} has an unsafe basename: {error}",
+                        candidate.relative_path.display()
+                    ));
+                    continue;
+                }
+            };
+            let input_directory = stage_root.join(format!("input-{index:06}"));
+            let staged_path = input_directory.join(name);
+            planned_bytes = next_bytes;
+            planned.push(PlannedInput {
+                index,
+                candidate,
+                materialized_size,
+                input_directory,
+                staged_path,
+            });
+        }
+
+        let extract_session: Option<AppResult<crate::image_content::ImageExtractSession>> =
+            planned
+                .iter()
+                .any(|item| item.candidate.content_path.is_none())
+                .then(|| self.image_content.open_extract_session(&source.case_id, source));
+
+        let run_id = technique.run.id.clone();
+        let parent_job_id = technique.job.parent_job_id.clone();
+        let total_candidates = candidates.len();
+        let worker_count = std::thread::available_parallelism()
+            .map_or(4, |count| count.get().clamp(2, 8))
+            .min(planned.len().max(1));
+
+        let next_slot = std::sync::atomic::AtomicUsize::new(0);
+        let examined_count = std::sync::atomic::AtomicUsize::new(0);
+        let staged_count = std::sync::atomic::AtomicUsize::new(0);
+        let staged_bytes_live = std::sync::atomic::AtomicU64::new(0);
+        let cancelled = AtomicBool::new(false);
+        let results: Mutex<Vec<Option<SlotOutcome>>> =
+            Mutex::new((0..planned.len()).map(|_| None).collect());
+        let progress = Mutex::new((technique, Instant::now()));
+
+        let is_cancelled = || -> bool {
+            if cancelled.load(Ordering::Acquire) {
+                return true;
+            }
+            if self
+                .execution_abort
+                .as_ref()
+                .is_some_and(|abort| abort.load(Ordering::Acquire))
+                || self
+                    .technique_abort
+                    .as_ref()
+                    .is_some_and(|abort| abort.load(Ordering::Acquire))
+                || parent_job_id
+                    .as_deref()
+                    .is_some_and(|job_id| self.analysis_cancelled(job_id))
+            {
+                cancelled.store(true, Ordering::Release);
+                return true;
+            }
+            false
+        };
+
+        thread::scope(|scope| {
+            for _ in 0..worker_count {
+                scope.spawn(|| {
+                    loop {
+                        if is_cancelled() {
+                            return;
+                        }
+                        let slot = next_slot.fetch_add(1, Ordering::Relaxed);
+                        if slot >= planned.len() {
+                            return;
+                        }
+                        if let Ok(mut guard) = progress.try_lock()
+                            && guard.1.elapsed() >= STAGING_PROGRESS_INTERVAL
+                        {
+                            let examined = examined_count.load(Ordering::Relaxed);
+                            let staged_now = staged_count.load(Ordering::Relaxed);
+                            let bytes_now = staged_bytes_live.load(Ordering::Relaxed);
+                            guard.0.job.message = format!(
+                                "Staging image batch {}: examined {} of {} inputs; staged {} inputs ({} bytes), not yet parsed",
+                                batch_index + 1,
+                                examined,
+                                total_candidates,
+                                staged_now,
+                                bytes_now,
+                            );
+                            guard.0.run.message = guard.0.job.message.clone();
+                            self.persist_technique(guard.0);
+                            guard.1 = Instant::now();
+                        }
+                        let item = &planned[slot];
+                        let candidate = item.candidate;
+                        if let Err(error) = fs::create_dir_all(&item.input_directory) {
+                            let reason = format!(
+                                "{} staging directory could not be created: {error}",
+                                candidate.relative_path.display()
+                            );
+                            if let Ok(mut out) = results.lock() {
+                                out[slot] = Some(SlotOutcome::Skipped(reason));
+                            }
+                            examined_count.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                        let stage_result = if let Some(content_path) = &candidate.content_path {
+                            if prefix_bytes.is_some() || self.execution_light_limit.is_some() {
+                                stage_derived_prefix(
+                                    &self.config.data_dir,
+                                    source,
+                                    content_path,
+                                    candidate.size,
+                                    item.materialized_size,
+                                    &item.staged_path,
+                                )
+                            } else {
+                                validate_derived_content_path(
+                                    &self.config.data_dir,
+                                    source,
+                                    content_path,
+                                )
+                                .and_then(|(resolved, metadata)| {
+                                    if metadata.len() != candidate.size {
+                                        return Err(AppError::Conflict(
+                                            "derived content size changed before staging".into(),
+                                        ));
+                                    }
+                                    fs::copy(resolved, &item.staged_path)?;
+                                    Ok(())
+                                })
+                            }
+                        } else {
+                            match &extract_session {
+                                Some(Ok(session)) if prefix_bytes.is_some() => {
+                                    self.image_content.extract_file_prefix_with_session(
+                                        &source.case_id,
+                                        source,
+                                        session,
+                                        &candidate.file_id,
+                                        candidate.size,
+                                        item.materialized_size as usize,
+                                        &item.staged_path,
+                                    )
+                                }
+                                Some(Ok(session)) => {
+                                    self.image_content.extract_file_with_session(
+                                        &source.case_id,
+                                        source,
+                                        session,
+                                        &candidate.file_id,
+                                        candidate.size,
+                                        &item.staged_path,
+                                    )
+                                }
+                                Some(Err(error)) => Err(AppError::Conflict(error.to_string())),
+                                None => Err(AppError::Internal(
+                                    "image extraction session missing".into(),
+                                )),
+                            }
+                        };
+                        let outcome = match stage_result {
+                            Ok(()) => match set_read_only(&item.staged_path) {
+                                Ok(()) => {
+                                    let mut input_metadata = base_input_metadata(candidate);
+                                    if prefix_bytes.is_some() {
+                                        input_metadata.insert(
+                                            "materialization".into(),
+                                            json!({
+                                                "kind": "prefix", "offset": 0, "length": item.materialized_size,
+                                                "logical_size": candidate.size,
+                                            }),
+                                        );
+                                    }
+                                    staged_count.fetch_add(1, Ordering::Relaxed);
+                                    staged_bytes_live
+                                        .fetch_add(item.materialized_size, Ordering::Relaxed);
+                                    SlotOutcome::Staged {
+                                        input: StagedInput {
+                                            input_id: format!(
+                                                "{run_id}:batch-{batch_index:06}:{}",
+                                                item.index
+                                            ),
+                                            worker_run_id: format!(
+                                                "{run_id}:batch-{batch_index:06}"
+                                            ),
+                                            file_id: candidate.file_id.clone(),
+                                            source_path: candidate
+                                                .relative_path
+                                                .to_string_lossy()
+                                                .replace('\\', "/"),
+                                            staged_path: item.staged_path.clone(),
+                                            companions: Vec::new(),
+                                            metadata: input_metadata,
+                                            derivation_depth: candidate.derivation_depth,
+                                            content_sha256: candidate.content_sha256.clone(),
+                                            ancestry_hashes: candidate.ancestry_hashes.clone(),
+                                        },
+                                        bytes: item.materialized_size,
+                                    }
+                                }
+                                Err(error) => {
+                                    let _ = fs::remove_dir_all(&item.input_directory);
+                                    SlotOutcome::Skipped(format!(
+                                        "{} could not be made read-only: {error}",
+                                        candidate.relative_path.display()
+                                    ))
+                                }
+                            },
+                            Err(error) => {
+                                let _ = fs::remove_dir_all(&item.input_directory);
+                                SlotOutcome::Skipped(format!(
+                                    "{} could not be extracted: {}",
+                                    candidate.relative_path.display(),
+                                    truncate(&error.to_string(), 240)
+                                ))
+                            }
+                        };
+                        if let Ok(mut out) = results.lock() {
+                            out[slot] = Some(outcome);
+                        }
+                        examined_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+
+        let (technique, _) = progress
+            .into_inner()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if cancelled.load(Ordering::Acquire) || self.technique_cancelled(technique) {
+            return Err(AppError::Unavailable(ANALYSIS_CANCELLED.into()));
+        }
+        let mut staged = Vec::with_capacity(planned.len());
+        let mut staged_bytes = 0_u64;
+        let slots = results
+            .into_inner()
+            .unwrap_or_else(|poison| poison.into_inner());
+        for (slot, outcome) in slots.into_iter().enumerate() {
+            match outcome {
+                Some(SlotOutcome::Staged { input, bytes }) => {
+                    self.check_execution_companions(planned[slot].candidate, &HashSet::new())?;
+                    staged_bytes = staged_bytes.saturating_add(bytes);
+                    staged.push(input);
+                }
+                Some(SlotOutcome::Skipped(reason)) => {
+                    warnings += 1;
+                    skipped_reasons.push(reason);
+                }
+                None => {}
+            }
+        }
+        technique.job.message = format!(
+            "Staged {} of {} image batch {} inputs ({} bytes), not yet parsed",
+            staged.len(),
+            candidates.len(),
+            batch_index + 1,
+            staged_bytes,
+        );
+        technique.run.message = technique.job.message.clone();
+        self.persist_technique(technique);
+        Ok(ImageStageOutcome {
+            stage_root,
+            staged,
+            warnings,
+            skipped_reasons,
+            deferred_inputs,
+        })
+    }
+
     fn technique_start_config(
         &self,
         technique: &mut ScheduledTechnique,
@@ -14598,6 +15104,35 @@ fn windows_credential_staging_context(path: &Path) -> AppResult<WindowsCredentia
     ))
 }
 
+fn can_parallel_stage_image_batch(id: &str) -> bool {
+    skip_ordinary_companions(id)
+        && id != "org.martyrdom.windows.efs-recovery"
+        && id != "org.martyrdom.windows.usn"
+        && id != "org.martyrdom.browser.cache"
+        && id != "org.martyrdom.browser.firefox"
+        && !keepass_recovery_technique(id)
+        && !chromium_dpapi_consumer_technique(id)
+        && !windows_account_secret_technique(id)
+        && !windows_wifi_recovery_technique(id)
+        && !windows_wireguard_recovery_technique(id)
+        && !windows_credential_recovery_technique(id)
+        && !windows_powershell_credential_recovery_technique(id)
+        && !onepassword_recovery_technique(id)
+        && !wallet_vault_recovery_technique(id)
+        && !onedrive_odl_recovery_technique(id)
+        && !rdcman_recovery_technique(id)
+        && !filezilla_recovery_technique(id)
+        && !cli_credentials_recovery_technique(id)
+        && !windows_wmi_repository_technique(id)
+        && !teams_v2_technique(id)
+        && !zoom_decrypted_technique(id)
+        && !electron_secret_technique(id)
+        && !zoom_native_db_technique(id)
+        && !dropbox_dbx_recovery_technique(id)
+        && !telegram_tdata_recovery_technique(id)
+        && !whatsapp_crypt_recovery_technique(id)
+}
+
 fn skip_ordinary_companions(id: &str) -> bool {
     materialization_prefix_bytes(id).is_some()
         || chat_metadata_technique(id)
@@ -15144,6 +15679,39 @@ mod performance_policy_tests {
             materialization_prefix_bytes("org.martyrdom.test.header"),
             None
         );
+    }
+}
+
+fn format_waiting_upstream_message(
+    processed: u64,
+    waiting_producers: &[&str],
+    classification_pending: bool,
+) -> String {
+    let prefix = if processed == 0 {
+        "No initial matches".to_owned()
+    } else if processed == 1 {
+        "Initial 1 file done".to_owned()
+    } else {
+        format!("Initial {processed} files done")
+    };
+    if !waiting_producers.is_empty() {
+        let shown = waiting_producers
+            .iter()
+            .take(2)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let extra = waiting_producers.len().saturating_sub(2);
+        let suffix = if extra > 0 {
+            format!(" (+ {extra} more)")
+        } else {
+            String::new()
+        };
+        format!("{prefix}; waiting for {shown}{suffix} to finish extracting/carving")
+    } else if classification_pending {
+        format!("{prefix}; waiting for file classification to finish")
+    } else {
+        format!("{prefix}; waiting for upstream producers to finish")
     }
 }
 
@@ -21179,6 +21747,51 @@ mod tests {
         assert_eq!(state.active, 0);
         assert!(state.heavy_sources.is_empty());
         assert!(state.parents.is_empty());
+    }
+
+    #[test]
+    fn execution_governor_allows_same_parent_heavy_concurrency_on_multislot_hosts() {
+        let governor = Arc::new(ExecutionGovernor::with_slot_limit(
+            std::num::NonZeroUsize::new(4),
+        ));
+        let source = source_for_test();
+        let _parent_a = governor.register("a", &source).unwrap();
+        let _parent_b = governor.register("b", &source).unwrap();
+        let heavy = |index| ReadyExecution {
+            index,
+            heavy: true,
+            inputs: 1,
+        };
+        let light = |index| ReadyExecution {
+            index,
+            heavy: false,
+            inputs: 1,
+        };
+        // With 4 slots, per_source_heavy_limit = (4 - 1).clamp(1, 6) = 3 for parent A,
+        // reserving 1 slot for light work and blocking distinct parent B on the same source.
+        governor.publish("a", vec![heavy(0)]);
+        let (_, a0) = governor.try_admit("a").unwrap();
+        governor.publish("b", vec![heavy(10)]);
+        assert!(
+            governor.try_admit("b").is_none(),
+            "distinct parent cannot run heavy batch on same source"
+        );
+        governor.publish("a", vec![heavy(1)]);
+        let (req1, a1) = governor.try_admit("a").unwrap();
+        assert_eq!(req1.index, 1);
+        governor.publish("a", vec![heavy(2)]);
+        let (req2, a2) = governor.try_admit("a").unwrap();
+        assert_eq!(req2.index, 2);
+        // 4th heavy request for parent A must wait so 1 slot stays reserved for light work.
+        governor.publish("a", vec![heavy(3), light(4)]);
+        let (req4, a_light) = governor.try_admit("a").unwrap();
+        assert_eq!(req4.index, 4);
+        assert!(governor.try_admit("a").is_none());
+        drop((a0, a1, a2, a_light));
+        let (req_b, b0) = governor.try_admit("b").unwrap();
+        assert_eq!(req_b.index, 10);
+        drop(b0);
+        assert!(governor.state.lock().unwrap().heavy_sources.is_empty());
     }
 
     #[test]
