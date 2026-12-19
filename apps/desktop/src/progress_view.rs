@@ -314,6 +314,20 @@ struct CachedDock {
     visible_children: Vec<Vec<usize>>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct LiveClock {
+    backend_ms: u64,
+    anchor_ms: u64,
+    observed_at: Instant,
+}
+
+impl LiveClock {
+    fn live_ms(self, now: Instant) -> u64 {
+        self.anchor_ms
+            .saturating_add(now.saturating_duration_since(self.observed_at).as_millis() as u64)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ProgressView {
     pub(super) open: bool,
@@ -328,6 +342,7 @@ pub(super) struct ProgressView {
     page: usize,
     dock_cache: Option<CachedDock>,
     coverage_cache: Option<CachedCoverage>,
+    live_clocks: HashMap<String, LiveClock>,
 }
 
 pub(super) enum DockAction {
@@ -673,6 +688,14 @@ fn display_job_status(job: &JobRecord) -> &str {
 }
 
 fn job_eta_seconds(job: &JobRecord, now: chrono::DateTime<chrono::Utc>) -> Option<u64> {
+    job_eta_seconds_with_elapsed(job, None, now)
+}
+
+fn job_eta_seconds_with_elapsed(
+    job: &JobRecord,
+    live_elapsed_ms: Option<u64>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<u64> {
     if job.status != "running" || is_waiting_job(job) {
         return None;
     }
@@ -686,8 +709,9 @@ fn job_eta_seconds(job: &JobRecord, now: chrono::DateTime<chrono::Utc>) -> Optio
         return None;
     }
     let remaining = total - job.processed;
-    if job.elapsed_ms >= 1_000 {
-        let eta_ms = (u128::from(job.elapsed_ms) * u128::from(remaining)
+    let active_ms = live_elapsed_ms.unwrap_or(job.elapsed_ms);
+    if active_ms >= 1_000 {
+        let eta_ms = (u128::from(active_ms) * u128::from(remaining)
             + u128::from(job.processed) / 2)
             / u128::from(job.processed);
         let eta_secs = (eta_ms + 500) / 1_000;
@@ -803,12 +827,101 @@ fn display_status<'a>(status: &'a str, phase: &str) -> &'a str {
     }
 }
 
+fn live_elapsed_ms_for(
+    live_clocks: &HashMap<String, LiveClock>,
+    job: &JobRecord,
+    run: Option<&ModuleRunRecord>,
+    now_inst: Instant,
+) -> Option<u64> {
+    if let Some(clock) = live_clocks.get(&job.id) {
+        return Some(clock.live_ms(now_inst));
+    }
+    effective_elapsed_ms(
+        run.map_or(0, |r| r.elapsed_ms).max(job.elapsed_ms),
+        job.started_at
+            .as_deref()
+            .or_else(|| run.and_then(|r| r.started_at.as_deref())),
+        job.completed_at
+            .as_deref()
+            .or_else(|| run.and_then(|r| r.completed_at.as_deref())),
+    )
+}
+
 impl ProgressView {
     pub(super) fn clear(&mut self) {
+        let live_clocks = std::mem::take(&mut self.live_clocks);
         *self = Self {
             serial: self.serial,
+            live_clocks,
             ..Self::default()
         };
+    }
+
+    fn sync_live_clocks(
+        &mut self,
+        case: &str,
+        jobs: &[JobRecord],
+        now_inst: Instant,
+        now_utc: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        let mut active_ids: HashSet<&str> = HashSet::new();
+        let mut any_ticking = false;
+        for job in jobs {
+            if job.case_id != case {
+                continue;
+            }
+            let run_ms = self
+                .data
+                .as_ref()
+                .and_then(|s| s.run_for(&job.id))
+                .map_or(0, |r| r.elapsed_ms);
+            let raw_ms = run_ms.max(job.elapsed_ms);
+            let is_parent = job.parent_job_id.is_none();
+            let actively_ticking = job.status == "running"
+                && job.phase != "paused"
+                && !is_waiting_job(job)
+                && (is_parent || raw_ms > 0 || job.processed > 0);
+            if actively_ticking {
+                active_ids.insert(job.id.as_str());
+                any_ticking = true;
+                if let Some(entry) = self.live_clocks.get_mut(&job.id) {
+                    if entry.backend_ms != raw_ms {
+                        let prev_live = entry.live_ms(now_inst);
+                        if raw_ms < entry.backend_ms {
+                            // Job restarted/reset.
+                            entry.anchor_ms = raw_ms;
+                        } else {
+                            // Stay smoothly monotonic across 2s SQLite polls without backward flicker.
+                            entry.anchor_ms =
+                                raw_ms.max(prev_live.min(raw_ms.saturating_add(1_500)));
+                        }
+                        entry.backend_ms = raw_ms;
+                        entry.observed_at = now_inst;
+                    }
+                } else {
+                    let seed_ms = if raw_ms > 0 {
+                        raw_ms
+                    } else if is_parent {
+                        job_elapsed_seconds(job, now_utc)
+                            .unwrap_or(0)
+                            .saturating_mul(1_000)
+                    } else {
+                        0
+                    };
+                    self.live_clocks.insert(
+                        job.id.clone(),
+                        LiveClock {
+                            backend_ms: raw_ms,
+                            anchor_ms: seed_ms,
+                            observed_at: now_inst,
+                        },
+                    );
+                }
+            }
+        }
+        self.live_clocks
+            .retain(|id, _| active_ids.contains(id.as_str()));
+        any_ticking
     }
 
     fn begin(&mut self, case: &str, source: Option<&str>) -> Request {
@@ -940,6 +1053,11 @@ impl ProgressView {
                 cache.parent_count,
             )
         };
+        let now_inst = Instant::now();
+        let now_utc = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
+        if self.sync_live_clocks(case, jobs, now_inst, now_utc) {
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
         let Some(current_idx) = current_idx else {
             self.clear();
             return (None, None);
@@ -976,30 +1094,28 @@ impl ProgressView {
                         _ => super::theme::ACCENT,
                     };
                     ui.colored_label(color, display_status(&current.status, &current.phase));
-                    if let Some(ms) = effective_elapsed_ms(
-                        current.elapsed_ms,
-                        current.started_at.as_deref(),
-                        current.completed_at.as_deref(),
-                    ) {
-                        ui.label(
-                            egui::RichText::new(format_duration_ms(ms))
-                                .small()
-                                .color(super::theme::SECONDARY),
-                        )
-                        .on_hover_text("Active elapsed runtime (preserved across app restarts).");
-                    }
                     if active > 1 {
                         ui.small(format!("{active} active"));
                     }
-                    let now_utc = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
-                    if let Some(secs) = job_elapsed_seconds(current, now_utc) {
-                        let elapsed = format_elapsed_seconds(secs);
+                    let current_live_ms =
+                        live_elapsed_ms_for(&self.live_clocks, current, None, now_inst);
+                    let current_secs = current_live_ms
+                        .map(|ms| ms / 1_000)
+                        .or_else(|| job_elapsed_seconds(current, now_utc));
+                    if let Some(secs) = current_secs {
+                        let elapsed = if let Some(ms) = current_live_ms.filter(|&m| m < 10_000) {
+                            format_duration_ms(ms)
+                        } else {
+                            format_elapsed_seconds(secs)
+                        };
                         let is_live = matches!(current.status.as_str(), "running" | "queued");
                         if is_live {
                             ui.ctx().request_repaint_after(Duration::from_secs(1));
                         }
                         let timer_text = if is_live {
-                            if let Some(eta) = job_eta_seconds(current, now_utc) {
+                            if let Some(eta) =
+                                job_eta_seconds_with_elapsed(current, current_live_ms, now_utc)
+                            {
                                 format!(
                                     "Elapsed {elapsed} · ETA {}",
                                     format_elapsed_seconds(eta)
@@ -1018,7 +1134,7 @@ impl ProgressView {
                             )
                             .truncate(),
                         )
-                        .on_hover_text("Total elapsed time for this analysis run");
+                        .on_hover_text("Active elapsed runtime (preserved across app restarts)");
                     }
                     if ui.available_width() > 570. {
                         let name = source_label(sources, &current.data_source_id);
@@ -1243,23 +1359,26 @@ impl ProgressView {
                                     ui.label(text);
                                 }
                                 {
-                                    let now_utc = chrono::DateTime::<chrono::Utc>::from(
-                                        std::time::SystemTime::now(),
-                                    );
                                     let is_live =
                                         matches!(job.status.as_str(), "running" | "queued");
-                                    if let Some(ms) = effective_elapsed_ms(
-                                        job.elapsed_ms,
-                                        job.started_at.as_deref(),
-                                        job.completed_at.as_deref(),
-                                    ) {
+                                    let job_live_ms = live_elapsed_ms_for(
+                                        &self.live_clocks,
+                                        job,
+                                        None,
+                                        now_inst,
+                                    );
+                                    if let Some(ms) = job_live_ms {
                                         ui.label(
                                             egui::RichText::new(format_duration_ms(ms))
                                                 .small()
                                                 .color(super::theme::SECONDARY),
                                         );
                                         if is_live
-                                            && let Some(eta) = job_eta_seconds(job, now_utc)
+                                            && let Some(eta) = job_eta_seconds_with_elapsed(
+                                                job,
+                                                Some(ms),
+                                                now_utc,
+                                            )
                                         {
                                             ui.weak(format!(
                                                 "ETA {}",
@@ -1384,10 +1503,11 @@ impl ProgressView {
                                     &job.created_at,
                                     job.started_at.as_deref(),
                                     job.completed_at.as_deref(),
-                                    effective_elapsed_ms(
-                                        job.elapsed_ms,
-                                        job.started_at.as_deref(),
-                                        job.completed_at.as_deref(),
+                                    live_elapsed_ms_for(
+                                        &self.live_clocks,
+                                        job,
+                                        None,
+                                        now_inst,
                                     ),
                                 );
                             }
@@ -1497,6 +1617,12 @@ impl ProgressView {
                                                         .data
                                                         .as_ref()
                                                         .and_then(|s| s.run_for(&child.id));
+                                                    let child_live_ms = live_elapsed_ms_for(
+                                                        &self.live_clocks,
+                                                        child,
+                                                        run,
+                                                        now_inst,
+                                                    );
                                                     if let Some(row_action) = current_row_indexed(
                                                         ui,
                                                         case,
@@ -1507,6 +1633,7 @@ impl ProgressView {
                                                         tech_map.as_ref(),
                                                         src_map.as_ref(),
                                                         now_utc,
+                                                        child_live_ms,
                                                         i,
                                                         enabled,
                                                         can_retry,
@@ -1685,29 +1812,31 @@ impl ProgressView {
             let end = count.min(start + PAGE);
             let tech_map = (end - start > 8).then(|| build_technique_map(techniques));
             let src_map = (end - start > 8).then(|| build_source_map(sources));
+            let history_now = Instant::now();
             ui.vertical(|ui| {
                 for index in start..end {
                     if self.jobs_tab {
                         let job = &records.jobs[index];
-                        let elapsed = effective_elapsed_ms(
-                            job.elapsed_ms,
-                            job.started_at.as_deref(),
-                            job.completed_at.as_deref(),
-                        );
+                        let elapsed =
+                            live_elapsed_ms_for(&self.live_clocks, job, None, history_now);
                         egui::CollapsingHeader::new(summary_indexed(job.technique_id.as_deref(), techniques, tech_map.as_ref(), display_job_status(job), job.processed, job.total, job.warning_count, job.error.is_some(), elapsed))
                             .wrap_mode(egui::TextWrapMode::Wrap)
                             .id_salt((case, "job", &job.id)).show(ui, |ui| {
-                                job_details_indexed(ui, job, sources, src_map.as_ref());
+                                job_details_indexed(ui, job, sources, src_map.as_ref(), elapsed);
                             });
                     } else {
                         let run = &records.runs[index];
                         let job = snapshot.job_for(run);
                         let status = job.map_or(run.status.as_str(), display_job_status);
-                        let elapsed = effective_elapsed_ms(
-                            run.elapsed_ms.max(job.map_or(0, |j| j.elapsed_ms)),
-                            run.started_at.as_deref(),
-                            run.completed_at.as_deref(),
-                        );
+                        let elapsed = job
+                            .and_then(|j| live_elapsed_ms_for(&self.live_clocks, j, Some(run), history_now))
+                            .or_else(|| {
+                                effective_elapsed_ms(
+                                    run.elapsed_ms,
+                                    run.started_at.as_deref(),
+                                    run.completed_at.as_deref(),
+                                )
+                            });
                         egui::CollapsingHeader::new(summary_indexed(Some(&run.technique_id), techniques, tech_map.as_ref(), status, run.processed, job.and_then(|j| j.total), run.warning_count, run.error.is_some(), elapsed))
                             .wrap_mode(egui::TextWrapMode::Wrap)
                             .id_salt((case, "run", &run.id)).show(ui, |ui| {
@@ -1716,7 +1845,7 @@ impl ProgressView {
                                 times(ui, &run.created_at, run.started_at.as_deref(), run.completed_at.as_deref(), elapsed);
                                 diagnostics(ui, run.warning_count, &run.message, run.error.as_deref());
                                 ui.separator();
-                                if let Some(job) = job { job_details_indexed(ui, job, sources, src_map.as_ref()); }
+                                if let Some(job) = job { job_details_indexed(ui, job, sources, src_map.as_ref(), elapsed); }
                                 else { ui.label(format!("Matching job unavailable in this snapshot: {}", run.job_id)); }
                             });
                     }
@@ -1838,6 +1967,7 @@ fn current_row(
         None,
         None,
         now_utc,
+        None,
         index,
         true,
         true,
@@ -1855,6 +1985,7 @@ fn current_row_indexed(
     tech_map: Option<&HashMap<&str, &str>>,
     src_map: Option<&HashMap<&str, &str>>,
     now_utc: chrono::DateTime<chrono::Utc>,
+    live_elapsed_ms: Option<u64>,
     index: usize,
     enabled: bool,
     can_retry: bool,
@@ -1952,8 +2083,19 @@ fn current_row_indexed(
                     };
                     cell(ui, 136., &count_text, theme::SECONDARY);
                 }
+                let row_elapsed = live_elapsed_ms.or_else(|| {
+                    effective_elapsed_ms(
+                        run.map_or(0, |r| r.elapsed_ms).max(job.elapsed_ms),
+                        job.started_at
+                            .as_deref()
+                            .or_else(|| run.and_then(|r| r.started_at.as_deref())),
+                        job.completed_at
+                            .as_deref()
+                            .or_else(|| run.and_then(|r| r.completed_at.as_deref())),
+                    )
+                });
                 if width > 680. && status == "running" {
-                    let eta_text = match job_eta_seconds(job, now_utc) {
+                    let eta_text = match job_eta_seconds_with_elapsed(job, row_elapsed, now_utc) {
                         Some(secs) => format!("ETA {}", format_elapsed_seconds(secs)),
                         None => "ETA ...".to_owned(),
                     };
@@ -1966,15 +2108,6 @@ fn current_row_indexed(
                 };
                 cell(ui, 100., &findings, theme::SECONDARY);
                 if width > 680. {
-                    let row_elapsed = effective_elapsed_ms(
-                        run.map_or(0, |r| r.elapsed_ms).max(job.elapsed_ms),
-                        job.started_at
-                            .as_deref()
-                            .or_else(|| run.and_then(|r| r.started_at.as_deref())),
-                        job.completed_at
-                            .as_deref()
-                            .or_else(|| run.and_then(|r| r.completed_at.as_deref())),
-                    );
                     let elapsed_text = row_elapsed.map(format_duration_ms);
                     cell(
                         ui,
@@ -2015,7 +2148,7 @@ fn current_row_indexed(
                 }
             })
             .body(|ui| {
-                job_details_indexed(ui, job, sources, src_map);
+                job_details_indexed(ui, job, sources, src_map, live_elapsed_ms);
                 if let Some(r) = run {
                     diagnostics(ui, r.warning_count, &r.message, r.error.as_deref());
                 }
@@ -2135,6 +2268,7 @@ fn job_details_indexed(
     job: &JobRecord,
     sources: &[DataSourceRecord],
     src_map: Option<&HashMap<&str, &str>>,
+    live_elapsed_ms: Option<u64>,
 ) {
     ui.label(format!("Job: {} · {} · {}", job.id, job.status, job.phase));
     ui.small(format!(
@@ -2158,11 +2292,13 @@ fn job_details_indexed(
         &job.created_at,
         job.started_at.as_deref(),
         job.completed_at.as_deref(),
-        effective_elapsed_ms(
-            job.elapsed_ms,
-            job.started_at.as_deref(),
-            job.completed_at.as_deref(),
-        ),
+        live_elapsed_ms.or_else(|| {
+            effective_elapsed_ms(
+                job.elapsed_ms,
+                job.started_at.as_deref(),
+                job.completed_at.as_deref(),
+            )
+        }),
     );
     diagnostics(ui, job.warning_count, &job.message, job.error.as_deref());
 }
@@ -3113,5 +3249,78 @@ mod tests {
         job.elapsed_ms = 10_000;
         assert_eq!(job_elapsed_seconds(&job, now), Some(10));
         assert_eq!(job_eta_seconds(&job, now), Some(240));
+    }
+
+    #[test]
+    fn live_clocks_tick_running_parent_and_active_children_in_real_time() {
+        let now_utc = chrono::DateTime::parse_from_rfc3339("2026-01-15T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let t0 = Instant::now();
+        let mut parent = fixture().jobs.pop().unwrap();
+        parent.id = "parent-live".into();
+        parent.case_id = "case".into();
+        parent.parent_job_id = None;
+        parent.status = "running".into();
+        parent.phase = "techniques".into();
+        parent.elapsed_ms = 12_000;
+
+        let mut active_child = parent.clone();
+        active_child.id = "child-active".into();
+        active_child.parent_job_id = Some("parent-live".into());
+        active_child.processed = 25;
+        active_child.elapsed_ms = 5_000;
+
+        let mut idle_bucket_child = parent.clone();
+        idle_bucket_child.id = "child-idle".into();
+        idle_bucket_child.parent_job_id = Some("parent-live".into());
+        idle_bucket_child.processed = 0;
+        idle_bucket_child.elapsed_ms = 0;
+
+        let mut waiting_child = parent.clone();
+        waiting_child.id = "child-wait".into();
+        waiting_child.parent_job_id = Some("parent-live".into());
+        waiting_child.phase = "waiting-upstream".into();
+        waiting_child.processed = 2;
+        waiting_child.elapsed_ms = 3_000;
+
+        let jobs = vec![
+            parent.clone(),
+            active_child.clone(),
+            idle_bucket_child.clone(),
+            waiting_child.clone(),
+        ];
+
+        let mut view = ProgressView::default();
+        assert!(view.sync_live_clocks("case", &jobs, t0, now_utc));
+        let t3 = t0 + Duration::from_secs(3);
+        // Even before the next SQLite poll, running parent and active child tick +3s.
+        assert_eq!(
+            live_elapsed_ms_for(&view.live_clocks, &parent, None, t3),
+            Some(15_000)
+        );
+        assert_eq!(
+            live_elapsed_ms_for(&view.live_clocks, &active_child, None, t3),
+            Some(8_000)
+        );
+        // Idle-bucket child (0 processed, 0 elapsed) and waiting child do NOT tick.
+        assert_eq!(
+            live_elapsed_ms_for(&view.live_clocks, &idle_bucket_child, None, t3),
+            None
+        );
+        assert_eq!(
+            live_elapsed_ms_for(&view.live_clocks, &waiting_child, None, t3),
+            Some(3_000)
+        );
+
+        // When backend reports 14_500ms at t3 (500ms behind the UI's 15_000ms),
+        // clock stays smoothly monotonic at 15_000ms instead of jumping backwards.
+        let mut updated_jobs = jobs;
+        updated_jobs[0].elapsed_ms = 14_500;
+        assert!(view.sync_live_clocks("case", &updated_jobs, t3, now_utc));
+        assert_eq!(
+            live_elapsed_ms_for(&view.live_clocks, &updated_jobs[0], None, t3),
+            Some(15_000)
+        );
     }
 }

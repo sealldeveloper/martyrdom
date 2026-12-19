@@ -1550,6 +1550,50 @@ impl IngestService {
             job.elapsed_ms = parent_base_elapsed_ms
                 .saturating_add(parent_session_started.elapsed().as_millis() as u64);
         };
+        struct ParentElapsedHeartbeat {
+            stop: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+            handle: Option<thread::JoinHandle<()>>,
+        }
+        impl Drop for ParentElapsedHeartbeat {
+            fn drop(&mut self) {
+                {
+                    let mut stopped = self.stop.0.lock().unwrap_or_else(|e| e.into_inner());
+                    *stopped = true;
+                }
+                self.stop.1.notify_all();
+                if let Some(handle) = self.handle.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
+        let start_parent_heartbeat = |control: Arc<dyn crate::control::ControlStore>,
+                                      job_id: String,
+                                      base_ms: u64,
+                                      started_at: Instant|
+         -> ParentElapsedHeartbeat {
+            let stop = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+            let stop_c = stop.clone();
+            let handle = thread::Builder::new()
+                .name("parent-elapsed".into())
+                .spawn(move || {
+                    let mut guard = stop_c.0.lock().unwrap_or_else(|e| e.into_inner());
+                    while !*guard {
+                        let (g, _) = stop_c
+                            .1
+                            .wait_timeout(guard, Duration::from_secs(1))
+                            .unwrap_or_else(|e| e.into_inner());
+                        guard = g;
+                        if *guard {
+                            break;
+                        }
+                        let elapsed =
+                            base_ms.saturating_add(started_at.elapsed().as_millis() as u64);
+                        let _ = control.update_job_elapsed(&job_id, elapsed);
+                    }
+                })
+                .ok();
+            ParentElapsedHeartbeat { stop, handle }
+        };
         if self.analysis_cancelled(&job.id) {
             refresh_parent_elapsed(&mut job);
             self.mark_analysis_cancelled(job, techniques, ANALYSIS_CANCELLED);
@@ -1609,6 +1653,12 @@ impl IngestService {
         refresh_parent_elapsed(&mut job);
         self.control.update_job(&job)?;
         self.publish_nonfatal(&job.case_id, "job.updated", &job);
+        let _parent_heartbeat = start_parent_heartbeat(
+            self.control.clone(),
+            job.id.clone(),
+            parent_base_elapsed_ms,
+            parent_session_started,
+        );
 
         let outcome = if active_techniques.is_empty() {
             TechniqueOutcome::default()
@@ -1684,6 +1734,7 @@ impl IngestService {
             }
         };
 
+        drop(_parent_heartbeat);
         for (orig_idx, updated) in active_indices.into_iter().zip(active_techniques.into_iter()) {
             techniques[orig_idx] = updated;
         }

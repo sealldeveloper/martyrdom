@@ -271,6 +271,9 @@ pub trait ControlStore: Send + Sync {
     fn get_source(&self, case_id: &str, id: &str) -> AppResult<Option<DataSourceRecord>>;
     fn create_job(&self, record: &JobRecord) -> AppResult<()>;
     fn update_job(&self, record: &JobRecord) -> AppResult<()>;
+    /// Advances `elapsed_ms` monotonically for a currently running job without
+    /// modifying status, phase, processed counts, or messages.
+    fn update_job_elapsed(&self, job_id: &str, elapsed_ms: u64) -> AppResult<()>;
     /// Applies a file-batch receipt, advances job progress, and creates the
     /// durable batch event in one SQLite transaction.
     fn apply_file_batch_receipt(
@@ -1332,6 +1335,16 @@ impl ControlStore for SqliteControlStore {
 
     fn update_job(&self, record: &JobRecord) -> AppResult<()> {
         self.with_connection(|connection| update_job_in_connection(connection, record))
+    }
+
+    fn update_job_elapsed(&self, job_id: &str, elapsed_ms: u64) -> AppResult<()> {
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "UPDATE jobs SET elapsed_ms = MAX(elapsed_ms, ?2) WHERE id = ?1 AND status = 'running'",
+            )?;
+            statement.execute(params![job_id, elapsed_ms as i64])?;
+            Ok(())
+        })
     }
 
     fn apply_file_batch_receipt(
