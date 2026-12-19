@@ -2047,18 +2047,9 @@ pub(crate) fn cancel_technique_job_command(
         .control
         .get_job(case_id, source_id, job_id)?
         .ok_or_else(|| AppError::NotFound("technique job".into()))?;
-    let Some(root_id) = job.parent_job_id.as_deref() else {
+    if job.parent_job_id.is_none() || job.technique_id.is_none() {
         return Err(AppError::BadRequest(
             "use analysis cancellation to cancel a parent analysis run".into(),
-        ));
-    };
-    if state
-        .control
-        .get_analysis_plan(case_id, source_id, root_id)?
-        .is_none()
-    {
-        return Err(AppError::Conflict(
-            "source-ingest jobs cannot be cancelled through technique actions".into(),
         ));
     }
     if matches!(
@@ -2093,18 +2084,9 @@ pub(crate) fn defer_technique_job_command(
         .control
         .get_job(case_id, source_id, job_id)?
         .ok_or_else(|| AppError::NotFound("technique job".into()))?;
-    let Some(root_id) = job.parent_job_id.as_deref() else {
+    if job.parent_job_id.is_none() || job.technique_id.is_none() {
         return Err(AppError::BadRequest(
             "only individual technique jobs can be deferred in the queue".into(),
-        ));
-    };
-    if state
-        .control
-        .get_analysis_plan(case_id, source_id, root_id)?
-        .is_none()
-    {
-        return Err(AppError::Conflict(
-            "source-ingest jobs cannot be deferred in the queue".into(),
         ));
     }
     if !matches!(job.status.as_str(), "queued" | "running") {

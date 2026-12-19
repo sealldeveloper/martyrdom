@@ -2753,11 +2753,19 @@ mod tests {
             });
         });
         output.textures_delta.clear();
+        let mut cancel_pos = None;
         let texts: Vec<&str> = output
             .shapes
             .iter()
             .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(t) => Some(t.galley.text()),
+                egui::Shape::Text(t) => {
+                    let text = t.galley.text();
+                    if text == "Cancel technique" {
+                        let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                        cancel_pos = Some(rect.center());
+                    }
+                    Some(text)
+                }
                 _ => None,
             })
             .collect();
@@ -2768,6 +2776,50 @@ mod tests {
         assert!(
             texts.contains(&"Cancel technique"),
             "missing Cancel technique in {texts:?}"
+        );
+        let cancel_pos = cancel_pos.expect("Cancel technique label position");
+        let mut press_cancel = input.clone();
+        press_cancel.time = Some(0.4);
+        press_cancel.events.push(egui::Event::PointerMoved(cancel_pos));
+        press_cancel.events.push(egui::Event::PointerButton {
+            pos: cancel_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut out_press = ctx.run_ui(press_cancel, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = current_row(ui, &child, None, &[], &[source.clone()], 0);
+            });
+        });
+        out_press.textures_delta.clear();
+        let mut release_cancel = input.clone();
+        release_cancel.time = Some(0.5);
+        release_cancel.events.push(egui::Event::PointerMoved(cancel_pos));
+        release_cancel.events.push(egui::Event::PointerButton {
+            pos: cancel_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut clicked_action = None;
+        let mut out_release = ctx.run_ui(release_cancel, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                clicked_action = current_row(ui, &child, None, &[], &[source.clone()], 0);
+            });
+        });
+        out_release.textures_delta.clear();
+        assert!(
+            matches!(
+                clicked_action,
+                Some(DockAction::Command(crate::Command::CancelTechnique {
+                    ref case_id,
+                    ref source_id,
+                    ref job_id,
+                })) if case_id == "c" && source_id == "s" && job_id == "child-run"
+            ),
+            "expected CancelTechnique action on click (got_action={})",
+            clicked_action.is_some()
         );
     }
 

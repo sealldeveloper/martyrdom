@@ -5647,56 +5647,62 @@ impl Desktop {
                         }
                     }
                 }
-                Event::AnalysisStarted { case_id, result }
-                    if self.active_case.as_deref() == Some(&case_id) => {
+                Event::AnalysisStarted { case_id, result } => {
                     self.analysis_busy = false;
-                    match result {
-                        Ok(run) => {
-                            if self.sources.iter().any(|s| s.id == run.job.data_source_id && s.kind == "memory-dump") {
-                                self.pending_filesystems.insert((case_id.clone(), run.job.data_source_id.clone()));
+                    if self.active_case.as_deref() == Some(&case_id) {
+                        match result {
+                            Ok(run) => {
+                                if self.sources.iter().any(|s| s.id == run.job.data_source_id && s.kind == "memory-dump") {
+                                    self.pending_filesystems.insert((case_id.clone(), run.job.data_source_id.clone()));
+                                }
+                                self.notice = Some(format!("Analysis queued: {} technique runs. Job {}", run.technique_runs.len(), run.job.id));
+                                self.dispatch(Command::OpenCase(case_id));
                             }
-                            self.notice = Some(format!("Analysis queued: {} technique runs. Job {}", run.technique_runs.len(), run.job.id));
-                            self.dispatch(Command::OpenCase(case_id));
+                            Err(error) => self.error = Some(error),
                         }
-                        Err(error) => self.error = Some(error),
                     }
                 }
-                Event::AnalysisCancelled { case_id, result }
-                    if self.active_case.as_deref() == Some(&case_id) => {
+                Event::AnalysisCancelled { case_id, result } => {
                     self.analysis_busy = false;
-                    match result {
-                        Ok(action) => {
-                            self.notice = Some(format!("Cancellation requested or job already terminal: {}. Refresh to confirm final status.", action.job.id));
-                            self.dispatch(Command::OpenCase(case_id));
+                    if self.active_case.as_deref() == Some(&case_id) {
+                        match result {
+                            Ok(action) => {
+                                self.notice = Some(format!("Cancellation requested or job already terminal: {}. Refresh to confirm final status.", action.job.id));
+                                self.dispatch(Command::OpenCase(case_id));
+                            }
+                            Err(error) => self.error = Some(error),
                         }
-                        Err(error) => self.error = Some(error),
                     }
                 }
                 Event::TechniqueAction {
                     case_id,
                     message,
                     result,
-                } if self.active_case.as_deref() == Some(&case_id) => {
-                    match result {
-                        Ok(_) => {
-                            self.notice = Some(message.into());
-                            self.dispatch(Command::OpenCase(case_id));
+                } => {
+                    self.analysis_busy = false;
+                    if self.active_case.as_deref() == Some(&case_id) {
+                        match result {
+                            Ok(_) => {
+                                self.notice = Some(message.into());
+                                self.dispatch(Command::OpenCase(case_id));
+                            }
+                            Err(error) => self.error = Some(error),
                         }
-                        Err(error) => self.error = Some(error),
                     }
                 }
-                Event::AnalysisRetried { case_id, result }
-                    if self.active_case.as_deref() == Some(&case_id) => {
+                Event::AnalysisRetried { case_id, result } => {
                     self.analysis_busy = false;
-                    match result {
-                        Ok(run) => {
-                            if self.sources.iter().any(|s| s.id == run.job.data_source_id && s.kind == "memory-dump") {
-                                self.pending_filesystems.insert((case_id.clone(), run.job.data_source_id.clone()));
+                    if self.active_case.as_deref() == Some(&case_id) {
+                        match result {
+                            Ok(run) => {
+                                if self.sources.iter().any(|s| s.id == run.job.data_source_id && s.kind == "memory-dump") {
+                                    self.pending_filesystems.insert((case_id.clone(), run.job.data_source_id.clone()));
+                                }
+                                self.notice = Some(format!("Analysis retry queued as a new job: {}", run.job.id));
+                                self.dispatch(Command::OpenCase(case_id));
                             }
-                            self.notice = Some(format!("Analysis retry queued as a new job: {}", run.job.id));
-                            self.dispatch(Command::OpenCase(case_id));
+                            Err(error) => self.error = Some(error),
                         }
-                        Err(error) => self.error = Some(error),
                     }
                 }
                 Event::CaseUpdated { case_id, result } => match result {
