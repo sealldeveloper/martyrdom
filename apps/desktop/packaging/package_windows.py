@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and smoke-test a per-user Windows installer alongside the portable ZIP."""
+"""Build and smoke-test a Windows installer (per-user default, selectable install directory) alongside the portable ZIP."""
 import argparse
 import hashlib
 import json
@@ -31,9 +31,13 @@ AppId=org.martyrdom.Martyrdom.{arch}
 AppName=Martyrdom
 AppVersion={version}
 AppPublisher=Martyrdom contributors
-DefaultDirName={{localappdata}}\\Programs\\Martyrdom-{arch}
+DefaultDirName={{autopf}}\\Martyrdom-{arch}
 DefaultGroupName=Martyrdom ({arch})
 PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=commandline dialog
+DisableDirPage=no
+AlwaysShowDirOnReadyPage=yes
+AppendDefaultDirName=yes
 ArchitecturesAllowed={architecture}
 ArchitecturesInstallIn64BitMode={architecture}
 OutputDir={quoted(dist)}

@@ -13,7 +13,12 @@ class WindowsInstallerTests(unittest.TestCase):
 
     def test_installs_full_bundle_and_shortcuts_with_canonical_icon(self):
         text = self.script()
-        for fragment in ('PrivilegesRequired=lowest', 'recursesubdirs createallsubdirs',
+        for fragment in ('PrivilegesRequired=lowest',
+                         'PrivilegesRequiredOverridesAllowed=commandline dialog',
+                         'DisableDirPage=no',
+                         'AlwaysShowDirOnReadyPage=yes',
+                         'AppendDefaultDirName=yes',
+                         'recursesubdirs createallsubdirs',
                          'UninstallDisplayIcon={app}\\martyrdom-desktop.exe',
                          'SetupIconFile=', 'IconFilename: "{app}\\martyrdom-desktop.exe"',
                          'Tasks: desktopicon', 'postinstall skipifsilent',
@@ -26,7 +31,17 @@ class WindowsInstallerTests(unittest.TestCase):
             self.assertIn(f'ArchitecturesAllowed={architecture}\n', text)
             self.assertIn(f'ArchitecturesInstallIn64BitMode={architecture}\n', text)
             self.assertIn(f'AppId=org.martyrdom.Martyrdom.{arch}\n', text)
-            self.assertIn(f'Programs\\Martyrdom-{arch}\n', text)
+            self.assertIn(f'DefaultDirName={{autopf}}\\Martyrdom-{arch}\n', text)
+
+    def test_always_allows_choosing_install_directory(self):
+        text = self.script()
+        self.assertIn('DisableDirPage=no\n', text)
+        self.assertIn('AlwaysShowDirOnReadyPage=yes\n', text)
+        self.assertIn('AppendDefaultDirName=yes\n', text)
+        self.assertIn('PrivilegesRequiredOverridesAllowed=commandline dialog\n', text)
+        self.assertNotIn('DisableDirPage=yes', text)
+        self.assertNotIn('DisableDirPage=auto', text)
+        self.assertNotIn('{localappdata}', text)
 
     def test_rejects_invalid_directive_values(self):
         for arch, version in (('arm', '1.0.0'), ('x86_64', '1.0.0\nAppName=Other')):
