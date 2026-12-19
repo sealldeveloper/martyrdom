@@ -35,7 +35,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
@@ -98,6 +98,175 @@ const DEFAULT_SHARD_WORKERS: usize = 4;
 const IMAGE_EXTRACT_CONCURRENCY: usize = 8;
 const STREAM_WINDOW_DIRECTORY: usize = 256;
 const STREAM_WINDOW_IMAGE: usize = 256;
+
+use crate::image_content::ImageStreamKey;
+
+const HARDLINK_MEM_CACHE_MAX_ENTRIES: usize = 256;
+const HARDLINK_MEM_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
+const HARDLINK_STAGE_MAP_PRUNE_THRESHOLD: usize = 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct InMemoryStreamCacheKey {
+    stream: ImageStreamKey,
+    max_bytes: Option<u64>,
+    capture_prefix_len: usize,
+    md5: bool,
+    sha1: bool,
+    sha256: bool,
+}
+
+#[derive(Default)]
+struct InMemoryDedupCache {
+    map: HashMap<InMemoryStreamCacheKey, Arc<InMemoryStreamData>>,
+    order: VecDeque<(InMemoryStreamCacheKey, usize)>,
+    total_bytes: usize,
+}
+
+impl InMemoryDedupCache {
+    fn get(&self, key: &InMemoryStreamCacheKey) -> Option<Arc<InMemoryStreamData>> {
+        self.map.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: InMemoryStreamCacheKey, value: Arc<InMemoryStreamData>) {
+        if self.map.contains_key(&key) {
+            return;
+        }
+        let approx_bytes = value.prefix.len().max(256);
+        if approx_bytes > HARDLINK_MEM_CACHE_MAX_BYTES / 4 {
+            return;
+        }
+        while self.order.len() >= HARDLINK_MEM_CACHE_MAX_ENTRIES
+            || self.total_bytes.saturating_add(approx_bytes) > HARDLINK_MEM_CACHE_MAX_BYTES
+        {
+            let Some((old_key, old_bytes)) = self.order.pop_front() else {
+                break;
+            };
+            self.map.remove(&old_key);
+            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(approx_bytes);
+        self.map.insert(key.clone(), value);
+        self.order.push_back((key, approx_bytes));
+    }
+}
+
+enum StagedStreamSlot {
+    InFlight,
+    Ready(Weak<SharedStagedEntry>),
+}
+
+/// Coordinates physical NTFS stream deduplication across hard links within a
+/// single `run_shared_stream_wave`. Never holds strong `Arc<SharedStagedEntry>`
+/// references so `StagingWindow` permits can never be retained or exhausted.
+#[derive(Default)]
+struct HardlinkStreamDeduper {
+    in_memory: Mutex<InMemoryDedupCache>,
+    staged: Mutex<HashMap<(ImageStreamKey, Option<u64>), StagedStreamSlot>>,
+    staged_cv: Condvar,
+}
+
+enum StagedDedupClaim<'a> {
+    Reuse(Arc<SharedStagedEntry>),
+    Extract(StagedFlightGuard<'a>),
+}
+
+struct StagedFlightGuard<'a> {
+    deduper: &'a HardlinkStreamDeduper,
+    key: (ImageStreamKey, Option<u64>),
+    finished: bool,
+}
+
+impl<'a> StagedFlightGuard<'a> {
+    fn finish(mut self, entry: Weak<SharedStagedEntry>) {
+        let mut guard = self
+            .deduper
+            .staged
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.insert(self.key.clone(), StagedStreamSlot::Ready(entry));
+        if guard.len() > HARDLINK_STAGE_MAP_PRUNE_THRESHOLD {
+            guard.retain(|_, slot| match slot {
+                StagedStreamSlot::InFlight => true,
+                StagedStreamSlot::Ready(weak) => weak.strong_count() > 0,
+            });
+        }
+        self.finished = true;
+        self.deduper.staged_cv.notify_all();
+    }
+}
+
+impl Drop for StagedFlightGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            let mut guard = self
+                .deduper
+                .staged
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if matches!(guard.get(&self.key), Some(StagedStreamSlot::InFlight)) {
+                guard.remove(&self.key);
+            }
+            self.deduper.staged_cv.notify_all();
+        }
+    }
+}
+
+impl HardlinkStreamDeduper {
+    fn get_in_memory(&self, key: &InMemoryStreamCacheKey) -> Option<Arc<InMemoryStreamData>> {
+        self.in_memory
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+    }
+
+    fn put_in_memory(&self, key: InMemoryStreamCacheKey, value: Arc<InMemoryStreamData>) {
+        self.in_memory
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, value);
+    }
+
+    /// Claim ownership of extracting `(stream, max_prefix)` or wait for an
+    /// in-flight extraction of the exact same NTFS hard-linked stream.
+    /// Must be called BEFORE acquiring a `StagingWindow` permit.
+    fn claim_staged(
+        &self,
+        stream: ImageStreamKey,
+        max_prefix: Option<u64>,
+    ) -> StagedDedupClaim<'_> {
+        let key = (stream, max_prefix);
+        let mut guard = self.staged.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            match guard.get(&key) {
+                Some(StagedStreamSlot::InFlight) => {
+                    guard = self
+                        .staged_cv
+                        .wait(guard)
+                        .unwrap_or_else(|e| e.into_inner());
+                }
+                Some(StagedStreamSlot::Ready(weak)) => {
+                    if let Some(existing) = weak.upgrade() {
+                        return StagedDedupClaim::Reuse(existing);
+                    }
+                    guard.insert(key.clone(), StagedStreamSlot::InFlight);
+                    return StagedDedupClaim::Extract(StagedFlightGuard {
+                        deduper: self,
+                        key,
+                        finished: false,
+                    });
+                }
+                None => {
+                    guard.insert(key.clone(), StagedStreamSlot::InFlight);
+                    return StagedDedupClaim::Extract(StagedFlightGuard {
+                        deduper: self,
+                        key,
+                        finished: false,
+                    });
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionRoute {
@@ -318,6 +487,10 @@ impl Drop for SharedStagedEntry {
         }
         if let Some(dir) = self.stage_dir.take() {
             let t0 = Instant::now();
+            remove_staged_file(&self.staged_path);
+            for comp in &self.companions {
+                remove_staged_file(comp);
+            }
             let _ = fs::remove_dir_all(&dir);
             perf_metrics::add_cleanup(t0.elapsed().as_nanos() as u64);
         }
@@ -2814,6 +2987,16 @@ impl IngestService {
             let coord_ref = self;
             let cancel_probe_ref = &cancel_probe;
             let aborted_ref = &aborted;
+            let shared_image_session = if root.is_none() {
+                self.image_content
+                    .open_extract_session(&source.case_id, source)
+                    .ok()
+            } else {
+                None
+            };
+            let shared_image_session_ref = shared_image_session.as_ref();
+            let hardlink_deduper = HardlinkStreamDeduper::default();
+            let hardlink_deduper_ref = &hardlink_deduper;
 
             thread::scope(|fan_scope| {
                 for _ in 0..fanout_threads {
@@ -2876,6 +3059,22 @@ impl IngestService {
                                 None
                             };
 
+                            let stream_dedup_key = if root.is_none()
+                                && candidate.content_path.is_none()
+                            {
+                                shared_image_session_ref.and_then(|session| {
+                                    coord_ref.image_content.stream_dedup_key_with_session(
+                                        &source.case_id,
+                                        source,
+                                        session,
+                                        &candidate.file_id,
+                                        candidate.size,
+                                    )
+                                })
+                            } else {
+                                None
+                            };
+
                             let mut in_memory_entry: Option<Arc<InMemoryStreamData>> = None;
                             if root.is_none()
                                 && candidate.content_path.is_none()
@@ -2928,29 +3127,64 @@ impl IngestService {
                                 } else {
                                     Some(candidate.size.min(capture_prefix_len as u64))
                                 };
-                                let expected_stream_len =
-                                    max_bytes.map_or(candidate.size, |m| candidate.size.min(m));
-                                let mut collector = DirectMemoryCollector::new(
-                                    capture_prefix_len,
-                                    want_hash.then_some(hash_cfg).flatten(),
-                                );
-                                if let Ok(true) = coord_ref.image_content.try_stream_direct_to(
-                                    &source.case_id,
-                                    source,
-                                    &candidate.file_id,
-                                    candidate.size,
-                                    max_bytes,
-                                    &mut collector,
-                                ) && collector.total_written == expected_stream_len
+                                let mem_cache_key = stream_dedup_key.as_ref().map(|sk| {
+                                    InMemoryStreamCacheKey {
+                                        stream: sk.clone(),
+                                        max_bytes,
+                                        capture_prefix_len,
+                                        md5: want_hash && hash_cfg.is_some_and(|c| c.has_md5),
+                                        sha1: want_hash && hash_cfg.is_some_and(|c| c.has_sha1),
+                                        sha256: want_hash
+                                            && hash_cfg.is_some_and(|c| c.has_sha256),
+                                    }
+                                });
+                                if let Some(ref mk) = mem_cache_key
+                                    && let Some(cached) = hardlink_deduper_ref.get_in_memory(mk)
                                 {
-                                    perf_metrics::add_staging(
-                                        t0.elapsed().as_nanos() as u64,
-                                        0,
-                                        collector.total_written,
+                                    in_memory_entry = Some(cached);
+                                } else {
+                                    let expected_stream_len =
+                                        max_bytes.map_or(candidate.size, |m| candidate.size.min(m));
+                                    let mut collector = DirectMemoryCollector::new(
+                                        capture_prefix_len,
+                                        want_hash.then_some(hash_cfg).flatten(),
                                     );
-                                    in_memory_entry = Some(Arc::new(
-                                        collector.finish(candidate.size),
-                                    ));
+                                    let streamed = match shared_image_session_ref {
+                                        Some(session) => coord_ref
+                                            .image_content
+                                            .try_stream_direct_with_session(
+                                                &source.case_id,
+                                                source,
+                                                session,
+                                                &candidate.file_id,
+                                                candidate.size,
+                                                max_bytes,
+                                                &mut collector,
+                                            ),
+                                        None => coord_ref.image_content.try_stream_direct_to(
+                                            &source.case_id,
+                                            source,
+                                            &candidate.file_id,
+                                            candidate.size,
+                                            max_bytes,
+                                            &mut collector,
+                                        ),
+                                    };
+                                    if let Ok(true) = streamed
+                                        && collector.total_written == expected_stream_len
+                                    {
+                                        perf_metrics::add_staging(
+                                            t0.elapsed().as_nanos() as u64,
+                                            0,
+                                            collector.total_written,
+                                        );
+                                        let entry = Arc::new(collector.finish(candidate.size));
+                                        if let Some(mk) = mem_cache_key {
+                                            hardlink_deduper_ref
+                                                .put_in_memory(mk, Arc::clone(&entry));
+                                        }
+                                        in_memory_entry = Some(entry);
+                                    }
                                 }
                             }
 
@@ -3134,144 +3368,269 @@ impl IngestService {
                                         }))
                                     }
                                 } else {
-                                    // Disk-image source path: parallel shared single-pass extraction!
-                                    // Each matched image file is extracted ONCE (in-process direct
-                                    // EWF/Raw/NTFS reader with fallback to `icat`/AD1/ZIP) and fanned
-                                    // out to ALL matching persistent workers concurrently!
-                                    window_ref.acquire();
-                                    let t0 = Instant::now();
+                                    // Disk-image source path: parallel shared single-pass extraction
+                                    // with physical NTFS stream deduplication across hard links!
                                     let use_flat_mstage = !any_needs_companions
                                         && targets
                                             .iter()
                                             .all(|&s| slot_filename_agnostic_ref[s]);
-                                    let (fdir_opt, spath) = if use_flat_mstage {
-                                        (
-                                            None,
-                                            shared_stage_ref.join(format!("img-{fidx:06}.mstage")),
-                                        )
-                                    } else {
-                                        let fdir = shared_stage_ref.join(format!("img-{fidx:06}"));
-                                        if fs::create_dir_all(&fdir).is_err() {
-                                            window_ref.release();
-                                            continue;
-                                        }
-                                        let sname = safe_basename(&candidate.relative_path)
-                                            .unwrap_or_else(|_| "input.bin".into());
-                                        let spath = fdir.join(sname);
-                                        (Some(fdir), spath)
-                                    };
-                                    let mut companions = Vec::new();
-                                    let mut copied_bytes = 0u64;
-                                    let mut copied_files = 0u64;
-                                    let mat_size = max_prefix
-                                        .map_or(candidate.size, |l| candidate.size.min(l));
-
-                                    let ok = if let Some(content_path) = &candidate.content_path {
-                                        if max_prefix.is_some() {
-                                            stage_derived_prefix(
-                                                data_dir_ref,
-                                                source,
-                                                content_path,
-                                                candidate.size,
-                                                mat_size,
-                                                &spath,
-                                            )
-                                            .is_ok()
-                                        } else if let Ok((resolved, _)) =
-                                            validate_derived_content_path(
-                                                data_dir_ref,
-                                                source,
-                                                content_path,
-                                            )
-                                        {
-                                            fs::copy(&resolved, &spath).is_ok()
+                                    let dedup_claim = stream_dedup_key.as_ref().map(|sk| {
+                                        hardlink_deduper_ref.claim_staged(sk.clone(), max_prefix)
+                                    });
+                                    if let Some(StagedDedupClaim::Reuse(existing)) = dedup_claim {
+                                        if use_flat_mstage {
+                                            // Filename-agnostic hard link: reuse exact staged file
+                                            // with zero disk I/O, zero icat/EWF read, and zero extra permit!
+                                            Some(existing)
                                         } else {
-                                            false
-                                        }
-                                    } else {
-                                        let extracted = if max_prefix.is_some() {
-                                            coord_ref.image_content.extract_file_prefix(
-                                                &source.case_id,
-                                                source,
-                                                &candidate.file_id,
-                                                candidate.size,
-                                                mat_size as usize,
-                                                &spath,
-                                            )
-                                        } else {
-                                            coord_ref.image_content.extract_file(
-                                                &source.case_id,
-                                                source,
-                                                &candidate.file_id,
-                                                candidate.size,
-                                                &spath,
-                                            )
-                                        };
-                                        if extracted.is_ok()
-                                            && any_needs_companions
-                                            && let Some(ref fdir) = fdir_opt
-                                        {
-                                            if let Ok(img_comps) =
-                                                coord_ref.image_content.sqlite_companions(
-                                                    &source.case_id,
-                                                    source,
-                                                    &candidate.file_id,
-                                                )
-                                            {
-                                                for comp in img_comps {
-                                                    let ctarget = fdir.join(&comp.name);
-                                                    if coord_ref
-                                                        .image_content
-                                                        .extract_file(
-                                                            &source.case_id,
-                                                            source,
-                                                            &comp.file_id,
-                                                            comp.size,
-                                                            &ctarget,
-                                                        )
-                                                        .is_ok()
-                                                    {
-                                                        let _ = set_read_only(&ctarget);
-                                                        copied_bytes += comp.size;
-                                                        copied_files += 1;
-                                                        companions.push(ctarget);
+                                            window_ref.acquire();
+                                            let fdir =
+                                                shared_stage_ref.join(format!("img-{fidx:06}"));
+                                            let sname = safe_basename(&candidate.relative_path)
+                                                .unwrap_or_else(|_| "input.bin".into());
+                                            let spath = fdir.join(sname);
+                                            let linked = fs::create_dir_all(&fdir).is_ok()
+                                                && fs::hard_link(&existing.staged_path, &spath)
+                                                    .or_else(|_| {
+                                                        fs::copy(&existing.staged_path, &spath)
+                                                            .map(|_| ())
+                                                    })
+                                                    .is_ok();
+                                            if !linked {
+                                                let _ = fs::remove_dir_all(&fdir);
+                                                window_ref.release();
+                                                continue;
+                                            }
+                                            let mut companions = Vec::new();
+                                            if any_needs_companions {
+                                                if let Ok(img_comps) =
+                                                    coord_ref.image_content.sqlite_companions(
+                                                        &source.case_id,
+                                                        source,
+                                                        &candidate.file_id,
+                                                    )
+                                                {
+                                                    for comp in img_comps {
+                                                        let ctarget = fdir.join(&comp.name);
+                                                        let comp_res = match shared_image_session_ref
+                                                        {
+                                                            Some(session) => coord_ref
+                                                                .image_content
+                                                                .extract_file_with_session(
+                                                                    &source.case_id,
+                                                                    source,
+                                                                    session,
+                                                                    &comp.file_id,
+                                                                    comp.size,
+                                                                    &ctarget,
+                                                                ),
+                                                            None => {
+                                                                coord_ref.image_content.extract_file(
+                                                                    &source.case_id,
+                                                                    source,
+                                                                    &comp.file_id,
+                                                                    comp.size,
+                                                                    &ctarget,
+                                                                )
+                                                            }
+                                                        };
+                                                        if comp_res.is_ok() {
+                                                            let _ = set_read_only(&ctarget);
+                                                            companions.push(ctarget);
+                                                        }
                                                     }
                                                 }
                                             }
+                                            Some(Arc::new(SharedStagedEntry {
+                                                stage_dir: Some(fdir),
+                                                stage_file: None,
+                                                staged_path: spath,
+                                                companions,
+                                                permit: Some(window_ref.clone()),
+                                            }))
                                         }
-                                        extracted.is_ok()
-                                    };
-
-                                    if !ok {
-                                        if let Some(ref fdir) = fdir_opt {
-                                            let _ = fs::remove_dir_all(fdir);
+                                    } else {
+                                        let flight_guard = match dedup_claim {
+                                            Some(StagedDedupClaim::Extract(g)) => Some(g),
+                                            _ => None,
+                                        };
+                                        window_ref.acquire();
+                                        let t0 = Instant::now();
+                                        let (fdir_opt, spath) = if use_flat_mstage {
+                                            (
+                                                None,
+                                                shared_stage_ref
+                                                    .join(format!("img-{fidx:06}.mstage")),
+                                            )
                                         } else {
-                                            remove_staged_file(&spath);
+                                            let fdir =
+                                                shared_stage_ref.join(format!("img-{fidx:06}"));
+                                            if fs::create_dir_all(&fdir).is_err() {
+                                                window_ref.release();
+                                                continue;
+                                            }
+                                            let sname = safe_basename(&candidate.relative_path)
+                                                .unwrap_or_else(|_| "input.bin".into());
+                                            let spath = fdir.join(sname);
+                                            (Some(fdir), spath)
+                                        };
+                                        let mut companions = Vec::new();
+                                        let mut copied_bytes = 0u64;
+                                        let mut copied_files = 0u64;
+                                        let mat_size = max_prefix
+                                            .map_or(candidate.size, |l| candidate.size.min(l));
+
+                                        let ok = if let Some(content_path) = &candidate.content_path
+                                        {
+                                            if max_prefix.is_some() {
+                                                stage_derived_prefix(
+                                                    data_dir_ref,
+                                                    source,
+                                                    content_path,
+                                                    candidate.size,
+                                                    mat_size,
+                                                    &spath,
+                                                )
+                                                .is_ok()
+                                            } else if let Ok((resolved, _)) =
+                                                validate_derived_content_path(
+                                                    data_dir_ref,
+                                                    source,
+                                                    content_path,
+                                                )
+                                            {
+                                                fs::copy(&resolved, &spath).is_ok()
+                                            } else {
+                                                false
+                                            }
+                                        } else {
+                                            let extracted = match (
+                                                shared_image_session_ref,
+                                                max_prefix.is_some(),
+                                            ) {
+                                                (Some(session), true) => coord_ref
+                                                    .image_content
+                                                    .extract_file_prefix_with_session(
+                                                        &source.case_id,
+                                                        source,
+                                                        session,
+                                                        &candidate.file_id,
+                                                        candidate.size,
+                                                        mat_size as usize,
+                                                        &spath,
+                                                    ),
+                                                (Some(session), false) => coord_ref
+                                                    .image_content
+                                                    .extract_file_with_session(
+                                                        &source.case_id,
+                                                        source,
+                                                        session,
+                                                        &candidate.file_id,
+                                                        candidate.size,
+                                                        &spath,
+                                                    ),
+                                                (None, true) => {
+                                                    coord_ref.image_content.extract_file_prefix(
+                                                        &source.case_id,
+                                                        source,
+                                                        &candidate.file_id,
+                                                        candidate.size,
+                                                        mat_size as usize,
+                                                        &spath,
+                                                    )
+                                                }
+                                                (None, false) => {
+                                                    coord_ref.image_content.extract_file(
+                                                        &source.case_id,
+                                                        source,
+                                                        &candidate.file_id,
+                                                        candidate.size,
+                                                        &spath,
+                                                    )
+                                                }
+                                            };
+                                            if extracted.is_ok()
+                                                && any_needs_companions
+                                                && let Some(ref fdir) = fdir_opt
+                                            {
+                                                if let Ok(img_comps) =
+                                                    coord_ref.image_content.sqlite_companions(
+                                                        &source.case_id,
+                                                        source,
+                                                        &candidate.file_id,
+                                                    )
+                                                {
+                                                    for comp in img_comps {
+                                                        let ctarget = fdir.join(&comp.name);
+                                                        let comp_res = match shared_image_session_ref
+                                                        {
+                                                            Some(session) => coord_ref
+                                                                .image_content
+                                                                .extract_file_with_session(
+                                                                    &source.case_id,
+                                                                    source,
+                                                                    session,
+                                                                    &comp.file_id,
+                                                                    comp.size,
+                                                                    &ctarget,
+                                                                ),
+                                                            None => {
+                                                                coord_ref.image_content.extract_file(
+                                                                    &source.case_id,
+                                                                    source,
+                                                                    &comp.file_id,
+                                                                    comp.size,
+                                                                    &ctarget,
+                                                                )
+                                                            }
+                                                        };
+                                                        if comp_res.is_ok() {
+                                                            let _ = set_read_only(&ctarget);
+                                                            copied_bytes += comp.size;
+                                                            copied_files += 1;
+                                                            companions.push(ctarget);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            extracted.is_ok()
+                                        };
+
+                                        if !ok {
+                                            if let Some(ref fdir) = fdir_opt {
+                                                let _ = fs::remove_dir_all(fdir);
+                                            } else {
+                                                remove_staged_file(&spath);
+                                            }
+                                            window_ref.release();
+                                            continue;
                                         }
-                                        window_ref.release();
-                                        continue;
+                                        if !use_flat_mstage {
+                                            let _ = set_read_only(&spath);
+                                        }
+                                        copied_bytes += mat_size;
+                                        copied_files += 1;
+                                        perf_metrics::add_staging(
+                                            t0.elapsed().as_nanos() as u64,
+                                            copied_files,
+                                            copied_bytes,
+                                        );
+                                        let (stage_dir, stage_file) = match fdir_opt {
+                                            Some(fdir) => (Some(fdir), None),
+                                            None => (None, Some(spath.clone())),
+                                        };
+                                        let entry = Arc::new(SharedStagedEntry {
+                                            stage_dir,
+                                            stage_file,
+                                            staged_path: spath,
+                                            companions,
+                                            permit: Some(window_ref.clone()),
+                                        });
+                                        if let Some(guard) = flight_guard {
+                                            guard.finish(Arc::downgrade(&entry));
+                                        }
+                                        Some(entry)
                                     }
-                                    if !use_flat_mstage {
-                                        let _ = set_read_only(&spath);
-                                    }
-                                    copied_bytes += mat_size;
-                                    copied_files += 1;
-                                    perf_metrics::add_staging(
-                                        t0.elapsed().as_nanos() as u64,
-                                        copied_files,
-                                        copied_bytes,
-                                    );
-                                    let (stage_dir, stage_file) = match fdir_opt {
-                                        Some(fdir) => (Some(fdir), None),
-                                        None => (None, Some(spath.clone())),
-                                    };
-                                    Some(Arc::new(SharedStagedEntry {
-                                        stage_dir,
-                                        stage_file,
-                                        staged_path: spath,
-                                        companions,
-                                        permit: Some(window_ref.clone()),
-                                    }))
                                 };
 
                             if in_memory_entry.is_none() && shared_entry.is_none() {
@@ -4609,6 +4968,24 @@ impl IngestService {
                 .timeout_seconds
                 .clamp(1, 3_600),
         );
+
+        // Lazy-spawn the worker process on first actual input envelope.
+        // Avoids spawning dozens of idle worker processes and stdio threads
+        // for techniques/shards waiting behind earlier extension buckets or
+        // receiving zero inputs after cancellation/deferral.
+        let first_env = loop {
+            if self.technique_cancelled(technique) || self.is_shutting_down() {
+                return Err(AppError::Unavailable(ANALYSIS_CANCELLED.into()));
+            }
+            match input_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(env) => break env,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Ok(TechniqueOutcome::default());
+                }
+            }
+        };
+
         let started = Instant::now();
         let last_activity_ms = Arc::new(AtomicU64::new(0));
 
@@ -4736,14 +5113,19 @@ impl IngestService {
                                 },
                             )
                         };
+                    let mut first_pending = Some(first_env);
                     loop {
                         if io_writer.stopped.load(Ordering::Acquire) {
                             return Ok(());
                         }
-                        let env = match input_rx.recv_timeout(Duration::from_millis(50)) {
-                            Ok(env) => env,
-                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        let env = if let Some(first) = first_pending.take() {
+                            first
+                        } else {
+                            match input_rx.recv_timeout(Duration::from_millis(50)) {
+                                Ok(env) => env,
+                                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
                         };
                         write_one(env, &mut writer)?;
                         let mut burst = 1usize;
@@ -5795,5 +6177,57 @@ for line in sys.stdin:
         let persisted = jobs.iter().find(|j| j.id == job.id).unwrap();
         assert_eq!(persisted.processed, 200);
         assert_eq!(persisted.warning_count, 3);
+    }
+
+    #[test]
+    fn hardlink_stream_deduper_coalesces_concurrent_extractors_and_recovers_on_drop() {
+        let deduper = Arc::new(HardlinkStreamDeduper::default());
+        let key = ImageStreamKey {
+            fs_offset_sectors: 239616,
+            address: "300411-128-21".into(),
+            slack: false,
+            expected_size: 390,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let staged_path = temp.path().join("img-000001.mstage");
+        std::fs::write(&staged_path, b"payload").unwrap();
+
+        // Thread 1 claims extraction; thread 2 waits on the in-flight slot and then reuses the Arc!
+        let claim1 = deduper.claim_staged(key.clone(), None);
+        let guard1 = match claim1 {
+            StagedDedupClaim::Extract(g) => g,
+            StagedDedupClaim::Reuse(_) => panic!("first caller must extract"),
+        };
+
+        let deduper2 = Arc::clone(&deduper);
+        let key2 = key.clone();
+        let waiter = thread::spawn(move || match deduper2.claim_staged(key2, None) {
+            StagedDedupClaim::Reuse(entry) => entry.staged_path.clone(),
+            StagedDedupClaim::Extract(_) => panic!("second caller should reuse in-flight entry"),
+        });
+
+        thread::sleep(Duration::from_millis(25));
+        let entry = Arc::new(SharedStagedEntry {
+            stage_dir: None,
+            stage_file: Some(staged_path.clone()),
+            staged_path: staged_path.clone(),
+            companions: Vec::new(),
+            permit: None,
+        });
+        guard1.finish(Arc::downgrade(&entry));
+        assert_eq!(waiter.join().unwrap(), staged_path);
+
+        // Once the Arc drops, Weak cannot upgrade, so a subsequent caller cleanly re-extracts
+        // (and dropping an unfinished guard must wake up/clean up the InFlight slot).
+        drop(entry);
+        let claim3 = deduper.claim_staged(key.clone(), None);
+        match claim3 {
+            StagedDedupClaim::Extract(g) => drop(g), // simulate failed extraction
+            StagedDedupClaim::Reuse(_) => panic!("dropped entry must not stay cached"),
+        }
+        assert!(matches!(
+            deduper.claim_staged(key, None),
+            StagedDedupClaim::Extract(_)
+        ));
     }
 }

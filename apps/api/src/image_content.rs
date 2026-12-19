@@ -47,9 +47,22 @@ struct TskInvocation {
     sector_size: u64,
     filesystem_offset_sectors: u64,
     address: String,
+    stream_name: Option<String>,
     slack: bool,
     recover_deleted: bool,
     output_prefix_bytes: u64,
+}
+
+/// Physical stream identity inside a disk image for hard-link deduplication.
+/// Distinct `tsk_files.obj_id` rows that point to the exact same NTFS inode +
+/// attribute stream (e.g. WindowsApps/WinSxS files with 2..13+ hard links)
+/// produce identical `ImageStreamKey`s and identical byte content.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ImageStreamKey {
+    pub fs_offset_sectors: u64,
+    pub address: String,
+    pub slack: bool,
+    pub expected_size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1641,6 +1654,7 @@ impl TskImageContentReader {
                 spec.tsk_image_type,
                 fs_offset,
                 &invocation.address,
+                invocation.stream_name.as_deref(),
                 invocation.slack,
                 invocation.recover_deleted,
                 invocation.output_prefix_bytes,
@@ -1829,6 +1843,7 @@ impl TskImageContentReader {
                     spec.tsk_image_type,
                     fs_offset,
                     &invocation.address,
+                    invocation.stream_name.as_deref(),
                     invocation.slack,
                     invocation.recover_deleted,
                     invocation.output_prefix_bytes,
@@ -1875,6 +1890,40 @@ impl TskImageContentReader {
     /// Returns `Ok(true)` if the bytes were streamed directly, or `Ok(false)` if
     /// the source format or file attributes require falling back to standard
     /// staged extraction (`icat`, AD1, ZIP, BitLocker, compressed/encrypted NTFS).
+    /// Returns the physical NTFS/TSK stream identity for hard-link deduplication,
+    /// or `None` for BitLocker/AD1/ZIP/non-TSK locators.
+    pub(crate) fn stream_dedup_key_with_session(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        session: &ImageExtractSession,
+        file_id: &str,
+        expected_size: u64,
+    ) -> Option<ImageStreamKey> {
+        if source.case_id != case_id {
+            return None;
+        }
+        if crate::bitlocker::decoded_object_id(&source.id, file_id).is_some() {
+            return None;
+        }
+        if crate::image::is_ad1(&session.spec.primary)
+            || crate::image::is_zip(&session.spec.primary)
+        {
+            return None;
+        }
+        let locator = parse_image_locator(&source.id, file_id).ok()?;
+        let connection = self.catalog_pool.checkout(&session.catalog_path).ok()?;
+        let invocation =
+            load_locator_invocation_with_connection(&connection, &locator, expected_size).ok()?;
+        drop(connection);
+        Some(ImageStreamKey {
+            fs_offset_sectors: invocation.filesystem_offset_sectors,
+            address: invocation.address,
+            slack: invocation.slack,
+            expected_size,
+        })
+    }
+
     pub fn try_stream_direct_to<W: Write>(
         &self,
         case_id: &str,
@@ -1883,6 +1932,41 @@ impl TskImageContentReader {
         expected_size: u64,
         max_bytes: Option<u64>,
         writer: &mut W,
+    ) -> AppResult<bool> {
+        self.try_stream_direct_inner(case_id, source, file_id, expected_size, max_bytes, writer, None)
+    }
+
+    pub fn try_stream_direct_with_session<W: Write>(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        session: &ImageExtractSession,
+        file_id: &str,
+        expected_size: u64,
+        max_bytes: Option<u64>,
+        writer: &mut W,
+    ) -> AppResult<bool> {
+        self.try_stream_direct_inner(
+            case_id,
+            source,
+            file_id,
+            expected_size,
+            max_bytes,
+            writer,
+            Some(session),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_stream_direct_inner<W: Write>(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+        expected_size: u64,
+        max_bytes: Option<u64>,
+        writer: &mut W,
+        session: Option<&ImageExtractSession>,
     ) -> AppResult<bool> {
         if source.case_id != case_id {
             return Err(AppError::NotFound("data source".into()));
@@ -1894,12 +1978,25 @@ impl TskImageContentReader {
             return Ok(false);
         };
         let locator = parse_image_locator(&source.id, file_id)?;
-        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
-        let spec = self.resolve_image_for_read(source)?;
-        if crate::image::is_ad1(&spec.primary) || crate::image::is_zip(&spec.primary) {
+        let (catalog_ref, spec_ref);
+        let owned_catalog;
+        let owned_spec;
+        match session {
+            Some(session) => {
+                catalog_ref = &session.catalog_path;
+                spec_ref = &session.spec;
+            }
+            None => {
+                owned_catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+                owned_spec = self.resolve_image_for_read(source)?;
+                catalog_ref = &owned_catalog;
+                spec_ref = &owned_spec;
+            }
+        }
+        if crate::image::is_ad1(&spec_ref.primary) || crate::image::is_zip(&spec_ref.primary) {
             return Ok(false);
         }
-        let connection = self.catalog_pool.checkout(&catalog)?;
+        let connection = self.catalog_pool.checkout(catalog_ref)?;
         let invocation =
             load_locator_invocation_with_connection(&connection, &locator, expected_size)?;
         drop(connection);
@@ -1914,10 +2011,11 @@ impl TskImageContentReader {
             return Ok(false);
         };
         cache.try_stream_to(
-            &spec.segments,
-            spec.tsk_image_type,
+            &spec_ref.segments,
+            spec_ref.tsk_image_type,
             fs_offset,
             &invocation.address,
+            invocation.stream_name.as_deref(),
             invocation.slack,
             invocation.recover_deleted,
             invocation.output_prefix_bytes,
@@ -2063,6 +2161,7 @@ impl TskImageContentReader {
                     spec.tsk_image_type,
                     fs_offset,
                     &invocation.address,
+                    invocation.stream_name.as_deref(),
                     invocation.slack,
                     invocation.recover_deleted,
                     invocation.output_prefix_bytes,
@@ -4060,6 +4159,7 @@ fn deleted_candidate_invocation(candidate: &DeletedFileCandidate) -> AppResult<T
         sector_size: candidate.sector_size,
         filesystem_offset_sectors: candidate.filesystem_offset_sectors,
         address,
+        stream_name: None,
         slack: false,
         recover_deleted: true,
         output_prefix_bytes: 0,
@@ -8199,6 +8299,7 @@ fn prefilter_ntfs_efs_via_mft(
             sector_size,
             filesystem_offset_sectors: fs_offset / sector_size,
             address: format!("0-128-{attr_id}"),
+            stream_name: Some(String::new()),
             slack: false,
             recover_deleted: false,
             output_prefix_bytes: 0,
@@ -9171,6 +9272,7 @@ fn load_ntfs_efs_stream_invocation_with_connection(
         sector_size,
         filesystem_offset_sectors: filesystem_offset / sector_size,
         address: format!("{metadata_address}-256-{attribute_id}"),
+        stream_name: Some("$EFS".into()),
         slack: false,
         recover_deleted: false,
         output_prefix_bytes: 0,
@@ -9252,6 +9354,7 @@ fn load_ntfs_stream_invocation_with_connection(
         sector_size,
         filesystem_offset_sectors: filesystem_offset / sector_size,
         address: format!("{metadata_address}-{attribute_type}-{attribute_id}"),
+        stream_name: Some("$J".into()),
         slack: false,
         recover_deleted: false,
         output_prefix_bytes: 0,
@@ -9269,7 +9372,8 @@ const LOAD_INVOCATION_SQL: &str = "SELECT f.fs_obj_id, f.attr_type, f.attr_id, f
           AND COALESCE(base.attr_type,-1)=COALESCE(f.attr_type,-1) \
           AND COALESCE(base.attr_id,-1)=COALESCE(f.attr_id,-1) \
         ORDER BY base.obj_id LIMIT 1) \
-     ELSE NULL END \
+     ELSE NULL END, \
+     CAST(COALESCE(f.name,'') AS BLOB) \
      FROM tsk_files f \
      LEFT JOIN tsk_fs_info fs ON fs.obj_id=f.fs_obj_id \
      LEFT JOIN tsk_image_info img ON img.obj_id=f.data_source_obj_id \
@@ -9331,6 +9435,7 @@ fn load_catalog_invocation_with_connection(
                 filesystem_offset: row.get(11)?,
                 sector_size: row.get(12)?,
                 base_file_size: row.get(13)?,
+                raw_name: row.get(14)?,
             })
         })
         .optional()?
@@ -9363,6 +9468,22 @@ struct CatalogRecord {
     filesystem_offset: Option<i64>,
     sector_size: i64,
     base_file_size: Option<i64>,
+    raw_name: Vec<u8>,
+}
+
+fn ntfs_stream_name_from_tsk_name(raw_name: &[u8], slack: bool) -> Option<String> {
+    let trimmed = if slack {
+        raw_name.strip_suffix(b"-slack").unwrap_or(raw_name)
+    } else {
+        raw_name
+    };
+    if let Some(colon) = trimmed.iter().position(|&b| b == b':') {
+        std::str::from_utf8(&trimmed[colon + 1..])
+            .ok()
+            .map(str::to_owned)
+    } else {
+        Some(String::new())
+    }
 }
 
 impl CatalogRecord {
@@ -9437,12 +9558,14 @@ impl CatalogRecord {
         } else {
             0
         };
+        let stream_name = ntfs_stream_name_from_tsk_name(&self.raw_name, slack);
         Ok(TskInvocation {
             segments: Vec::new(),
             image_type: None,
             sector_size,
             filesystem_offset_sectors: filesystem_offset / sector_size,
             address,
+            stream_name,
             slack,
             recover_deleted,
             output_prefix_bytes,
@@ -10114,6 +10237,7 @@ mod tests {
             sector_size: 512,
             filesystem_offset_sectors: 0,
             address: "1".into(),
+            stream_name: Some(String::new()),
             slack: false,
             recover_deleted: false,
             output_prefix_bytes: 2,
@@ -10264,6 +10388,7 @@ mod tests {
             sector_size: 512,
             filesystem_offset_sectors: 0,
             address: "1-128-4".into(),
+            stream_name: Some(String::new()),
             slack: true,
             recover_deleted: false,
             output_prefix_bytes: 2,

@@ -21,7 +21,10 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Instant, SystemTime},
 };
 
@@ -42,6 +45,9 @@ const NTFS_ATTR_DATA: u32 = 0x80;
 const NTFS_ATTR_END: u32 = 0xFFFF_FFFF;
 const NTFS_FLAG_COMPRESSED: u16 = 0x0001;
 const NTFS_FLAG_ENCRYPTED: u16 = 0x4000;
+const MAX_LZNT1_COMPRESSION_UNIT_LOG2: u16 = 8; // <= 256 clusters per compression unit
+const MAX_LZNT1_UNIT_BYTES: usize = 2 * 1024 * 1024; // guard against pathological unit sizes
+const LZNT1_CHUNK_MAX_BYTES: usize = 4096;
 
 /// Platform-agnostic concurrent `pread` on an immutable open `File`.
 fn read_exact_at(file: &File, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
@@ -452,6 +458,140 @@ enum NtfsDataSource {
         allocated_size: u64,
         initialized_size: u64,
     },
+    Compressed {
+        runs: Vec<DataRun>,
+        compression_unit: u16,
+        real_size: u64,
+        initialized_size: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResolveFailure {
+    Encrypted,
+    CompressedUnsupported,
+    NotFound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SliceOutcome {
+    Hit { via_attrlist: bool, via_lznt1: bool },
+    FallbackMftRead,
+    FallbackEncrypted,
+    FallbackCompressed,
+    FallbackAttrMissing,
+    FallbackSizeOrSparse,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct DirectImageStats {
+    direct_hits: AtomicU64,
+    attrlist_hits: AtomicU64,
+    lznt1_hits: AtomicU64,
+    fallback_deleted: AtomicU64,
+    fallback_bad_addr: AtomicU64,
+    fallback_open_image: AtomicU64,
+    fallback_open_ntfs: AtomicU64,
+    fallback_mft_read: AtomicU64,
+    fallback_attr_missing: AtomicU64,
+    fallback_encrypted: AtomicU64,
+    fallback_compressed: AtomicU64,
+    fallback_size_or_sparse: AtomicU64,
+    fallback_io: AtomicU64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DirectImageStatsSnapshot {
+    pub direct_hits: u64,
+    pub attrlist_hits: u64,
+    pub lznt1_hits: u64,
+    pub fallback_deleted: u64,
+    pub fallback_bad_addr: u64,
+    pub fallback_open_image: u64,
+    pub fallback_open_ntfs: u64,
+    pub fallback_mft_read: u64,
+    pub fallback_attr_missing: u64,
+    pub fallback_encrypted: u64,
+    pub fallback_compressed: u64,
+    pub fallback_size_or_sparse: u64,
+    pub fallback_io: u64,
+}
+
+impl DirectImageStats {
+    fn snapshot(&self) -> DirectImageStatsSnapshot {
+        DirectImageStatsSnapshot {
+            direct_hits: self.direct_hits.load(Ordering::Relaxed),
+            attrlist_hits: self.attrlist_hits.load(Ordering::Relaxed),
+            lznt1_hits: self.lznt1_hits.load(Ordering::Relaxed),
+            fallback_deleted: self.fallback_deleted.load(Ordering::Relaxed),
+            fallback_bad_addr: self.fallback_bad_addr.load(Ordering::Relaxed),
+            fallback_open_image: self.fallback_open_image.load(Ordering::Relaxed),
+            fallback_open_ntfs: self.fallback_open_ntfs.load(Ordering::Relaxed),
+            fallback_mft_read: self.fallback_mft_read.load(Ordering::Relaxed),
+            fallback_attr_missing: self.fallback_attr_missing.load(Ordering::Relaxed),
+            fallback_encrypted: self.fallback_encrypted.load(Ordering::Relaxed),
+            fallback_compressed: self.fallback_compressed.load(Ordering::Relaxed),
+            fallback_size_or_sparse: self.fallback_size_or_sparse.load(Ordering::Relaxed),
+            fallback_io: self.fallback_io.load(Ordering::Relaxed),
+        }
+    }
+
+    fn record_slice(&self, outcome: SliceOutcome) {
+        let total = match outcome {
+            SliceOutcome::Hit {
+                via_attrlist,
+                via_lznt1,
+            } => {
+                if via_attrlist {
+                    self.attrlist_hits.fetch_add(1, Ordering::Relaxed);
+                }
+                if via_lznt1 {
+                    self.lznt1_hits.fetch_add(1, Ordering::Relaxed);
+                }
+                self.direct_hits.fetch_add(1, Ordering::Relaxed) + 1
+            }
+            SliceOutcome::FallbackMftRead => {
+                self.fallback_mft_read.fetch_add(1, Ordering::Relaxed) + 1
+            }
+            SliceOutcome::FallbackEncrypted => {
+                self.fallback_encrypted.fetch_add(1, Ordering::Relaxed) + 1
+            }
+            SliceOutcome::FallbackCompressed => {
+                self.fallback_compressed.fetch_add(1, Ordering::Relaxed) + 1
+            }
+            SliceOutcome::FallbackAttrMissing => {
+                self.fallback_attr_missing.fetch_add(1, Ordering::Relaxed) + 1
+            }
+            SliceOutcome::FallbackSizeOrSparse => {
+                self.fallback_size_or_sparse.fetch_add(1, Ordering::Relaxed) + 1
+            }
+        };
+        if total > 0 && total % 10_000 == 0 {
+            let s = self.snapshot();
+            let fallbacks = s.fallback_deleted
+                + s.fallback_bad_addr
+                + s.fallback_open_image
+                + s.fallback_open_ntfs
+                + s.fallback_mft_read
+                + s.fallback_attr_missing
+                + s.fallback_encrypted
+                + s.fallback_compressed
+                + s.fallback_size_or_sparse
+                + s.fallback_io;
+            tracing::info!(
+                direct_hits = s.direct_hits,
+                attrlist_hits = s.attrlist_hits,
+                lznt1_hits = s.lznt1_hits,
+                fallbacks,
+                fb_attr_missing = s.fallback_attr_missing,
+                fb_compressed = s.fallback_compressed,
+                fb_encrypted = s.fallback_encrypted,
+                fb_size_sparse = s.fallback_size_or_sparse,
+                fb_mft = s.fallback_mft_read,
+                "direct_image extraction stats"
+            );
+        }
+    }
 }
 
 struct DirectNtfsVolume {
@@ -516,7 +656,11 @@ impl DirectNtfsVolume {
         };
 
         // Locate $MFT unnamed $DATA attribute (0x80).
-        let mft_runs = match bootstrap.resolve_attribute(image, &rec0, NTFS_ATTR_DATA, None)? {
+        let mft_runs = match bootstrap
+            .resolve_attribute(image, &rec0, 0, NTFS_ATTR_DATA, None, Some(""))
+            .ok()?
+            .0
+        {
             NtfsDataSource::NonResident { runs, .. } if !runs.is_empty() => runs,
             _ => return None,
         };
@@ -580,9 +724,11 @@ impl DirectNtfsVolume {
         &self,
         image: &DiskImageBackend,
         base_record: &[u8],
+        base_meta_addr: u64,
         target_type: u32,
         target_id: Option<u16>,
-    ) -> Option<NtfsDataSource> {
+        expected_stream_name: Option<&str>,
+    ) -> Result<(NtfsDataSource, bool), ResolveFailure> {
         // First check inline attributes in the base MFT record.
         let mut attr_list_bytes: Option<Vec<u8>> = None;
         for attr in iter_attributes(base_record) {
@@ -595,11 +741,16 @@ impl DirectNtfsVolume {
                     None => attr.name.is_empty(),
                 }
             {
-                if attr.flags & (NTFS_FLAG_COMPRESSED | NTFS_FLAG_ENCRYPTED) != 0 {
-                    return None;
+                if attr.flags & NTFS_FLAG_ENCRYPTED != 0 {
+                    return Err(ResolveFailure::Encrypted);
                 }
+                let is_compressed = attr.flags & NTFS_FLAG_COMPRESSED != 0;
                 if !attr.non_resident {
-                    return Some(NtfsDataSource::Resident(attr.resident_data?.to_vec()));
+                    if is_compressed {
+                        return Err(ResolveFailure::CompressedUnsupported);
+                    }
+                    let data = attr.resident_data.ok_or(ResolveFailure::NotFound)?.to_vec();
+                    return Ok((NtfsDataSource::Resident(data), false));
                 }
                 // If highest_vcn covers the full allocated size and lowest_vcn == 0,
                 // this single inline attribute has all runs (99.9% of files).
@@ -608,30 +759,90 @@ impl DirectNtfsVolume {
                     && (total_clusters == 0
                         || attr.highest_vcn.saturating_add(1) >= total_clusters);
                 if covers_all {
-                    let runs = decode_runlist(attr.runlist?)?;
-                    return Some(NtfsDataSource::NonResident {
-                        runs,
-                        real_size: attr.real_size,
-                        allocated_size: attr.allocated_size,
-                        initialized_size: attr.initialized_size,
-                    });
+                    let runs = decode_runlist(attr.runlist.ok_or(ResolveFailure::NotFound)?)
+                        .ok_or(ResolveFailure::NotFound)?;
+                    if is_compressed {
+                        if attr.compression_unit == 0
+                            || attr.compression_unit > MAX_LZNT1_COMPRESSION_UNIT_LOG2
+                        {
+                            return Err(ResolveFailure::CompressedUnsupported);
+                        }
+                        return Ok((
+                            NtfsDataSource::Compressed {
+                                runs,
+                                compression_unit: attr.compression_unit,
+                                real_size: attr.real_size,
+                                initialized_size: attr.initialized_size,
+                            },
+                            false,
+                        ));
+                    }
+                    return Ok((
+                        NtfsDataSource::NonResident {
+                            runs,
+                            real_size: attr.real_size,
+                            allocated_size: attr.allocated_size,
+                            initialized_size: attr.initialized_size,
+                        },
+                        false,
+                    ));
                 }
             }
         }
 
-        // Fragmented / multi-extent attribute: resolve via $ATTRIBUTE_LIST (0x20).
-        let list_bytes = attr_list_bytes?;
-        let entries = parse_attribute_list(&list_bytes)?;
+        // Fragmented / multi-extent / hard-linked attribute: resolve via $ATTRIBUTE_LIST (0x20).
+        let list_bytes = attr_list_bytes.ok_or(ResolveFailure::NotFound)?;
+        let entries = parse_attribute_list(&list_bytes).ok_or(ResolveFailure::NotFound)?;
 
         // Identify the stream's name from the base extent (starting_vcn == 0).
-        let base_entry = entries.iter().find(|e| {
-            e.attr_type == target_type
-                && e.starting_vcn == 0
-                && match target_id {
-                    Some(id) => e.attr_id == id,
-                    None => e.name.is_empty(),
+        //
+        // Sleuth Kit (`ntfs_proc_attrlist`) synthesizes sequential `attr_id` values
+        // across extension MFT records when an extension record's on-disk `attr_id`
+        // collides with attributes in the base record (e.g. `WindowsApps` / `WinSxS`
+        // files with many hard links: NTFS has `128-4` in an extension record while
+        // `tsk_files.attr_id` stores `21`). When an exact `attr_id` match is absent,
+        // fall back to an unambiguous stream-name match (default unnamed `$DATA` or
+        // exact named ADS) so we still verify `expected_size` before serving bytes.
+        let base_entry = entries
+            .iter()
+            .find(|e| {
+                e.attr_type == target_type
+                    && e.starting_vcn == 0
+                    && match target_id {
+                        Some(id) => e.attr_id == id,
+                        None => e.name.is_empty(),
+                    }
+            })
+            .or_else(|| {
+                let mut candidates = entries.iter().filter(|e| {
+                    if e.attr_type != target_type || e.starting_vcn != 0 {
+                        return false;
+                    }
+                    match expected_stream_name {
+                        Some("") => e.name.is_empty(),
+                        Some(name) => utf16le_eq_ignore_ascii_case(&e.name, name),
+                        None => e.name.is_empty(),
+                    }
+                });
+                let first = candidates.next()?;
+                if candidates.next().is_some() {
+                    return None;
                 }
-        })?;
+                // When the caller did not supply a stream name, only accept the
+                // unnamed stream if there is no competing named stream of the same
+                // attribute type (prevents misidentifying an ADS).
+                if expected_stream_name.is_none()
+                    && entries
+                        .iter()
+                        .filter(|e| e.attr_type == target_type && e.starting_vcn == 0)
+                        .count()
+                        != 1
+                {
+                    return None;
+                }
+                Some(first)
+            })
+            .ok_or(ResolveFailure::NotFound)?;
         let stream_name = base_entry.name.clone();
 
         let mut matching: Vec<&AttrListEntry> = entries
@@ -645,55 +856,93 @@ impl DirectNtfsVolume {
         let mut real_size = 0u64;
         let mut allocated_size = 0u64;
         let mut initialized_size = 0u64;
+        let mut is_compressed = false;
+        let mut compression_unit = 0u16;
         let mut base_meta_seen = false;
         let mut ext_cache: HashMap<u64, Vec<u8>> = HashMap::new();
 
         for entry in matching {
-            let rec_buf: &[u8] = if entry.ext_mft_addr == 0 {
+            let rec_buf: &[u8] = if entry.ext_mft_addr == 0 || entry.ext_mft_addr == base_meta_addr
+            {
                 base_record
             } else {
                 if !ext_cache.contains_key(&entry.ext_mft_addr) {
-                    let loaded = self.read_mft_record(image, entry.ext_mft_addr)?;
+                    let loaded = self
+                        .read_mft_record(image, entry.ext_mft_addr)
+                        .ok_or(ResolveFailure::NotFound)?;
                     ext_cache.insert(entry.ext_mft_addr, loaded);
                 }
-                ext_cache.get(&entry.ext_mft_addr)?.as_slice()
+                ext_cache
+                    .get(&entry.ext_mft_addr)
+                    .ok_or(ResolveFailure::NotFound)?
+                    .as_slice()
             };
-            let attr = iter_attributes(rec_buf).into_iter().find(|a| {
-                a.attr_type == target_type
-                    && a.attr_id == entry.attr_id
-                    && a.name == stream_name
-                    && (!a.non_resident || a.lowest_vcn == entry.starting_vcn)
-            })?;
-            if attr.flags & (NTFS_FLAG_COMPRESSED | NTFS_FLAG_ENCRYPTED) != 0 {
-                return None;
+            let attr = iter_attributes(rec_buf)
+                .into_iter()
+                .find(|a| {
+                    a.attr_type == target_type
+                        && a.attr_id == entry.attr_id
+                        && a.name == stream_name
+                        && (!a.non_resident || a.lowest_vcn == entry.starting_vcn)
+                })
+                .ok_or(ResolveFailure::NotFound)?;
+            if attr.flags & NTFS_FLAG_ENCRYPTED != 0 {
+                return Err(ResolveFailure::Encrypted);
             }
+            let extent_compressed = attr.flags & NTFS_FLAG_COMPRESSED != 0;
             if !attr.non_resident {
-                return Some(NtfsDataSource::Resident(attr.resident_data?.to_vec()));
+                if extent_compressed {
+                    return Err(ResolveFailure::CompressedUnsupported);
+                }
+                let data = attr.resident_data.ok_or(ResolveFailure::NotFound)?.to_vec();
+                return Ok((NtfsDataSource::Resident(data), true));
             }
             if attr.lowest_vcn != expected_vcn {
-                return None;
+                return Err(ResolveFailure::NotFound);
             }
             if attr.lowest_vcn == 0 {
                 real_size = attr.real_size;
                 allocated_size = attr.allocated_size;
                 initialized_size = attr.initialized_size;
+                is_compressed = extent_compressed;
+                compression_unit = attr.compression_unit;
                 base_meta_seen = true;
             }
-            let runs = decode_runlist(attr.runlist?)?;
+            let runs = decode_runlist(attr.runlist.ok_or(ResolveFailure::NotFound)?)
+                .ok_or(ResolveFailure::NotFound)?;
             let extent_clusters: u64 = runs.iter().map(|r| r.clusters).sum();
-            expected_vcn = expected_vcn.checked_add(extent_clusters)?;
+            expected_vcn = expected_vcn
+                .checked_add(extent_clusters)
+                .ok_or(ResolveFailure::NotFound)?;
             all_runs.extend(runs);
         }
 
         if !base_meta_seen {
-            return None;
+            return Err(ResolveFailure::NotFound);
         }
-        Some(NtfsDataSource::NonResident {
-            runs: all_runs,
-            real_size,
-            allocated_size,
-            initialized_size,
-        })
+        if is_compressed {
+            if compression_unit == 0 || compression_unit > MAX_LZNT1_COMPRESSION_UNIT_LOG2 {
+                return Err(ResolveFailure::CompressedUnsupported);
+            }
+            return Ok((
+                NtfsDataSource::Compressed {
+                    runs: all_runs,
+                    compression_unit,
+                    real_size,
+                    initialized_size,
+                },
+                true,
+            ));
+        }
+        Ok((
+            NtfsDataSource::NonResident {
+                runs: all_runs,
+                real_size,
+                allocated_size,
+                initialized_size,
+            },
+            true,
+        ))
     }
 
     fn read_attribute_bytes(&self, image: &DiskImageBackend, attr: &NtfsAttr<'_>) -> Option<Vec<u8>> {
@@ -723,44 +972,60 @@ impl DirectNtfsVolume {
         meta_addr: u64,
         attr_type: u32,
         attr_id: Option<u16>,
+        expected_stream_name: Option<&str>,
         slack: bool,
         output_prefix_bytes: u64,
         expected_size: u64,
         slice_offset: u64,
         slice_len: u64,
         writer: &mut W,
-    ) -> io::Result<Option<()>> {
+    ) -> io::Result<SliceOutcome> {
         let Some(record) = self.read_mft_record(image, meta_addr) else {
-            return Ok(None);
+            return Ok(SliceOutcome::FallbackMftRead);
         };
-        let Some(source) = self.resolve_attribute(image, &record, attr_type, attr_id) else {
-            return Ok(None);
+        let (source, via_attrlist) = match self.resolve_attribute(
+            image,
+            &record,
+            meta_addr,
+            attr_type,
+            attr_id,
+            expected_stream_name,
+        ) {
+            Ok(resolved) => resolved,
+            Err(ResolveFailure::Encrypted) => return Ok(SliceOutcome::FallbackEncrypted),
+            Err(ResolveFailure::CompressedUnsupported) => {
+                return Ok(SliceOutcome::FallbackCompressed);
+            }
+            Err(ResolveFailure::NotFound) => return Ok(SliceOutcome::FallbackAttrMissing),
         };
         let stream_start = match output_prefix_bytes.checked_add(slice_offset) {
             Some(v) => v,
-            None => return Ok(None),
+            None => return Ok(SliceOutcome::FallbackSizeOrSparse),
         };
         match source {
             NtfsDataSource::Resident(data) => {
                 if slack {
                     // Resident NTFS attributes have no cluster slack; fall back to TSK.
-                    return Ok(None);
+                    return Ok(SliceOutcome::FallbackSizeOrSparse);
                 }
                 if data.len() as u64 != expected_size {
-                    return Ok(None);
+                    return Ok(SliceOutcome::FallbackSizeOrSparse);
                 }
                 let start = usize::try_from(stream_start).ok();
                 let end = stream_start
                     .checked_add(slice_len)
                     .and_then(|v| usize::try_from(v).ok());
                 let (Some(start), Some(end)) = (start, end) else {
-                    return Ok(None);
+                    return Ok(SliceOutcome::FallbackSizeOrSparse);
                 };
                 if end > data.len() {
-                    return Ok(None);
+                    return Ok(SliceOutcome::FallbackSizeOrSparse);
                 }
                 writer.write_all(&data[start..end])?;
-                Ok(Some(()))
+                Ok(SliceOutcome::Hit {
+                    via_attrlist,
+                    via_lznt1: false,
+                })
             }
             NtfsDataSource::NonResident {
                 runs,
@@ -774,17 +1039,10 @@ impl DirectNtfsVolume {
                         || allocated_size < real_size
                         || allocated_size - real_size != expected_size
                     {
-                        return Ok(None);
+                        return Ok(SliceOutcome::FallbackSizeOrSparse);
                     }
-                } else {
-                    if real_size != expected_size {
-                        return Ok(None);
-                    }
-                    // If initialized_size < real_size, fall back to icat to preserve
-                    // exact TSK sparse/uninitialized tail semantics.
-                    if initialized_size < real_size {
-                        return Ok(None);
-                    }
+                } else if real_size != expected_size {
+                    return Ok(SliceOutcome::FallbackSizeOrSparse);
                 }
                 let total_run_bytes: u64 = runs
                     .iter()
@@ -793,28 +1051,371 @@ impl DirectNtfsVolume {
                     })
                     .unwrap_or(0);
                 let Some(stream_end) = stream_start.checked_add(slice_len) else {
-                    return Ok(None);
+                    return Ok(SliceOutcome::FallbackSizeOrSparse);
                 };
                 if stream_end > total_run_bytes {
-                    return Ok(None);
+                    return Ok(SliceOutcome::FallbackSizeOrSparse);
                 }
                 let mut remaining = slice_len;
                 let mut cursor = stream_start;
                 let mut buf = vec![0u8; STREAM_BUF_BYTES.min(slice_len.max(1) as usize)];
                 while remaining > 0 {
                     let take = (remaining as usize).min(buf.len());
-                    if self
+                    if !slack && cursor >= initialized_size {
+                        buf[..take].fill(0);
+                    } else if !slack && cursor.saturating_add(take as u64) > initialized_size {
+                        let init_part = (initialized_size - cursor) as usize;
+                        if self
+                            .read_from_runs(image, &runs, cursor, &mut buf[..init_part])
+                            .is_none()
+                        {
+                            return Ok(SliceOutcome::FallbackSizeOrSparse);
+                        }
+                        buf[init_part..take].fill(0);
+                    } else if self
                         .read_from_runs(image, &runs, cursor, &mut buf[..take])
                         .is_none()
                     {
-                        return Ok(None);
+                        return Ok(SliceOutcome::FallbackSizeOrSparse);
                     }
                     writer.write_all(&buf[..take])?;
                     cursor += take as u64;
                     remaining -= take as u64;
                 }
-                Ok(Some(()))
+                Ok(SliceOutcome::Hit {
+                    via_attrlist,
+                    via_lznt1: false,
+                })
             }
+            NtfsDataSource::Compressed {
+                runs,
+                compression_unit,
+                real_size,
+                initialized_size,
+            } => {
+                if slack || real_size != expected_size {
+                    return Ok(SliceOutcome::FallbackCompressed);
+                }
+                let Some(stream_end) = stream_start.checked_add(slice_len) else {
+                    return Ok(SliceOutcome::FallbackCompressed);
+                };
+                if stream_end > real_size {
+                    return Ok(SliceOutcome::FallbackCompressed);
+                }
+                match self.stream_compressed_slice(
+                    image,
+                    &runs,
+                    compression_unit,
+                    initialized_size,
+                    stream_start,
+                    slice_len,
+                    writer,
+                )? {
+                    Some(()) => Ok(SliceOutcome::Hit {
+                        via_attrlist,
+                        via_lznt1: true,
+                    }),
+                    None => Ok(SliceOutcome::FallbackCompressed),
+                }
+            }
+        }
+    }
+
+    /// Streams a byte slice of an NTFS LZNT1-compressed non-resident attribute.
+    /// Returns `Ok(None)` (fail-closed fallback to `icat`) on any non-standard
+    /// compression-unit run layout or malformed LZNT1 stream.
+    #[allow(clippy::too_many_arguments)]
+    fn stream_compressed_slice<W: Write>(
+        &self,
+        image: &DiskImageBackend,
+        runs: &[DataRun],
+        compression_unit: u16,
+        initialized_size: u64,
+        slice_start: u64,
+        slice_len: u64,
+        writer: &mut W,
+    ) -> io::Result<Option<()>> {
+        if slice_len == 0 {
+            return Ok(Some(()));
+        }
+        let cu_clusters = 1u64.checked_shl(compression_unit as u32).unwrap_or(0);
+        if cu_clusters == 0 {
+            return Ok(None);
+        }
+        let Some(cu_bytes_u64) = cu_clusters.checked_mul(self.cluster_size) else {
+            return Ok(None);
+        };
+        let Ok(cu_bytes) = usize::try_from(cu_bytes_u64) else {
+            return Ok(None);
+        };
+        if cu_bytes == 0 || cu_bytes > MAX_LZNT1_UNIT_BYTES {
+            return Ok(None);
+        }
+        let slice_end = match slice_start.checked_add(slice_len) {
+            Some(v) => v,
+            None => return Ok(None),
+        };
+
+        // Walk runs aligned to compression-unit boundaries.
+        let mut run_idx = 0usize;
+        let mut run_cluster_off = 0u64;
+        let mut cu_logical_start = 0u64;
+        let mut cu_buf = vec![0u8; cu_bytes];
+        let mut raw_buf = Vec::<u8>::new();
+
+        while cu_logical_start < slice_end {
+            let cu_logical_end = match cu_logical_start.checked_add(cu_bytes_u64) {
+                Some(v) => v,
+                None => return Ok(None),
+            };
+            let need_output = cu_logical_end > slice_start;
+
+            // Collect cluster segments belonging to this compression unit.
+            let mut allocated_runs: Vec<(u64, u64)> = Vec::new();
+            let mut cu_pos = 0u64;
+            let mut seen_sparse = false;
+            let mut allocated_clusters = 0u64;
+
+            while cu_pos < cu_clusters {
+                if run_idx >= runs.len() {
+                    // Implicit sparse tail at end of runlist.
+                    break;
+                }
+                let run = &runs[run_idx];
+                let run_rem = run.clusters.saturating_sub(run_cluster_off);
+                let take = (cu_clusters - cu_pos).min(run_rem);
+                match run.lcn {
+                    Some(lcn) => {
+                        if seen_sparse {
+                            // Standard NTFS LZNT1 never places allocated clusters after
+                            // sparse padding within the same compression unit.
+                            return Ok(None);
+                        }
+                        if need_output {
+                            let start_lcn = match lcn.checked_add(run_cluster_off) {
+                                Some(v) => v,
+                                None => return Ok(None),
+                            };
+                            allocated_runs.push((start_lcn, take));
+                        }
+                        allocated_clusters += take;
+                    }
+                    None => {
+                        seen_sparse = true;
+                    }
+                }
+                cu_pos += take;
+                run_cluster_off += take;
+                if run_cluster_off >= run.clusters {
+                    run_idx += 1;
+                    run_cluster_off = 0;
+                }
+            }
+
+            if need_output {
+                if cu_logical_start >= initialized_size || allocated_clusters == 0 {
+                    cu_buf.fill(0);
+                } else if allocated_clusters == cu_clusters {
+                    // Uncompressed full compression unit: read raw clusters directly.
+                    let mut dst_off = 0usize;
+                    for &(start_lcn, count) in &allocated_runs {
+                        let byte_len = match count.checked_mul(self.cluster_size) {
+                            Some(v) => v as usize,
+                            None => return Ok(None),
+                        };
+                        let Some(disk_off) = start_lcn
+                            .checked_mul(self.cluster_size)
+                            .and_then(|o| self.fs_offset.checked_add(o))
+                        else {
+                            return Ok(None);
+                        };
+                        if image
+                            .read_exact(disk_off, &mut cu_buf[dst_off..dst_off + byte_len])
+                            .is_err()
+                        {
+                            return Ok(None);
+                        }
+                        dst_off += byte_len;
+                    }
+                } else {
+                    // Compressed unit: read `allocated_clusters` raw compressed bytes and
+                    // decompress LZNT1 chunks into `cu_buf`.
+                    let raw_len = match allocated_clusters.checked_mul(self.cluster_size) {
+                        Some(v) => v as usize,
+                        None => return Ok(None),
+                    };
+                    raw_buf.resize(raw_len, 0);
+                    let mut dst_off = 0usize;
+                    for &(start_lcn, count) in &allocated_runs {
+                        let byte_len = match count.checked_mul(self.cluster_size) {
+                            Some(v) => v as usize,
+                            None => return Ok(None),
+                        };
+                        let Some(disk_off) = start_lcn
+                            .checked_mul(self.cluster_size)
+                            .and_then(|o| self.fs_offset.checked_add(o))
+                        else {
+                            return Ok(None);
+                        };
+                        if image
+                            .read_exact(disk_off, &mut raw_buf[dst_off..dst_off + byte_len])
+                            .is_err()
+                        {
+                            return Ok(None);
+                        }
+                        dst_off += byte_len;
+                    }
+                    if decompress_lznt1_unit(&raw_buf, &mut cu_buf).is_none() {
+                        return Ok(None);
+                    }
+                }
+
+                // Zero any bytes past `initialized_size` inside this CU.
+                if cu_logical_end > initialized_size && cu_logical_start < initialized_size {
+                    let valid = (initialized_size - cu_logical_start) as usize;
+                    cu_buf[valid..].fill(0);
+                }
+
+                let out_start = slice_start.saturating_sub(cu_logical_start) as usize;
+                let out_end = slice_end.min(cu_logical_end).saturating_sub(cu_logical_start) as usize;
+                writer.write_all(&cu_buf[out_start..out_end])?;
+            }
+
+            cu_logical_start = cu_logical_end;
+        }
+        Ok(Some(()))
+    }
+}
+
+/// Decompress one NTFS LZNT1 compression unit (`compressed`) into `out`,
+/// zero-filling any trailing bytes after the `0x0000` end-of-unit marker.
+/// Returns `None` on any malformed header or out-of-bounds back-reference.
+fn decompress_lznt1_unit(compressed: &[u8], out: &mut [u8]) -> Option<()> {
+    let mut in_pos = 0usize;
+    let mut out_pos = 0usize;
+
+    while out_pos < out.len() {
+        if in_pos + 2 > compressed.len() {
+            out[out_pos..].fill(0);
+            return Some(());
+        }
+        let header = u16::from_le_bytes([compressed[in_pos], compressed[in_pos + 1]]);
+        in_pos += 2;
+        if header == 0 {
+            out[out_pos..].fill(0);
+            return Some(());
+        }
+        // Standard NTFS LZNT1 4 KiB chunks carry signature 0x3000 in bits 12..14.
+        if (header & 0x7000) != 0x3000 {
+            return None;
+        }
+        let chunk_in_len = ((header & 0x0FFF) as usize) + 1;
+        let is_compressed = (header & 0x8000) != 0;
+        if in_pos + chunk_in_len > compressed.len() {
+            return None;
+        }
+        let chunk_end = in_pos + chunk_in_len;
+        let chunk_out_start = out_pos;
+        let chunk_out_limit = (chunk_out_start + LZNT1_CHUNK_MAX_BYTES).min(out.len());
+
+        if !is_compressed {
+            if chunk_in_len > chunk_out_limit - chunk_out_start {
+                return None;
+            }
+            out[out_pos..out_pos + chunk_in_len]
+                .copy_from_slice(&compressed[in_pos..chunk_end]);
+            out_pos += chunk_in_len;
+            in_pos = chunk_end;
+            continue;
+        }
+
+        while in_pos < chunk_end {
+            let flags = compressed[in_pos];
+            in_pos += 1;
+            for bit in 0..8u8 {
+                if in_pos >= chunk_end {
+                    break;
+                }
+                if (flags & (1u8 << bit)) == 0 {
+                    if out_pos >= chunk_out_limit {
+                        return None;
+                    }
+                    out[out_pos] = compressed[in_pos];
+                    in_pos += 1;
+                    out_pos += 1;
+                } else {
+                    if in_pos + 2 > chunk_end {
+                        return None;
+                    }
+                    let token = u16::from_le_bytes([compressed[in_pos], compressed[in_pos + 1]]);
+                    in_pos += 2;
+                    let rel_pos = out_pos - chunk_out_start;
+                    if rel_pos == 0 {
+                        return None;
+                    }
+                    // Dynamic LZNT1 split: displacement bits = max(4, ceil(log2(rel_pos))).
+                    let mut disp_bits = 4u32;
+                    let mut threshold = 16usize;
+                    while rel_pos > threshold && disp_bits < 12 {
+                        disp_bits += 1;
+                        threshold <<= 1;
+                    }
+                    let len_bits = 16 - disp_bits;
+                    let len_mask = (1u16 << len_bits) - 1;
+                    let match_len = ((token & len_mask) as usize) + 3;
+                    let match_disp = ((token >> len_bits) as usize) + 1;
+                    if match_disp > rel_pos || out_pos + match_len > chunk_out_limit {
+                        return None;
+                    }
+                    for _ in 0..match_len {
+                        let b = out[out_pos - match_disp];
+                        out[out_pos] = b;
+                        out_pos += 1;
+                    }
+                }
+            }
+        }
+        in_pos = chunk_end;
+        // If another chunk follows inside the same CU, pad any short chunk to 4 KiB
+        // (matching NTFS's 4 KiB compression chunk stride).
+        if in_pos + 2 <= compressed.len()
+            && u16::from_le_bytes([compressed[in_pos], compressed[in_pos + 1]]) != 0
+            && out_pos < chunk_out_limit
+        {
+            out[out_pos..chunk_out_limit].fill(0);
+            out_pos = chunk_out_limit;
+        }
+    }
+    Some(())
+}
+
+fn utf16le_eq_ignore_ascii_case(utf16le: &[u8], ascii_or_utf8: &str) -> bool {
+    if utf16le.len() % 2 != 0 {
+        return false;
+    }
+    let mut utf16_iter = utf16le
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+    let mut expected_iter = ascii_or_utf8.encode_utf16();
+    loop {
+        match (utf16_iter.next(), expected_iter.next()) {
+            (None, None) => return true,
+            (Some(a), Some(b)) => {
+                let ca = if a <= 0x7F {
+                    (a as u8).to_ascii_lowercase() as u16
+                } else {
+                    a
+                };
+                let cb = if b <= 0x7F {
+                    (b as u8).to_ascii_lowercase() as u16
+                } else {
+                    b
+                };
+                if ca != cb {
+                    return false;
+                }
+            }
+            _ => return false,
         }
     }
 }
@@ -828,6 +1429,7 @@ struct NtfsAttr<'a> {
     resident_data: Option<&'a [u8]>,
     lowest_vcn: u64,
     highest_vcn: u64,
+    compression_unit: u16,
     runlist: Option<&'a [u8]>,
     allocated_size: u64,
     real_size: u64,
@@ -881,6 +1483,7 @@ fn iter_attributes(record: &[u8]) -> Vec<NtfsAttr<'_>> {
                     resident_data,
                     lowest_vcn: 0,
                     highest_vcn: 0,
+                    compression_unit: 0,
                     runlist: None,
                     allocated_size: 0,
                     real_size: val_len as u64,
@@ -892,6 +1495,8 @@ fn iter_attributes(record: &[u8]) -> Vec<NtfsAttr<'_>> {
             let highest_vcn = u64::from_le_bytes(record[pos + 24..pos + 32].try_into().unwrap());
             let runlist_off =
                 u16::from_le_bytes(record[pos + 32..pos + 34].try_into().unwrap()) as usize;
+            let compression_unit =
+                u16::from_le_bytes(record[pos + 34..pos + 36].try_into().unwrap());
             let allocated_size =
                 u64::from_le_bytes(record[pos + 40..pos + 48].try_into().unwrap());
             let real_size = u64::from_le_bytes(record[pos + 48..pos + 56].try_into().unwrap());
@@ -907,6 +1512,7 @@ fn iter_attributes(record: &[u8]) -> Vec<NtfsAttr<'_>> {
                 resident_data: None,
                 lowest_vcn,
                 highest_vcn,
+                compression_unit,
                 runlist,
                 allocated_size,
                 real_size,
@@ -1085,6 +1691,7 @@ struct CachedSpec {
 pub(crate) struct DirectImageCache {
     images: Mutex<VecDeque<(ImageCacheKey, Option<Arc<OpenedImage>>)>>,
     specs: Mutex<HashMap<(String, String), CachedSpec>>,
+    stats: DirectImageStats,
 }
 
 impl DirectImageCache {
@@ -1092,7 +1699,13 @@ impl DirectImageCache {
         Self {
             images: Mutex::new(VecDeque::with_capacity(MAX_CACHED_IMAGES)),
             specs: Mutex::new(HashMap::new()),
+            stats: DirectImageStats::default(),
         }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn stats_snapshot(&self) -> DirectImageStatsSnapshot {
+        self.stats.snapshot()
     }
 
     pub(crate) fn resolve_cached(
@@ -1167,6 +1780,7 @@ impl DirectImageCache {
         image_type: Option<&str>,
         fs_offset: u64,
         address: &str,
+        expected_stream_name: Option<&str>,
         slack: bool,
         recover_deleted: bool,
         output_prefix_bytes: u64,
@@ -1175,15 +1789,23 @@ impl DirectImageCache {
         length: usize,
     ) -> AppResult<Option<Vec<u8>>> {
         if recover_deleted {
+            self.stats.fallback_deleted.fetch_add(1, Ordering::Relaxed);
             return Ok(None);
         }
         let Some((meta_addr, attr_type, attr_id)) = parse_tsk_address(address) else {
+            self.stats.fallback_bad_addr.fetch_add(1, Ordering::Relaxed);
             return Ok(None);
         };
         let Some(opened) = self.get_or_open(segments, image_type) else {
+            self.stats
+                .fallback_open_image
+                .fetch_add(1, Ordering::Relaxed);
             return Ok(None);
         };
         let Some(ntfs) = opened.ntfs_volume(fs_offset) else {
+            self.stats
+                .fallback_open_ntfs
+                .fetch_add(1, Ordering::Relaxed);
             return Ok(None);
         };
         let mut out = Vec::with_capacity(length.min(4 * 1024 * 1024));
@@ -1192,6 +1814,7 @@ impl DirectImageCache {
             meta_addr,
             attr_type,
             attr_id,
+            expected_stream_name,
             slack,
             output_prefix_bytes,
             expected_size,
@@ -1199,8 +1822,24 @@ impl DirectImageCache {
             length as u64,
             &mut out,
         ) {
-            Ok(Some(())) if out.len() == length => Ok(Some(out)),
-            _ => Ok(None),
+            Ok(outcome @ SliceOutcome::Hit { .. }) if out.len() == length => {
+                self.stats.record_slice(outcome);
+                Ok(Some(out))
+            }
+            Ok(SliceOutcome::Hit { .. }) => {
+                self.stats
+                    .fallback_size_or_sparse
+                    .fetch_add(1, Ordering::Relaxed);
+                Ok(None)
+            }
+            Ok(outcome) => {
+                self.stats.record_slice(outcome);
+                Ok(None)
+            }
+            Err(_) => {
+                self.stats.fallback_io.fetch_add(1, Ordering::Relaxed);
+                Ok(None)
+            }
         }
     }
 
@@ -1213,6 +1852,7 @@ impl DirectImageCache {
         image_type: Option<&str>,
         fs_offset: u64,
         address: &str,
+        expected_stream_name: Option<&str>,
         slack: bool,
         recover_deleted: bool,
         output_prefix_bytes: u64,
@@ -1220,15 +1860,23 @@ impl DirectImageCache {
         target: &Path,
     ) -> AppResult<bool> {
         if recover_deleted {
+            self.stats.fallback_deleted.fetch_add(1, Ordering::Relaxed);
             return Ok(false);
         }
         let Some((meta_addr, attr_type, attr_id)) = parse_tsk_address(address) else {
+            self.stats.fallback_bad_addr.fetch_add(1, Ordering::Relaxed);
             return Ok(false);
         };
         let Some(opened) = self.get_or_open(segments, image_type) else {
+            self.stats
+                .fallback_open_image
+                .fetch_add(1, Ordering::Relaxed);
             return Ok(false);
         };
         let Some(ntfs) = opened.ntfs_volume(fs_offset) else {
+            self.stats
+                .fallback_open_ntfs
+                .fetch_add(1, Ordering::Relaxed);
             return Ok(false);
         };
         let mut file = File::create(target).map_err(AppError::Io)?;
@@ -1237,6 +1885,7 @@ impl DirectImageCache {
             meta_addr,
             attr_type,
             attr_id,
+            expected_stream_name,
             slack,
             output_prefix_bytes,
             expected_size,
@@ -1244,13 +1893,21 @@ impl DirectImageCache {
             expected_size,
             &mut file,
         ) {
-            Ok(Some(())) => {
+            Ok(outcome @ SliceOutcome::Hit { .. }) => {
                 file.flush().map_err(AppError::Io)?;
+                self.stats.record_slice(outcome);
                 Ok(true)
             }
-            _ => {
+            Ok(outcome) => {
                 drop(file);
                 let _ = std::fs::remove_file(target);
+                self.stats.record_slice(outcome);
+                Ok(false)
+            }
+            Err(_) => {
+                drop(file);
+                let _ = std::fs::remove_file(target);
+                self.stats.fallback_io.fetch_add(1, Ordering::Relaxed);
                 Ok(false)
             }
         }
@@ -1266,6 +1923,7 @@ impl DirectImageCache {
         image_type: Option<&str>,
         fs_offset: u64,
         address: &str,
+        expected_stream_name: Option<&str>,
         slack: bool,
         recover_deleted: bool,
         output_prefix_bytes: u64,
@@ -1275,15 +1933,23 @@ impl DirectImageCache {
         writer: &mut W,
     ) -> AppResult<bool> {
         if recover_deleted {
+            self.stats.fallback_deleted.fetch_add(1, Ordering::Relaxed);
             return Ok(false);
         }
         let Some((meta_addr, attr_type, attr_id)) = parse_tsk_address(address) else {
+            self.stats.fallback_bad_addr.fetch_add(1, Ordering::Relaxed);
             return Ok(false);
         };
         let Some(opened) = self.get_or_open(segments, image_type) else {
+            self.stats
+                .fallback_open_image
+                .fetch_add(1, Ordering::Relaxed);
             return Ok(false);
         };
         let Some(ntfs) = opened.ntfs_volume(fs_offset) else {
+            self.stats
+                .fallback_open_ntfs
+                .fetch_add(1, Ordering::Relaxed);
             return Ok(false);
         };
         match ntfs.stream_file_slice(
@@ -1291,6 +1957,7 @@ impl DirectImageCache {
             meta_addr,
             attr_type,
             attr_id,
+            expected_stream_name,
             slack,
             output_prefix_bytes,
             expected_size,
@@ -1298,8 +1965,18 @@ impl DirectImageCache {
             length,
             writer,
         ) {
-            Ok(Some(())) => Ok(true),
-            _ => Ok(false),
+            Ok(outcome @ SliceOutcome::Hit { .. }) => {
+                self.stats.record_slice(outcome);
+                Ok(true)
+            }
+            Ok(outcome) => {
+                self.stats.record_slice(outcome);
+                Ok(false)
+            }
+            Err(_) => {
+                self.stats.fallback_io.fetch_add(1, Ordering::Relaxed);
+                Ok(false)
+            }
         }
     }
 }
@@ -1503,7 +2180,19 @@ mod tests {
         ] {
             // 1. Resident file spanning sector boundary (verifies USA fixup!)
             let res = cache
-                .try_read_range(&segs, kind, 0, "1-128-3", false, false, 0, 600, 0, 600)
+                .try_read_range(
+                    &segs,
+                    kind,
+                    0,
+                    "1-128-3",
+                    Some(""),
+                    false,
+                    false,
+                    0,
+                    600,
+                    0,
+                    600,
+                )
                 .unwrap()
                 .expect("resident direct read");
             assert_eq!(res, expected_resident);
@@ -1511,7 +2200,18 @@ mod tests {
             // 2. Non-resident file with sparse hole in the middle
             let out_file = temp.path().join("extracted.bin");
             let ok = cache
-                .try_extract_to(&segs, kind, 0, "2-128-4", false, false, 0, 9000, &out_file)
+                .try_extract_to(
+                    &segs,
+                    kind,
+                    0,
+                    "2-128-4",
+                    Some(""),
+                    false,
+                    false,
+                    0,
+                    9000,
+                    &out_file,
+                )
                 .unwrap();
             assert!(ok);
             assert_eq!(std::fs::read(&out_file).unwrap(), expected_nonres);
@@ -1524,6 +2224,7 @@ mod tests {
                     kind,
                     0,
                     "2-128-4",
+                    Some(""),
                     true,
                     false,
                     9000,
@@ -1543,6 +2244,7 @@ mod tests {
                     kind,
                     0,
                     "2-128-4",
+                    Some(""),
                     false,
                     false,
                     0,
@@ -1562,6 +2264,7 @@ mod tests {
                     kind,
                     0,
                     "2-128-4",
+                    Some(""),
                     false,
                     false,
                     0,
@@ -1574,5 +2277,334 @@ mod tests {
             assert!(streamed_prefix);
             assert_eq!(prefix_mem, &expected_nonres[..128]);
         }
+        let stats = cache.stats_snapshot();
+        assert_eq!(stats.direct_hits, 10);
+        assert_eq!(stats.fallback_attr_missing, 0);
+    }
+
+    fn append_mft_resident_attr(
+        rec: &mut [u8],
+        pos: &mut usize,
+        attr_type: u32,
+        attr_id: u16,
+        name_utf16: &[u16],
+        payload: &[u8],
+    ) {
+        let name_bytes = name_utf16.len() * 2;
+        let val_off = (24 + name_bytes + 7) & !7;
+        let attr_len = (val_off + payload.len() + 7) & !7;
+        rec[*pos..*pos + 4].copy_from_slice(&attr_type.to_le_bytes());
+        rec[*pos + 4..*pos + 8].copy_from_slice(&(attr_len as u32).to_le_bytes());
+        rec[*pos + 8] = 0; // resident
+        rec[*pos + 9] = name_utf16.len() as u8;
+        rec[*pos + 10..*pos + 12].copy_from_slice(&24u16.to_le_bytes());
+        rec[*pos + 12..*pos + 14].copy_from_slice(&0u16.to_le_bytes());
+        rec[*pos + 14..*pos + 16].copy_from_slice(&attr_id.to_le_bytes());
+        rec[*pos + 16..*pos + 20].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        rec[*pos + 20..*pos + 22].copy_from_slice(&(val_off as u16).to_le_bytes());
+        for (i, ch) in name_utf16.iter().enumerate() {
+            rec[*pos + 24 + i * 2..*pos + 26 + i * 2].copy_from_slice(&ch.to_le_bytes());
+        }
+        rec[*pos + val_off..*pos + val_off + payload.len()].copy_from_slice(payload);
+        *pos += attr_len;
+    }
+
+    fn append_attr_list_entry(
+        list: &mut Vec<u8>,
+        attr_type: u32,
+        starting_vcn: u64,
+        ext_mft_addr: u64,
+        attr_id: u16,
+        name_utf16: &[u16],
+    ) {
+        let name_bytes = name_utf16.len() * 2;
+        let entry_len = (26 + name_bytes + 7) & !7;
+        let start = list.len();
+        list.resize(start + entry_len, 0);
+        list[start..start + 4].copy_from_slice(&attr_type.to_le_bytes());
+        list[start + 4..start + 6].copy_from_slice(&(entry_len as u16).to_le_bytes());
+        list[start + 6] = name_utf16.len() as u8;
+        list[start + 7] = 26;
+        list[start + 8..start + 16].copy_from_slice(&starting_vcn.to_le_bytes());
+        let file_ref = (1u64 << 48) | (ext_mft_addr & 0x0000_FFFF_FFFF_FFFF);
+        list[start + 16..start + 24].copy_from_slice(&file_ref.to_le_bytes());
+        list[start + 24..start + 26].copy_from_slice(&attr_id.to_le_bytes());
+        for (i, ch) in name_utf16.iter().enumerate() {
+            list[start + 26 + i * 2..start + 28 + i * 2].copy_from_slice(&ch.to_le_bytes());
+        }
+    }
+
+    fn finalize_mft_record(rec: &mut [u8], end_pos: usize) {
+        rec[0..4].copy_from_slice(b"FILE");
+        rec[4..6].copy_from_slice(&48u16.to_le_bytes()); // USA offset
+        rec[6..8].copy_from_slice(&3u16.to_le_bytes()); // USA count (seq + 2 sectors)
+        rec[20..22].copy_from_slice(&56u16.to_le_bytes()); // first attr
+        rec[end_pos..end_pos + 4].copy_from_slice(&NTFS_ATTR_END.to_le_bytes());
+        let used = (end_pos + 8) as u32;
+        rec[24..28].copy_from_slice(&used.to_le_bytes());
+        rec[28..32].copy_from_slice(&1024u32.to_le_bytes());
+        // Apply USA fixup words (seq = 0x1234)
+        let seq = 0x1234u16.to_le_bytes();
+        rec[48..50].copy_from_slice(&seq);
+        let s0 = [rec[510], rec[511]];
+        let s1 = [rec[1022], rec[1023]];
+        rec[50..52].copy_from_slice(&s0);
+        rec[52..54].copy_from_slice(&s1);
+        rec[510..512].copy_from_slice(&seq);
+        rec[1022..1024].copy_from_slice(&seq);
+    }
+
+    #[test]
+    fn attribute_list_resolves_tsk_synthetic_attr_id_and_named_ads() {
+        let mut raw = build_synthetic_ntfs_raw();
+        let mft_base = 4 * 4096;
+
+        // Extend $MFT record 0's runlist to cover 2 clusters (8 MFT records: 0..7)
+        // Record 0 is already 1 cluster = 4 records (0..3); we have records 0..3 available.
+        // Put base record at MFT entry #1 and extension record at MFT entry #3!
+        let default_payload = b"PNG-default-unnamed-stream-390-bytes-equivalent-content!";
+        let ads_payload = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        let ads_name: Vec<u16> = "Zone.Identifier".encode_utf16().collect();
+
+        // Build extension MFT record #3 containing BOTH unnamed $DATA (attr_id=4) and ADS (attr_id=5).
+        let mut ext_rec = [0u8; 1024];
+        let mut ext_pos = 56;
+        append_mft_resident_attr(&mut ext_rec, &mut ext_pos, NTFS_ATTR_DATA, 4, &[], default_payload);
+        append_mft_resident_attr(&mut ext_rec, &mut ext_pos, NTFS_ATTR_DATA, 5, &ads_name, ads_payload);
+        finalize_mft_record(&mut ext_rec, ext_pos);
+        raw[mft_base + 3 * 1024..mft_base + 4 * 1024].copy_from_slice(&ext_rec);
+
+        // Build base MFT record #1 with ONLY $ATTRIBUTE_LIST pointing to entry #3.
+        let mut attr_list = Vec::new();
+        append_attr_list_entry(&mut attr_list, NTFS_ATTR_DATA, 0, 3, 4, &[]);
+        append_attr_list_entry(&mut attr_list, NTFS_ATTR_DATA, 0, 3, 5, &ads_name);
+
+        let mut base_rec = [0u8; 1024];
+        let mut base_pos = 56;
+        append_mft_resident_attr(
+            &mut base_rec,
+            &mut base_pos,
+            NTFS_ATTR_ATTRIBUTE_LIST,
+            15,
+            &[],
+            &attr_list,
+        );
+        finalize_mft_record(&mut base_rec, base_pos);
+        raw[mft_base + 1024..mft_base + 2048].copy_from_slice(&base_rec);
+
+        let temp = tempfile::tempdir().unwrap();
+        let raw_path = temp.path().join("attrlist.raw");
+        std::fs::write(&raw_path, &raw).unwrap();
+        let segs = vec![raw_path];
+        let cache = DirectImageCache::new();
+
+        // Simulate Sleuth Kit's synthetic attr_id (21 instead of on-disk 4, just like 300411-128-21!).
+        let got_default = cache
+            .try_read_range(
+                &segs,
+                None,
+                0,
+                "1-128-21",
+                Some(""),
+                false,
+                false,
+                0,
+                default_payload.len() as u64,
+                0,
+                default_payload.len(),
+            )
+            .unwrap()
+            .expect("should resolve unnamed $DATA via $ATTRIBUTE_LIST despite TSK synthetic attr_id");
+        assert_eq!(got_default, default_payload);
+
+        // Simulate TSK synthetic attr_id (22 instead of on-disk 5) for Zone.Identifier ADS.
+        let got_ads = cache
+            .try_read_range(
+                &segs,
+                None,
+                0,
+                "1-128-22",
+                Some("zone.identifier"),
+                false,
+                false,
+                0,
+                ads_payload.len() as u64,
+                0,
+                ads_payload.len(),
+            )
+            .unwrap()
+            .expect("should resolve named ADS via $ATTRIBUTE_LIST despite TSK synthetic attr_id");
+        assert_eq!(got_ads, ads_payload);
+
+        // When expected_stream_name is None and multiple $DATA streams exist with non-matching attr_id,
+        // it must fail closed (None) rather than guessing which stream to return.
+        let ambiguous = cache
+            .try_read_range(
+                &segs,
+                None,
+                0,
+                "1-128-99",
+                None,
+                false,
+                false,
+                0,
+                default_payload.len() as u64,
+                0,
+                default_payload.len(),
+            )
+            .unwrap();
+        assert!(ambiguous.is_none());
+
+        let stats = cache.stats_snapshot();
+        assert_eq!(stats.direct_hits, 2);
+        assert_eq!(stats.attrlist_hits, 2);
+        assert_eq!(stats.fallback_attr_missing, 1);
+    }
+
+    #[test]
+    fn lznt1_decompresses_compressed_uncompressed_and_sparse_units_and_fails_closed() {
+        // Build a synthetic LZNT1 compressed unit (4096 bytes) containing:
+        // Chunk 1: compressed token encoding "ABCD" + back-reference(disp=4, len=12) => "ABCD" * 4 (16 bytes)
+        let mut chunk_body = Vec::new();
+        // Flag byte: bits 0..3 = 0 (literals 'A','B','C','D'), bit 4 = 1 (back-reference)
+        chunk_body.push(0b0001_0000u8);
+        chunk_body.extend_from_slice(b"ABCD");
+        // At rel_pos == 4 (<= 16), disp_bits = 4, len_bits = 12.
+        // disp = 4 -> (4 - 1) << 12 = 0x3000; len = 12 -> (12 - 3) = 9.
+        let token: u16 = (3u16 << 12) | 9u16;
+        chunk_body.extend_from_slice(&token.to_le_bytes());
+
+        let mut unit_raw = Vec::new();
+        let hdr: u16 = 0x8000 | 0x3000 | ((chunk_body.len() - 1) as u16);
+        unit_raw.extend_from_slice(&hdr.to_le_bytes());
+        unit_raw.extend_from_slice(&chunk_body);
+        unit_raw.extend_from_slice(&0u16.to_le_bytes()); // end-of-unit terminator
+
+        let mut out = vec![0xAAu8; 8192];
+        decompress_lznt1_unit(&unit_raw, &mut out).expect("valid LZNT1 unit");
+        assert_eq!(&out[..16], b"ABCDABCDABCDABCD");
+        assert!(out[16..].iter().all(|&b| b == 0));
+
+        // Corrupt signature bits (0x4000 instead of 0x3000) must fail closed.
+        let mut bad = unit_raw.clone();
+        bad[1] = (bad[1] & 0x8F) | 0x40;
+        assert!(decompress_lznt1_unit(&bad, &mut out).is_none());
+
+        // End-to-end synthetic NTFS image with a non-resident compressed file
+        // (compression_unit = 1 -> 2 clusters = 8192 bytes per CU:
+        //  CU0 = 1 allocated cluster (compressed) + 1 sparse cluster
+        //  CU1 = 2 sparse clusters (all zeros)
+        //  CU2 = 2 allocated clusters (raw uncompressed))
+        let cluster_size = 4096usize;
+        let mut img = vec![0u8; 32 * cluster_size];
+        img[3..11].copy_from_slice(b"NTFS    ");
+        img[11..13].copy_from_slice(&512u16.to_le_bytes());
+        img[13] = 8; // 4096 bytes/cluster
+        img[48..56].copy_from_slice(&4u64.to_le_bytes()); // $MFT at cluster 4
+        img[64] = (-10i8) as u8; // 1024-byte MFT records
+
+        // MFT record #0 ($MFT): 1 cluster at LCN 4
+        let mut mft0 = [0u8; 1024];
+        let mut pos = 56;
+        let mft_run = [0x11u8, 0x01, 0x04, 0x00];
+        let attr_len = 72usize;
+        mft0[pos..pos + 4].copy_from_slice(&NTFS_ATTR_DATA.to_le_bytes());
+        mft0[pos + 4..pos + 8].copy_from_slice(&(attr_len as u32).to_le_bytes());
+        mft0[pos + 8] = 1;
+        mft0[pos + 14..pos + 16].copy_from_slice(&0u16.to_le_bytes());
+        mft0[pos + 32..pos + 34].copy_from_slice(&64u16.to_le_bytes());
+        mft0[pos + 40..pos + 48].copy_from_slice(&4096u64.to_le_bytes());
+        mft0[pos + 48..pos + 56].copy_from_slice(&4096u64.to_le_bytes());
+        mft0[pos + 56..pos + 64].copy_from_slice(&4096u64.to_le_bytes());
+        mft0[pos + 64..pos + 64 + mft_run.len()].copy_from_slice(&mft_run);
+        pos += attr_len;
+        finalize_mft_record(&mut mft0, pos);
+        img[4 * cluster_size..4 * cluster_size + 1024].copy_from_slice(&mft0);
+
+        // Place CU0 compressed data in cluster 8, CU2 uncompressed data in clusters 10..12
+        img[8 * cluster_size..8 * cluster_size + unit_raw.len()].copy_from_slice(&unit_raw);
+        let cu2_bytes: Vec<u8> = (0..8192).map(|i| ((i * 31 + 7) & 0xFF) as u8).collect();
+        img[10 * cluster_size..12 * cluster_size].copy_from_slice(&cu2_bytes);
+
+        // Runlist: 1 cluster @ LCN 8, 3 sparse clusters (1 tail of CU0 + 2 of CU1), 2 clusters @ LCN 10 (+2 from 8)
+        let runs_raw = [0x11u8, 0x01, 0x08, 0x01, 0x03, 0x11, 0x02, 0x02, 0x00];
+        let real_size = 20_000u64; // covers CU0 (0..8192), CU1 (8192..16384), and 3616 bytes of CU2
+        let alloc_size = 6 * 4096u64;
+
+        let mut rec1 = [0u8; 1024];
+        let mut rpos = 56;
+        let runlist_off = 72u16; // includes 8-byte compressed_size at +64..+72
+        let attr1_len = 88usize;
+        rec1[rpos..rpos + 4].copy_from_slice(&NTFS_ATTR_DATA.to_le_bytes());
+        rec1[rpos + 4..rpos + 8].copy_from_slice(&(attr1_len as u32).to_le_bytes());
+        rec1[rpos + 8] = 1; // non-resident
+        rec1[rpos + 12..rpos + 14].copy_from_slice(&NTFS_FLAG_COMPRESSED.to_le_bytes());
+        rec1[rpos + 14..rpos + 16].copy_from_slice(&4u16.to_le_bytes());
+        rec1[rpos + 16..rpos + 24].copy_from_slice(&0u64.to_le_bytes()); // lowest_vcn
+        rec1[rpos + 24..rpos + 32].copy_from_slice(&5u64.to_le_bytes()); // highest_vcn
+        rec1[rpos + 32..rpos + 34].copy_from_slice(&runlist_off.to_le_bytes());
+        rec1[rpos + 34..rpos + 36].copy_from_slice(&1u16.to_le_bytes()); // compression_unit = 1 (2 clusters)
+        rec1[rpos + 40..rpos + 48].copy_from_slice(&alloc_size.to_le_bytes());
+        rec1[rpos + 48..rpos + 56].copy_from_slice(&real_size.to_le_bytes());
+        rec1[rpos + 56..rpos + 64].copy_from_slice(&real_size.to_le_bytes());
+        rec1[rpos + 64..rpos + 72].copy_from_slice(&(3 * 4096u64).to_le_bytes()); // compressed_size
+        rec1[rpos + 72..rpos + 72 + runs_raw.len()].copy_from_slice(&runs_raw);
+        rpos += attr1_len;
+        finalize_mft_record(&mut rec1, rpos);
+        img[4 * cluster_size + 1024..4 * cluster_size + 2048].copy_from_slice(&rec1);
+
+        let temp = tempfile::tempdir().unwrap();
+        let img_path = temp.path().join("compressed.raw");
+        std::fs::write(&img_path, &img).unwrap();
+        let segs = vec![img_path];
+        let cache = DirectImageCache::new();
+
+        let mut expected = Vec::with_capacity(real_size as usize);
+        expected.extend_from_slice(b"ABCDABCDABCDABCD");
+        expected.resize(16_384, 0);
+        expected.extend_from_slice(&cu2_bytes[..3616]);
+
+        let mut full = Vec::new();
+        assert!(
+            cache
+                .try_stream_to(
+                    &segs,
+                    None,
+                    0,
+                    "1-128-4",
+                    Some(""),
+                    false,
+                    false,
+                    0,
+                    real_size,
+                    0,
+                    real_size,
+                    &mut full,
+                )
+                .unwrap()
+        );
+        assert_eq!(full, expected);
+
+        // Partial slice straddling CU1 -> CU2 boundary
+        let slice = cache
+            .try_read_range(
+                &segs,
+                None,
+                0,
+                "1-128-4",
+                Some(""),
+                false,
+                false,
+                0,
+                real_size,
+                16_300,
+                200,
+            )
+            .unwrap()
+            .expect("compressed partial slice");
+        assert_eq!(slice, &expected[16_300..16_500]);
+
+        let stats = cache.stats_snapshot();
+        assert_eq!(stats.lznt1_hits, 2);
     }
 }
