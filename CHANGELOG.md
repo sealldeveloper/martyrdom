@@ -1,41 +1,55 @@
-# Martyrdom Desktop 1.0.2
+# Martyrdom Desktop 1.0.3
 
-Changes since the public [1.0.1 release](https://github.com/sealldeveloper/martyrdom/releases/tag/v1.0.1).
+Changes since the public [1.0.2 release](https://github.com/sealldeveloper/martyrdom/releases/tag/v1.0.2).
 
-## Performance improvements
+## Multi-image workflow, source groups, and Compare workbench
 
-Three rounds of zero-regression performance work across the desktop UI, embedded coordinator, shared crates, forensic workers, and native build pipeline:
+- **Multi-image import and analysis:** Add multiple disk images in a single dialog (multi-file picker, "+ Add more images...", and multi-file drag-and-drop) and run analysis across multiple ready sources at once via **Analyse all** or the **Target sources** multi-select card in Run Analysis. Default concurrent ingest jobs increased from 2 to 4.
+- **Named Source Groups and split Artifacts view:** Create persisted source groups in the Data sources sidebar (for example, `Time 0` vs `Time Final`), filter Files and Artifacts by group, analyse a group, or send a group directly to Compare. Added a **Combined | Split by image | Split by group** toolbar toggle in Artifacts with collapsible per-image and per-group cards.
+- **DuckDB Image and Group Compare workbench:** Added a dedicated **Compare** tab comparing any baseline set of images/groups against any target set across files (added, modified, removed) and artifacts (per-artifact-type deltas and record diffs) with direct jumps to baseline or target files in Source Explorer.
 
-- **Desktop UI:** Cached shaped text galleys, UTF-8 content buffers, decoded artifact records, strings previews, autorun layouts, flat tree rows, and snapshot-versioned projections across memory, registry, geolocation, gallery, favicon, sessions, biography, coverage, progress, and web tree views. Virtualized Quick Search, tree/Wi-Fi documents, and OS Accounts credentials; pre-indexed HTML anchors with block-height culling; switched the MCP bridge to event-driven wake; and removed per-frame allocations across pickers, dialogs, and preview workers.
-- **Backend storage, ingest and core crates:** Pooled SQLite control and TSK catalog connections with WAL-once initialization and prepared statement caching; dropped unused mixed-case DuckDB ART indexes; batched outbox receipt lookups; vectorized artifact run reconciliation and single-UPDATE promotion; added a bounded two-tier favicon cache with deletion eviction; shared image content readers and control stores; and optimized ingest batching, 64 KiB worker IPC buffering, catalog matching, streaming SHA-256/BLAKE3 hashing, AD1 decompression, strings scanning, registry LRU caching, Tantivy index writer reuse, and correlation queries.
-- **Forensic techniques and recovery workers:** Optimized hot paths across more than 80 standalone techniques and recovery crates with buffered/streaming I/O, precompiled matchers, prepared SQLite statements, zero-copy parsing, and reduced allocations while keeping forensic outputs byte-identical.
-- **Build, CI and dependencies:** Trimmed unused Cargo features and tuned dev/release profiles (8x smaller debug desktop binary, 18x smaller debug `libduckdb-sys`, stripped worker binaries), consolidated 29 `apps/api` integration test binaries into two suites (13.8x smaller test artifacts, 2.7x faster build and link), parallelized CI worker/vendor/packaging stages with `tsk-vendor` caching and `lld`, fixed quadratic source hashing in worker builds, and unified `rusqlite` (`0.43.0` across all 42 non-SQLCipher packages) and `chrono` (`0.4.46` across all 79 lockfiles).
+## Query workbench, Event Logs, and disk image formats
 
-## Native investigation views and firmware analysis
+- **BloodHound-style Cypher Query workbench:** Added a **Query** tab with interactive **Graph** and **Table** views running on an isolated `martyrdom-cypher` worker thread so investigators can traverse and filter ingested entities, files, accounts, and artifacts without blocking the UI.
+- **Fast Event Log search and filtering:** Added Event ID quick-filter chips and structured Event Log filters backed by an isolated `martyrdom-artifacts` worker thread with superseded-request skipping so rapid filtering stays responsive on multi-million-row cases.
+- **Xbox and ZIP disk image support:** Added pure-Rust Original Xbox (`FATX`) and Xbox 360 (`XTAF`) disk image cataloging and content reading, plus support for ZIP-packaged disk images and multipart ingest progress.
 
-- Added eight native case investigation views, local bookmarks, and HTML reporting (timeline, graph, query, conversations, similarity, history, notebook, and report export).
-- Added embedded firmware filesystem layer import and comparison, including Linux SquashFS snapshot extraction, firmware inventory, and OpenWrt runtime and router observations.
+## Native C ABI and live ABI session bridge
 
-## 16 new techniques
+- **Complete C ABI (`libmartyrdom`):** Extracted shared workbench logic into `martyrdom-workbench` and shipped `martyrdom-ffi` with 153 C ABI symbols covering cases, sources, files, artifacts, accounts, registry, memory, previews, search, comparison, cancellation, typed errors, pull/push event streams, C++17 RAII headers, and a Python driver (`crates/martyrdom-ffi/python/martyrdom_abi.py`).
+- **Authenticated live desktop ABI session:** Replaced the legacy desktop MCP transport with an opt-in, session-token-authenticated loopback IPC bridge (**More > ABI session**) allowing trusted local workers to inspect and drive the running desktop's in-process core without opening a second workspace or HTTP server. Secret reveal and recovery remain disabled unless explicitly enabled for the session.
 
-The catalogue grew from 119 to **135 manifests**, including one metadata-only example. The packaged desktop includes **134 worker programs**. Availability depends on source type, platform, installed components, and optional dependencies.
+## Performance, streaming engine, and stability
+
+- **Direct in-process EWF/Raw/NTFS reader:** Implemented direct in-process EWF (`zlib-rs` SIMD decompression with chunk deduplication), Raw, and NTFS readers (including MFT locality sorting, LZNT1 decompression, attribute-list fallback, hardlink deduplication, direct deleted-file recovery, and direct raw block extraction eliminating external `blkcat` spawns).
+- **Hybrid streaming execution and fast waves:** Fixed O(N^2) TSK catalog scans with O(1) preloaded lookups, shipped a hybrid streaming execution engine with lazy worker spawning, isolated slow/high-volume external workers (`HeavyExternal` wave) so fast forensic triage techniques never stall behind multi-hour tasks, and moved high-volume analyzers (`hash.lookup`, `malware.scanner`, `image.perceptual`, `encryption.detection`, `picture.analyzer`, `steganography`) in-process with zero-temp-file in-memory hashing and typing.
+- **Restart-resume with preserved timing:** Analysis runs interrupted by app shutdown or crash now pause cleanly on exit and automatically resume on next launch while preserving elapsed timing, completed sibling techniques, and exact-once per-input checkpoints.
+- **Fast startup, cancellation, and DuckDB reliability:** Capped DuckDB memory and raised checkpoint thresholds, dropped secondary artifact ART indexes, fixed duplicate-key DuckDB crashes and Windows E01/SQLite contention, fixed a startup compaction bug that needlessly copied multi-GB dense live `analytics.duckdb` databases on every app reopen (blocking the case list for 30+ seconds), added transient lock-retry on fast close-and-reopen, added resilient case-open error recovery with Retry, and eliminated scan-cancellation UI freezes by routing job control onto a dedicated non-blocking thread, stopping streaming waves immediately on cancel, and batching DuckDB cleanup to skip 0-artifact runs.
+- **Single-instance workspace UI:** Opening a second instance against an active workspace now shows a non-intrusive **Workspace in use** screen with a Retry action instead of failing into a raw lock error.
+- **Preflight and reliability fixes:** Added backend pre-checks for PhotoRec, audio/VSS, and derived-file archive recovery; lifted process-lifetime 16-64 MiB `MAX_OUTPUT` worker caps across streaming techniques so large disk images never abort mid-run; and fixed Windows stack overflows and DPAPI config failures.
+
+## Desktop UI and usability improvements
+
+- **Refreshed Geolocation view:** Redesigned the Geolocation tab with an offline continent schematic map, columnar Locations table, and structured `geo.location` artifact columns (`Location | Coordinates | Kind | Timestamp | Source`).
+- **Live import and progress controls:** Fixed live disk-image imports skipping selected techniques, added a multi-option **Retry / Re-run** menu in the progress detail pane (retry failed, restart same scan, etc.), added a multicoloured segmented stage progress bar with live elapsed timers and stabilized ETA calculation, and added per-technique cancel/defer actions and failed-source deletion.
+- **Navigation and evidence review:** Added middle-mouse hold-and-drag autoscroll across scrolled views, wired **Open source file** to jump straight into Source Explorer with the containing folder expanded and file selected, moved OS Accounts to a non-blocking worker thread with left-aligned uncensor toggle and always-visible copy icon, preserved full uncensored URLs/paths/shell commands across 17 workers, kept revealed secrets visible across live refreshes, and added SQLite Explorer and Login password views.
+- **Windows installer:** Always displays the install directory picker and supports custom drives and paths, verified by CI relocation smoke tests.
+
+## 71 new forensic and offline recovery techniques
+
+The catalogue grew from 135 to **206 manifests**, including one metadata-only example. The packaged desktop includes **205 worker programs**. Availability depends on source type, platform, installed components, and optional dependencies.
 
 | Area | Additions |
 | --- | --- |
-| Communication and AI agents | Classic Skype (`main.db`), Classic Teams desktop settings, Telegram Desktop main-log lifecycle markers, mIRC historic user-log sessions, Cline VS Code task-history message structure, OpenCode structured log severity (experimental, opt-in) |
-| Cloud services and file transfer | Dropbox desktop sync profile, OneDrive local ODL log timestamps, Legacy Google Drive sync log timestamps, MEGAsync log structure, Syncthing folder configuration, FileZilla Client saved and recent server settings, rclone saved backend declarations (experimental, opt-in) |
-| Password managers | KeePass 2 recent database references, KeePassXC recent vault state |
-| Conferencing telemetry | Zoom autosaved QoS observations (experimental, opt-in) |
-
-## Existing techniques, KAPE boundaries and privacy
-
-- Added pinned KAPE target acquisition gates across cloud, chat, transfer, and password-store workers to enforce direct collection boundaries and prevent unintended sidecar staging.
-- Hardened linked artifact labels in the desktop UI so private profile paths are hidden across KAPE-gated and sensitive artifact categories.
-- Expanded Signal and Slack profile extraction and updated native worker fixtures for the current directory source API.
+| Fast forensic triage | Binary header and suspicious filename triage (`PE`/`ELF`/`Mach-O`), Windows fast triage (Everything, RDP, startup, `.url`), Windows 11 Notepad TabState, Windows Snipping Tool / ScreenSketch, Editor sessions (VS Code, Notepad++, Sublime, Vim), Hypervisor configs (VMware, VirtualBox, libvirt, Hyper-V), macOS recent items / Dock / Spotlight / Homebrew, Media player history (VLC, mpv, Photos), Network hosts / firewall / tunnel configs, Server and service configs (IIS, Apache, Nginx, sshd, sudoers) |
+| Offline password, vault, and key recovery | Bitwarden, 1Password, KeePass/Password Safe (`pwsafe`), Tier-2 password managers, Desktop crypto wallets, Cloud vault recovery, Authenticator backup recovery, Mail client credentials, Terminal/SFTP/WinSCP/FileZilla/mRemoteNG/RDCMan/rclone credentials, CLI and DevOps secrets, Database client credentials, Enterprise VPN/RMM credentials, Windows PowerShell credentials, Windows EFS, Windows WireGuard, SSH/PGP key audit, Volume encryption headers |
+| Archive, document, and container recovery | ZIP (`archive-password-recovery`), 7-Zip, Office document password recovery, PDF password recovery, Encrypted backup containers (RAR5, Age, AESCrypt, Restic, Borg), Apple DMG recovery, Apple Notes recovery, Dropbox `.dbx` recovery, OneDrive ODL recovery, Encrypted notes/chat recovery, Telegram `tdata` recovery, WhatsApp `.crypt` recovery, Zoom decrypted parser |
+| OS artifacts (Windows, macOS, Linux) | Windows BITS, Cryptnet URL cache, Defender Quarantine, PCA/WER, PowerShell history, RDP bitmap cache, WMI repository, Outlook autocomplete, OneNote artifacts; macOS Spotlight, macOS Unified Logs; Linux `auditd`, Linux shell and SSH history |
+| Apps, developer tools, network, and media | AI IDE artifacts, JetBrains IDE artifacts, API client artifacts, Live chat caches, Teams v2 artifacts, Notes apps artifacts, Gaming artifacts, Location and fitness artifacts, VPN client artifacts, RMM/VNC artifacts, Network capture artifacts, Web server and container logs, Steganography analysis |
 
 ## Distribution
 
-- Updated native builds for Linux, Windows, and macOS on x86-64 and ARM64, with parallelized vendor/packaging stages, stripped native worker binaries, and unified dependency caches.
+- Updated native builds for Linux, Windows, and macOS on x86-64 and ARM64 with all 205 packaged workers, updated GUI Cargo cache keys, and fixed CI package inventory discovery.
 - Check downloaded files against the release's `SHA256SUMS`. Windows packages are unsigned. macOS builds use ad-hoc signing, not a Developer ID signature.
 
-[Full public source comparison](https://github.com/sealldeveloper/martyrdom/compare/v1.0.1...v1.0.2)
+[Full public source comparison](https://github.com/sealldeveloper/martyrdom/compare/v1.0.2...v1.0.3)
