@@ -580,6 +580,7 @@ enum ResolveFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SliceOutcome {
     Hit { via_attrlist: bool, via_lznt1: bool },
+    FallbackDeleted,
     FallbackMftRead,
     FallbackEncrypted,
     FallbackCompressed,
@@ -653,6 +654,9 @@ impl DirectImageStats {
                     self.lznt1_hits.fetch_add(1, Ordering::Relaxed);
                 }
                 self.direct_hits.fetch_add(1, Ordering::Relaxed) + 1
+            }
+            SliceOutcome::FallbackDeleted => {
+                self.fallback_deleted.fetch_add(1, Ordering::Relaxed) + 1
             }
             SliceOutcome::FallbackMftRead => {
                 self.fallback_mft_read.fetch_add(1, Ordering::Relaxed) + 1
@@ -1078,6 +1082,7 @@ impl DirectNtfsVolume {
         attr_id: Option<u16>,
         expected_stream_name: Option<&str>,
         slack: bool,
+        recover_deleted: bool,
         output_prefix_bytes: u64,
         expected_size: u64,
         slice_offset: u64,
@@ -1087,6 +1092,14 @@ impl DirectNtfsVolume {
         let Some(record) = self.read_mft_record(image, meta_addr) else {
             return Ok(SliceOutcome::FallbackMftRead);
         };
+        if record.len() < 24 {
+            return Ok(SliceOutcome::FallbackMftRead);
+        }
+        let record_flags = u16::from_le_bytes([record[22], record[23]]);
+        if recover_deleted && (record_flags & 0x0001) != 0 {
+            // Fail closed to `icat -r` if the MFT slot is allocated/reused.
+            return Ok(SliceOutcome::FallbackDeleted);
+        }
         let (source, via_attrlist) = match self.resolve_attribute(
             image,
             &record,
@@ -1912,10 +1925,6 @@ impl DirectImageCache {
         offset: u64,
         length: usize,
     ) -> AppResult<Option<Vec<u8>>> {
-        if recover_deleted {
-            self.stats.fallback_deleted.fetch_add(1, Ordering::Relaxed);
-            return Ok(None);
-        }
         let Some((meta_addr, attr_type, attr_id)) = parse_tsk_address(address) else {
             self.stats.fallback_bad_addr.fetch_add(1, Ordering::Relaxed);
             return Ok(None);
@@ -1940,6 +1949,7 @@ impl DirectImageCache {
             attr_id,
             expected_stream_name,
             slack,
+            recover_deleted,
             output_prefix_bytes,
             expected_size,
             offset,
@@ -1983,10 +1993,6 @@ impl DirectImageCache {
         expected_size: u64,
         target: &Path,
     ) -> AppResult<bool> {
-        if recover_deleted {
-            self.stats.fallback_deleted.fetch_add(1, Ordering::Relaxed);
-            return Ok(false);
-        }
         let Some((meta_addr, attr_type, attr_id)) = parse_tsk_address(address) else {
             self.stats.fallback_bad_addr.fetch_add(1, Ordering::Relaxed);
             return Ok(false);
@@ -2011,6 +2017,7 @@ impl DirectImageCache {
             attr_id,
             expected_stream_name,
             slack,
+            recover_deleted,
             output_prefix_bytes,
             expected_size,
             0,
@@ -2051,10 +2058,6 @@ impl DirectImageCache {
         offset: u64,
         length: usize,
     ) -> AppResult<Option<Vec<u8>>> {
-        if recover_deleted {
-            self.stats.fallback_deleted.fetch_add(1, Ordering::Relaxed);
-            return Ok(None);
-        }
         let Some((meta_addr, attr_type, attr_id)) = parse_tsk_address(address) else {
             self.stats.fallback_bad_addr.fetch_add(1, Ordering::Relaxed);
             return Ok(None);
@@ -2073,6 +2076,7 @@ impl DirectImageCache {
             attr_id,
             expected_stream_name,
             slack,
+            recover_deleted,
             output_prefix_bytes,
             expected_size,
             offset,
@@ -2113,10 +2117,6 @@ impl DirectImageCache {
         expected_size: u64,
         target: &Path,
     ) -> AppResult<bool> {
-        if recover_deleted {
-            self.stats.fallback_deleted.fetch_add(1, Ordering::Relaxed);
-            return Ok(false);
-        }
         let Some((meta_addr, attr_type, attr_id)) = parse_tsk_address(address) else {
             self.stats.fallback_bad_addr.fetch_add(1, Ordering::Relaxed);
             return Ok(false);
@@ -2135,6 +2135,7 @@ impl DirectImageCache {
             attr_id,
             expected_stream_name,
             slack,
+            recover_deleted,
             output_prefix_bytes,
             expected_size,
             0,
@@ -2176,10 +2177,6 @@ impl DirectImageCache {
         length: u64,
         writer: &mut W,
     ) -> AppResult<bool> {
-        if recover_deleted {
-            self.stats.fallback_deleted.fetch_add(1, Ordering::Relaxed);
-            return Ok(false);
-        }
         let Some((meta_addr, attr_type, attr_id)) = parse_tsk_address(address) else {
             self.stats.fallback_bad_addr.fetch_add(1, Ordering::Relaxed);
             return Ok(false);
@@ -2197,6 +2194,7 @@ impl DirectImageCache {
             attr_id,
             expected_stream_name,
             slack,
+            recover_deleted,
             output_prefix_bytes,
             expected_size,
             offset,
@@ -2237,10 +2235,6 @@ impl DirectImageCache {
         length: u64,
         writer: &mut W,
     ) -> AppResult<bool> {
-        if recover_deleted {
-            self.stats.fallback_deleted.fetch_add(1, Ordering::Relaxed);
-            return Ok(false);
-        }
         let Some(opened) = self.get_or_open(segments, image_type) else {
             self.stats
                 .fallback_open_image

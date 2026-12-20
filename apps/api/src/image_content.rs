@@ -2677,21 +2677,45 @@ impl TskImageContentReader {
                 "deleted file no longer matches the TSK catalog".into(),
             ));
         }
-        let spec = resolve_image(&self.data_dir, source)?;
+        let spec = self.resolve_image_for_read(source)?;
         let invocation = deleted_candidate_invocation(&verified)?;
-        if let Err(error) = self.runner.extract_to(
-            &self.program,
-            &TskInvocation {
-                segments: spec.segments,
-                image_type: spec.tsk_image_type.map(str::to_owned),
-                ..invocation
-            },
-            target,
-            candidate.size,
-            self.timeout,
-        ) {
-            let _ = fs::remove_file(target);
-            return Err(error);
+        let direct_done = if let Some(cache) = &self.direct_reader
+            && !crate::image::is_ad1(&spec.primary)
+            && !crate::image::is_zip(&spec.primary)
+            && let Some(fs_offset) = invocation
+                .filesystem_offset_sectors
+                .checked_mul(invocation.sector_size)
+        {
+            cache.try_extract_to(
+                &spec.segments,
+                spec.tsk_image_type,
+                fs_offset,
+                &invocation.address,
+                invocation.stream_name.as_deref(),
+                invocation.slack,
+                invocation.recover_deleted,
+                invocation.output_prefix_bytes,
+                candidate.size,
+                target,
+            )?
+        } else {
+            false
+        };
+        if !direct_done {
+            if let Err(error) = self.runner.extract_to(
+                &self.program,
+                &TskInvocation {
+                    segments: spec.segments,
+                    image_type: spec.tsk_image_type.map(str::to_owned),
+                    ..invocation
+                },
+                target,
+                candidate.size,
+                self.timeout,
+            ) {
+                let _ = fs::remove_file(target);
+                return Err(error);
+            }
         }
         let metadata = fs::symlink_metadata(target)?;
         if metadata.file_type().is_symlink()

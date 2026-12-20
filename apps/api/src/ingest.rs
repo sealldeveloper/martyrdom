@@ -56,8 +56,26 @@ const MAX_PROTOCOL_FRAME_BYTES: u64 = 4 * 1024 * 1024;
 // manifests declare up to 1 GiB; frames and queued batches remain independently bounded.
 const MAX_PROTOCOL_OUTPUT_BYTES: u64 = u64::MAX;
 const PROTOCOL_QUEUE_FRAMES: usize = 256;
-const MAX_ARTIFACT_BATCH_BYTES: usize = 8 * 1024 * 1024;
-const LIVE_ARTIFACT_BATCH_AGE: Duration = Duration::from_millis(500);
+const MAX_ARTIFACT_BATCH_BYTES: usize = 32 * 1024 * 1024;
+const LIVE_ARTIFACT_BATCH_AGE: Duration = Duration::from_millis(2_000);
+
+fn approx_json_bytes(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Null => 4,
+        serde_json::Value::Bool(_) => 5,
+        serde_json::Value::Number(_) => 12,
+        serde_json::Value::String(s) => s.len() + 2,
+        serde_json::Value::Array(items) => {
+            2 + items.iter().map(|v| approx_json_bytes(v) + 1).sum::<usize>()
+        }
+        serde_json::Value::Object(map) => {
+            2 + map
+                .iter()
+                .map(|(k, v)| k.len() + 4 + approx_json_bytes(v))
+                .sum::<usize>()
+        }
+    }
+}
 const MAX_STDERR_BYTES: u64 = 256 * 1024;
 const ANALYSIS_CANCELLED: &str = "analysis cancelled by examiner";
 const FILE_TYPE_PREFIX_BYTES: u64 = 1024 * 1024;
@@ -16744,9 +16762,11 @@ impl IngestService {
                 })?;
                 validate_artifact_payload(&frame, &technique.definition.manifest.outputs)?;
                 let artifact = normalize_artifact(source, technique, input, &frame)?;
-                let mut counter = CountingWriter(0);
-                serde_json::to_writer(&mut counter, &artifact)?;
-                let bytes = counter.0;
+                let bytes = approx_json_bytes(&artifact.details)
+                    + approx_json_bytes(&artifact.provenance)
+                    + artifact.title.len()
+                    + artifact.value.len()
+                    + 256;
                 if artifacts.bytes.saturating_add(bytes) > MAX_ARTIFACT_BATCH_BYTES {
                     artifacts.flush(self, source, technique)?;
                 }
@@ -16757,7 +16777,8 @@ impl IngestService {
                 }
                 artifacts.rows.push(artifact);
                 artifacts.bytes = artifacts.bytes.saturating_add(bytes);
-                if artifacts.rows.len() >= self.config.ingest_batch_rows
+                let batch_row_limit = self.config.ingest_batch_rows.max(25_000);
+                if artifacts.rows.len() >= batch_row_limit
                     || artifacts.bytes >= MAX_ARTIFACT_BATCH_BYTES
                 {
                     artifacts.flush(self, source, technique)?;

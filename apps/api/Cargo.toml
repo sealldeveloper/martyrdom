@@ -32,7 +32,7 @@ http = [
 ]
 
 [dependencies]
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 async-stream = { version = "0.3", optional = true }
 axum = { version = "0.8", features = ["http2", "json"], optional = true }
 base64 = "0.22"
