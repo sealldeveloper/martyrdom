@@ -28,6 +28,7 @@ use crate::{
 };
 
 pub(crate) mod ad1_catalog;
+pub(crate) mod fatx_catalog;
 pub(crate) mod zip_catalog;
 
 const DEFAULT_SECTOR_SIZE: u64 = 512;
@@ -1936,6 +1937,17 @@ impl TskImageContentReader {
             )?
             .read(offset, length as u64);
         }
+        if fatx_catalog::is_fatx_catalog(&catalog_path) {
+            return fatx_catalog::Member::load(
+                self.direct_reader.as_deref(),
+                &spec,
+                &catalog_path,
+                source,
+                &locator,
+                expected_size,
+            )?
+            .read(offset, length as u64);
+        }
         let connection = self.catalog_pool.checkout(&catalog_path)?;
         let invocation =
             load_locator_invocation_with_connection(&connection, &locator, expected_size)?;
@@ -2184,6 +2196,17 @@ impl TskImageContentReader {
         if crate::image::is_zip(&spec.primary) {
             return zip_catalog::Member::load(
                 &self.data_dir,
+                catalog_path,
+                source,
+                &locator,
+                expected_size,
+            )?
+            .stage(target, expected_size);
+        }
+        if fatx_catalog::is_fatx_catalog(catalog_path) {
+            return fatx_catalog::Member::load(
+                self.direct_reader.as_deref(),
+                spec,
                 catalog_path,
                 source,
                 &locator,
@@ -2521,6 +2544,17 @@ impl TskImageContentReader {
         if crate::image::is_zip(&spec.primary) {
             return zip_catalog::Member::load(
                 &self.data_dir,
+                catalog_path,
+                source,
+                &locator,
+                expected_logical_size,
+            )?
+            .stage(target, expected_logical_size.min(prefix_length as u64));
+        }
+        if fatx_catalog::is_fatx_catalog(catalog_path) {
+            return fatx_catalog::Member::load(
+                self.direct_reader.as_deref(),
+                spec,
                 catalog_path,
                 source,
                 &locator,

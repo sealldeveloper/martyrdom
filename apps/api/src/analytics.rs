@@ -533,6 +533,16 @@ pub trait AnalyticsStore: Send + Sync {
         runs: &[ModuleRunRecord],
         facet_limit: u16,
     ) -> AppResult<DataSourceSummarySnapshot>;
+    fn run_cypher_query(
+        &self,
+        _case_id: &str,
+        _data_source_id: Option<&str>,
+        _query: &str,
+    ) -> AppResult<crate::cypher::CypherQueryResult> {
+        Err(AppError::BadRequest(
+            "Cypher queries require the DuckDB analytics store".into(),
+        ))
+    }
     /// Receipt ledger for crash-consistent source-file batches.
     fn outbox_generation(&self) -> AppResult<String>;
     fn outbox_receipt(&self, run_id: &str, sequence: u64) -> AppResult<Option<AnalyticsReceipt>>;
@@ -3959,17 +3969,64 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             .as_deref()
             .filter(|value| !value.trim().is_empty())
         {
-            clauses.push(
-                "(lower(title) LIKE ? OR lower(value) LIKE ? OR lower(domain) LIKE ?)".into(),
+            append_artifact_search_predicates(
+                search,
+                query.artifact_type.is_some(),
+                &mut clauses,
+                &mut values,
             );
-            let needle = DuckValue::Text(format!("%{}%", search.to_lowercase()));
-            values.extend([needle.clone(), needle.clone(), needle]);
         }
         let cursor = query
             .cursor
             .as_deref()
             .map(|encoded| decode_cursor(encoded, &cursor_scope, query.page_number()))
             .transpose()?;
+        // Fast path for Page 1 without profile filters: run the bounded Top-N page
+        // query FIRST. If it returns <= `size` rows (common for selective event_id
+        // or text searches), we already know `total == items.len()` and completely
+        // skip the second full-table `SELECT COUNT(*)` scan.
+        if cursor.is_none() && profile_clauses.is_empty() {
+            let limit = size + 1;
+            let sql = format!(
+                "SELECT id,case_id,data_source_id,file_id,artifact_type,title,value,source,event_timestamp,domain,details_json,parser_id,parser_version,provenance_json,{sort_column} AS cursor_value \
+                 FROM artifacts WHERE {} ORDER BY {sort_column} {direction},id {direction} LIMIT {limit}",
+                clauses.join(" AND ")
+            );
+            let mut statement = connection.prepare(&sql)?;
+            let (items, key) = read_page_rows(
+                statement.query(params_from_iter(&values))?,
+                size,
+                14,
+                map_artifact,
+            )?;
+            let total: u64 = if key.is_none() {
+                items.len() as u64
+            } else {
+                let count_where = clauses.join(" AND ");
+                connection
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM artifacts WHERE {count_where}"),
+                        params_from_iter(&values),
+                        |row| row.get::<_, i64>(0),
+                    )?
+                    .max(0) as u64
+            };
+            let next_cursor = key
+                .zip(items.last())
+                .map(|(value, record)| {
+                    encode_cursor(&value, &record.id, &cursor_scope, query.page_number() + 1)
+                })
+                .transpose()?;
+            return Ok(Page {
+                items,
+                total,
+                page: query.page_number(),
+                page_size: size,
+                next_cursor,
+                previous_cursor: None,
+                as_of_watermark: self.watermark(),
+            });
+        }
         let total: i64 = if profile_clauses.is_empty() {
             let count_where = clauses.join(" AND ");
             connection.query_row(
@@ -4336,6 +4393,16 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
     ) -> AppResult<DataSourceSummarySnapshot> {
         let connection = self.browse(case_id)?;
         windows::build_source_summary(&connection, case_id, source, runs, facet_limit)
+    }
+
+    fn run_cypher_query(
+        &self,
+        case_id: &str,
+        data_source_id: Option<&str>,
+        query: &str,
+    ) -> AppResult<crate::cypher::CypherQueryResult> {
+        let connection = self.browse(case_id)?;
+        crate::cypher::execute_cypher(&connection, case_id, data_source_id, query)
     }
 
     fn outbox_generation(&self) -> AppResult<String> {
@@ -6360,6 +6427,292 @@ fn borrow_json_value(row: &duckdb::Row<'_>, column: usize) -> duckdb::Result<ser
         }
     };
     Ok(serde_json::from_str(json).unwrap_or_default())
+}
+
+fn tokenize_artifact_search(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                in_quotes = !in_quotes;
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    tokens
+}
+
+fn is_safe_json_attr_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 64
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn is_safe_ascii_substring(val: &str) -> bool {
+    !val.is_empty()
+        && val
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'))
+}
+
+fn append_artifact_search_predicates(
+    search: &str,
+    has_artifact_type_filter: bool,
+    clauses: &mut Vec<String>,
+    values: &mut Vec<DuckValue>,
+) {
+    let tokens = tokenize_artifact_search(search);
+    if tokens.is_empty() {
+        return;
+    }
+    let mut negate_next = false;
+    for raw_token in tokens {
+        if raw_token.eq_ignore_ascii_case("AND") {
+            continue;
+        }
+        if raw_token.eq_ignore_ascii_case("NOT") {
+            negate_next = true;
+            continue;
+        }
+        let (negated, token) = if let Some(rest) = raw_token.strip_prefix('-')
+            && !rest.is_empty()
+        {
+            (true, rest)
+        } else {
+            let n = std::mem::take(&mut negate_next);
+            (n, raw_token.as_str())
+        };
+        let (expr, mut token_vals) = build_artifact_search_token(token, has_artifact_type_filter);
+        if expr.is_empty() {
+            continue;
+        }
+        if negated {
+            clauses.push(format!("NOT ({expr})"));
+        } else {
+            clauses.push(format!("({expr})"));
+        }
+        values.append(&mut token_vals);
+    }
+}
+
+fn build_artifact_search_token(
+    token: &str,
+    has_artifact_type_filter: bool,
+) -> (String, Vec<DuckValue>) {
+    if let Some((raw_key, raw_val)) = token.split_once(':')
+        && !raw_val.is_empty()
+    {
+        let key = raw_key.to_ascii_lowercase();
+        let val = raw_val.trim();
+        if !val.is_empty() {
+            match key.as_str() {
+                "event_id" | "eventid" | "eid" => {
+                    let ids: Vec<&str> = val
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if !ids.is_empty() {
+                        let mut vals = Vec::new();
+                        let mut prefilters = Vec::new();
+                        let mut exacts = Vec::new();
+                        for id in &ids {
+                            if is_safe_ascii_substring(id) {
+                                prefilters.push("contains(details_json, ?)");
+                                vals.push(DuckValue::Text((*id).to_owned()));
+                            }
+                        }
+                        for id in &ids {
+                            exacts.push("?");
+                            vals.push(DuckValue::Text((*id).to_owned()));
+                        }
+                        let pre = if prefilters.is_empty() {
+                            "contains(details_json, '\"event_id\"')".to_owned()
+                        } else {
+                            format!(
+                                "contains(details_json, '\"event_id\"') AND ({})",
+                                prefilters.join(" OR ")
+                            )
+                        };
+                        let sql = format!(
+                            "CASE WHEN ({pre}) THEN json_extract_string(details_json, '$.attributes.event_id') IN ({}) ELSE FALSE END",
+                            exacts.join(",")
+                        );
+                        return (sql, vals);
+                    }
+                }
+                "channel" => {
+                    return (
+                        "CASE WHEN contains(details_json, '\"channel\"') THEN contains(lower(COALESCE(json_extract_string(details_json, '$.attributes.channel'), '')), ?) ELSE FALSE END".into(),
+                        vec![DuckValue::Text(val.to_lowercase())],
+                    );
+                }
+                "provider" => {
+                    return (
+                        "CASE WHEN (contains(details_json, '\"provider\"') OR contains(details_json, '\"provider_name\"')) THEN contains(lower(COALESCE(json_extract_string(details_json, '$.attributes.provider'), json_extract_string(details_json, '$.attributes.provider_name'), '')), ?) ELSE FALSE END".into(),
+                        vec![DuckValue::Text(val.to_lowercase())],
+                    );
+                }
+                "computer" | "host" => {
+                    return (
+                        "CASE WHEN (contains(details_json, '\"computer\"') OR contains(details_json, '\"hostname\"')) THEN contains(lower(COALESCE(json_extract_string(details_json, '$.attributes.computer'), json_extract_string(details_json, '$.attributes.hostname'), '')), ?) ELSE FALSE END".into(),
+                        vec![DuckValue::Text(val.to_lowercase())],
+                    );
+                }
+                "level" => {
+                    let levels: Vec<&str> = val
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if !levels.is_empty() {
+                        let placeholders = vec!["?"; levels.len()].join(",");
+                        let vals = levels
+                            .into_iter()
+                            .map(|s| DuckValue::Text(s.to_lowercase()))
+                            .collect();
+                        return (
+                            format!(
+                                "CASE WHEN contains(details_json, '\"level\"') THEN lower(COALESCE(json_extract_string(details_json, '$.attributes.level'), '')) IN ({placeholders}) ELSE FALSE END"
+                            ),
+                            vals,
+                        );
+                    }
+                }
+                "user" | "username" => {
+                    let lower = val.to_lowercase();
+                    return (
+                        "CASE WHEN (contains(details_json, '\"username\"') OR contains(details_json, '\"target_user_name\"') OR contains(details_json, '\"subject_user_name\"') OR contains(details_json, '\"user\"')) THEN (\
+                            contains(lower(COALESCE(json_extract_string(details_json, '$.attributes.username'), '')), ?) \
+                            OR contains(lower(COALESCE(json_extract_string(details_json, '$.attributes.target_user_name'), '')), ?) \
+                            OR contains(lower(COALESCE(json_extract_string(details_json, '$.attributes.subject_user_name'), '')), ?) \
+                            OR contains(lower(COALESCE(json_extract_string(details_json, '$.attributes.user'), '')), ?)\
+                        ) ELSE FALSE END".into(),
+                        vec![
+                            DuckValue::Text(lower.clone()),
+                            DuckValue::Text(lower.clone()),
+                            DuckValue::Text(lower.clone()),
+                            DuckValue::Text(lower),
+                        ],
+                    );
+                }
+                "sid" => {
+                    let pre = if is_safe_ascii_substring(val) {
+                        "contains(details_json, ?)"
+                    } else {
+                        "(contains(details_json, '\"sid\"') OR contains(details_json, '\"user_sid\"') OR contains(details_json, '\"target_user_sid\"') OR contains(details_json, '\"system_user_sid\"'))"
+                    };
+                    let mut vals = Vec::new();
+                    if is_safe_ascii_substring(val) {
+                        vals.push(DuckValue::Text(val.to_owned()));
+                    }
+                    let lower = val.to_lowercase();
+                    vals.extend([
+                        DuckValue::Text(lower.clone()),
+                        DuckValue::Text(lower.clone()),
+                        DuckValue::Text(lower.clone()),
+                        DuckValue::Text(lower.clone()),
+                        DuckValue::Text(lower),
+                    ]);
+                    return (
+                        format!(
+                            "CASE WHEN {pre} THEN (\
+                                lower(COALESCE(json_extract_string(details_json, '$.attributes.sid'), '')) = ? \
+                                OR lower(COALESCE(json_extract_string(details_json, '$.attributes.user_sid'), '')) = ? \
+                                OR lower(COALESCE(json_extract_string(details_json, '$.attributes.target_user_sid'), '')) = ? \
+                                OR lower(COALESCE(json_extract_string(details_json, '$.attributes.subject_user_sid'), '')) = ? \
+                                OR lower(COALESCE(json_extract_string(details_json, '$.attributes.system_user_sid'), '')) = ?\
+                            ) ELSE FALSE END"
+                        ),
+                        vals,
+                    );
+                }
+                "source" | "path" => {
+                    return (
+                        "contains(lower(source), ?)".into(),
+                        vec![DuckValue::Text(val.to_lowercase())],
+                    );
+                }
+                "domain" => {
+                    return (
+                        "contains(lower(COALESCE(domain, '')), ?)".into(),
+                        vec![DuckValue::Text(val.to_lowercase())],
+                    );
+                }
+                "type" => {
+                    return (
+                        "lower(artifact_type) = ?".into(),
+                        vec![DuckValue::Text(val.to_lowercase())],
+                    );
+                }
+                "after" => {
+                    return (
+                        "COALESCE(event_timestamp, '') >= ?".into(),
+                        vec![DuckValue::Text(val.to_owned())],
+                    );
+                }
+                "before" => {
+                    return (
+                        "COALESCE(event_timestamp, '') <= ?".into(),
+                        vec![DuckValue::Text(val.to_owned())],
+                    );
+                }
+                _ => {
+                    if let Some(attr_key) = raw_key.strip_prefix("attr.")
+                        && is_safe_json_attr_key(attr_key)
+                        && !crate::artifact_secrets::is_sensitive_field_name(attr_key)
+                    {
+                        let key_lit = format!("\"{attr_key}\"");
+                        let sql = format!(
+                            "artifact_type NOT IN ('os.account_credential','os.system_secret') AND CASE WHEN contains(details_json, ?) THEN contains(lower(COALESCE(json_extract_string(details_json, '$.attributes.{attr_key}'), '')), ?) ELSE FALSE END"
+                        );
+                        return (
+                            sql,
+                            vec![
+                                DuckValue::Text(key_lit),
+                                DuckValue::Text(val.to_lowercase()),
+                            ],
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let needle = DuckValue::Text(token.to_lowercase());
+    if has_artifact_type_filter {
+        // When narrowed to a specific artifact type (such as os.event_log_record),
+        // also match non-secret details_json (e.g. searching "4624" or a command
+        // line inside event data) while protecting redacted credential/secret rows.
+        (
+            "contains(lower(title), ?) OR contains(lower(value), ?) OR contains(lower(COALESCE(domain, '')), ?) OR contains(lower(source), ?) OR (artifact_type NOT IN ('os.account_credential','os.system_secret') AND contains(lower(details_json), ?))".into(),
+            vec![
+                needle.clone(),
+                needle.clone(),
+                needle.clone(),
+                needle.clone(),
+                needle,
+            ],
+        )
+    } else {
+        (
+            "contains(lower(title), ?) OR contains(lower(value), ?) OR contains(lower(COALESCE(domain, '')), ?)".into(),
+            vec![needle.clone(), needle.clone(), needle],
+        )
+    }
 }
 
 fn map_artifact(row: &duckdb::Row<'_>) -> duckdb::Result<ArtifactRecord> {
@@ -12392,5 +12745,94 @@ mod tests {
             .unwrap();
         assert_eq!(superseded, 2);
         assert_eq!(store.current_artifact_count("CASE1", "SRC1").unwrap(), 1);
+    }
+
+    #[test]
+    fn list_artifacts_supports_event_id_and_structured_filters_and_blocks_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DuckDbAnalyticsStore::new(dir.path().join("analytics.duckdb"));
+        store.initialize().unwrap();
+        let mk_evtx = |id: &str, eid: &str, channel: &str, user: &str, computer: &str, ts: &str| ArtifactRecord {
+            id: id.into(),
+            case_id: "C_EVTX".into(),
+            data_source_id: "S1".into(),
+            file_id: Some("F1".into()),
+            artifact_type: "os.event_log_record".into(),
+            title: format!("Event {eid} on {computer}"),
+            value: format!("{channel} {user}"),
+            source: "/Windows/System32/winevt/Logs/Security.evtx".into(),
+            domain: None,
+            timestamp: Some(ts.into()),
+            parser_id: "org.martyrdom.windows.event-logs".into(),
+            parser_version: "1.0.0".into(),
+            provenance: serde_json::json!({}),
+            details: serde_json::json!({
+                "attributes": {
+                    "event_id": eid,
+                    "channel": channel,
+                    "provider": "Microsoft-Windows-Security-Auditing",
+                    "computer": computer,
+                    "level": "Information",
+                    "target_user_name": user,
+                    "password": "super-secret-value"
+                }
+            }),
+        };
+        store
+            .append_mixed_artifact_batches(&[ArtifactBatch {
+                case_id: "C_EVTX".into(),
+                source_id: "S1".into(),
+                rows: vec![
+                    mk_evtx("E1", "4624", "Security", "alice", "WORKSTATION01", "2026-01-01T00:00:00Z"),
+                    mk_evtx("E2", "4625", "Security", "bob", "WORKSTATION01", "2026-01-01T00:01:00Z"),
+                    mk_evtx("E3", "4688", "Security", "alice", "DC01", "2026-01-01T00:02:00Z"),
+                    mk_evtx("E4", "7045", "System", "SYSTEM", "DC01", "2026-01-01T00:03:00Z"),
+                ],
+                batch_sequence: 1,
+                module_run_id: Some("R1".into()),
+                technique_id: Some("org.martyrdom.windows.event-logs".into()),
+            }])
+            .unwrap();
+        store
+            .promote_artifact_runs_bulk(
+                "C_EVTX",
+                "S1",
+                &[(
+                    "org.martyrdom.windows.event-logs".into(),
+                    "1.0.0".into(),
+                    "R1".into(),
+                )],
+            )
+            .unwrap();
+
+        let query_with = |q: &str| {
+            store
+                .list_artifacts(
+                    "C_EVTX",
+                    &ArtifactQuery {
+                        data_source_id: Some("S1".into()),
+                        artifact_type: Some("os.event_log_record".into()),
+                        search: Some(q.into()),
+                        limit: Some(20),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+        };
+
+        // Comma-separated event IDs
+        let logons = query_with("event_id:4624,4625");
+        assert_eq!(logons.total, 2);
+        let ids: Vec<_> = logons.items.iter().map(|a| a.id.as_str()).collect();
+        assert!(ids.contains(&"E1") && ids.contains(&"E2"));
+
+        // Combined event_id + computer + negation
+        let filtered = query_with("channel:Security user:alice -event_id:4688");
+        assert_eq!(filtered.total, 1);
+        assert_eq!(filtered.items[0].id, "E1");
+
+        // Secret field filtering must be blocked (matches 0 rows, never leaks password)
+        let secret = query_with("attr.password:super-secret-value");
+        assert_eq!(secret.total, 0);
     }
 }

@@ -753,6 +753,19 @@ impl NativeCore {
 
     /// Uses exactly the existing analytical query planner: hard page-size
     /// bounds, snapshot watermarks, filter validation, and opaque cursors.
+    pub fn run_cypher_query(
+        &self,
+        case_id: &str,
+        data_source_id: Option<&str>,
+        query: &str,
+    ) -> AppResult<crate::cypher::CypherQueryResult> {
+        let _lease = self.index_read_lease(case_id, data_source_id)?;
+        self.get_case(case_id)?;
+        self.state
+            .analytics
+            .run_cypher_query(case_id, data_source_id, query)
+    }
+
     pub fn list_files(&self, case_id: &str, query: FileQuery) -> AppResult<Page<FileRecord>> {
         let _lease = self.index_read_lease(case_id, query.data_source_id.as_deref())?;
         self.get_case(case_id)?;

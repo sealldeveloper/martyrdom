@@ -485,17 +485,30 @@ impl WebArtifactTreeView {
     ) -> WebTreeUiOutcome {
         let mut result = WebTreeUiOutcome::default();
         if !sidebar {
-            ui.horizontal_wrapped(|ui| {
-                ui.heading("Web Artifacts");
-                if ui
-                    .add_enabled(
-                        self.scope.is_some() && !self.is_loading(),
-                        egui::Button::new("Refresh"),
-                    )
-                    .clicked()
-                {
-                    result.request = self.refresh();
-                }
+            crate::theme::strip(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("Web Artifacts");
+                    if let Some(snapshot) = &self.snapshot {
+                        ui.weak(format!(
+                            "{} · {}",
+                            super::count_label(snapshot.response.profiles.len() as u64, "profile"),
+                            super::count_label(snapshot.groups.len() as u64, "browser group")
+                        ))
+                        .on_hover_text(
+                            "Ingestion may change these counts. Refresh to update the snapshot.",
+                        );
+                    }
+                    ui.separator();
+                    if ui
+                        .add_enabled(
+                            self.scope.is_some() && !self.is_loading(),
+                            egui::Button::new("Refresh"),
+                        )
+                        .clicked()
+                    {
+                        result.request = self.refresh();
+                    }
+                });
             });
         }
         if self.scope.is_none() {
@@ -521,14 +534,6 @@ impl WebArtifactTreeView {
         };
         if self.error.is_some() {
             ui.colored_label(CAUTION, "Showing the last verified browser profiles.");
-        }
-        if !sidebar {
-            ui.label(format!(
-                "{} · {} · last snapshot",
-                super::count_label(snapshot.response.profiles.len() as u64, "profile"),
-                super::count_label(snapshot.groups.len() as u64, "browser group")
-            ))
-            .on_hover_text("Ingestion may change these counts. Refresh to update the snapshot.");
         }
         if snapshot.response.profiles.is_empty() {
             ui.label("No browser profiles found in this scope yet.");

@@ -486,8 +486,11 @@ impl DeletedFilesView {
         let mut next = false;
         let mut allocation = self.allocation;
         let mut refresh = false;
+        crate::theme::strip(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             if !compact {
+                ui.strong("Deleted files");
+                ui.separator();
                 ui.label("Allocation");
             }
             egui::ComboBox::from_id_salt("deleted-files-allocation")
@@ -536,6 +539,7 @@ impl DeletedFilesView {
                     ui.label(format!("Index snapshot {} · {help}", page.as_of_watermark));
                 });
             }
+        });
         });
         // A changed filter wins over a simultaneous refresh: one request only.
         result.request = if allocation != self.allocation {

@@ -223,6 +223,9 @@ fn default_fields(kind: &str, records: &[ArtifactRecord]) -> Vec<Field> {
     if kind.is_empty() || records.is_empty() {
         return DEFAULTS.to_vec();
     }
+    if kind == "geo.location" {
+        return vec![Display(0), Display(1), Display(2), Display(3), Source];
+    }
     if kind == "os.account"
         && records.iter().all(|row| {
             row.parser_id == "org.martyrdom.linux.system"

@@ -7,6 +7,37 @@ use serde_json::Value;
 use crate::error::{AppError, AppResult};
 
 const REDACTED_VALUE: &str = "[REDACTED]";
+
+/// Conservative check preventing generic search / Cypher queries from matching
+/// or projecting sensitive credential/secret attribute keys.
+pub(crate) fn is_sensitive_field_name(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    [
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "nt_hash",
+        "lm_hash",
+        "nthash",
+        "lmhash",
+        "private_key",
+        "privatekey",
+        "passphrase",
+        "cookie",
+        "credential",
+        "session_key",
+        "master_key",
+        "masterkey",
+        "dpapi",
+        "seed",
+        "mnemonic",
+        "recovery_key",
+        "auth_key",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
 const MAX_FIELD_PATH_BYTES: usize = 4 * 1024;
 const MAX_FIELD_PATH_SEGMENTS: usize = 64;
 const MAX_REVEALED_VALUE_BYTES: usize = 1024 * 1024;

@@ -131,6 +131,8 @@ impl Preferences {
                 self.tab.as_str(),
                 "files"
                     | "artifacts"
+                    | "cypher"
+                    | "query"
                     | "explorer"
                     | "summary"
                     | "accounts"
@@ -376,7 +378,7 @@ mod tests {
         let mut old = serde_json::to_value(&state).unwrap();
         old.as_object_mut().unwrap().remove("options");
         assert_eq!(serde_json::from_value::<Preferences>(old).unwrap(), state);
-        for tab in ["browser", "deleted", "geo", "registry"] {
+        for tab in ["cypher", "browser", "deleted", "geo", "registry"] {
             state.tab = tab.into();
             for tag in WorkspaceOptions::TAGS {
                 state.options.file_tag = Some(tag.into());

@@ -1876,7 +1876,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "network.tls_handshake" => schema("SNI / Destination", "Handshake", "TLS Version", "JA3 / Cipher"),
         "network.http_session" => schema("URL / Host", "Method", "Host / Format", "Flags"),
         "network.protocol_event" => schema("Protocol", "Operation", "Target / Principal", "Destination"),
-        "geo.location" => schema("Location", "Kind", "Source App", "Timestamp"),
+        "geo.location" => schema("Location", "Coordinates", "Kind", "Timestamp"),
         "health.activity_record" => schema("Activity / Metric", "Source App", "Record Type", "Timestamp"),
         "gaming.account" => schema("Account", "Platform", "Account ID", "Session"),
         "gaming.activity" => schema("Game / Target", "Platform", "Activity", "Timestamp"),
@@ -3233,14 +3233,14 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                 field("place_name")
                     .or(field("name"))
                     .or(field("track_name"))
+                    .or(field("place_address"))
                     .or_else(title)
                     .unwrap_or(file),
+                field("coordinates").unwrap_or(""),
                 field("location_kind")
                     .or(field("activity_type"))
-                    .unwrap_or(""),
-                field("source_app")
+                    .or(field("source_app"))
                     .or(field("device_tag"))
-                    .or(field("place_address"))
                     .unwrap_or(""),
             )
         }
@@ -7838,14 +7838,14 @@ mod secret_tests {
         geo.timestamp = Some("2025-05-01T15:30:00Z".into());
         assert_eq!(
             columns("geo.location").map(|(h, _)| h),
-            ["Location", "Kind", "Source App", "Timestamp"]
+            ["Location", "Coordinates", "Kind", "Timestamp"]
         );
         assert_eq!(
             cells(&geo, false),
             [
                 "Pier 39",
+                "",
                 "place_visit",
-                "google_location_history",
                 "2025-05-01T15:30:00Z"
             ]
         );

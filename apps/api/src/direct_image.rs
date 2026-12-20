@@ -84,7 +84,7 @@ fn read_at_once(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
 /// descriptor. On Windows, `FileExt::seek_read` on a synchronous `HANDLE` acquires
 /// the NT kernel `FILE_OBJECT` lock and serializes all concurrent readers on that
 /// segment; pooling independent read-only `File` handles removes that serialization.
-struct ConcurrentFile {
+pub(crate) struct ConcurrentFile {
     #[cfg(unix)]
     file: File,
     #[cfg(windows)]
@@ -136,7 +136,7 @@ impl ConcurrentFile {
 }
 
 /// Low-level random-access disk image reader (Raw or EWF v1).
-enum DiskImageBackend {
+pub(crate) enum DiskImageBackend {
     Raw {
         file: ConcurrentFile,
         len: u64,
@@ -145,7 +145,7 @@ enum DiskImageBackend {
 }
 
 impl DiskImageBackend {
-    fn open(segments: &[PathBuf], image_type: Option<&str>) -> io::Result<Option<Self>> {
+    pub(crate) fn open(segments: &[PathBuf], image_type: Option<&str>) -> io::Result<Option<Self>> {
         if segments.is_empty() {
             return Ok(None);
         }
@@ -183,14 +183,14 @@ impl DiskImageBackend {
         Ok(None)
     }
 
-    fn len(&self) -> u64 {
+    pub(crate) fn len(&self) -> u64 {
         match self {
             DiskImageBackend::Raw { len, .. } => *len,
             DiskImageBackend::Ewf(ewf) => ewf.total_bytes,
         }
     }
 
-    fn read_exact(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+    pub(crate) fn read_exact(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         let end = offset.checked_add(buf.len() as u64).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "disk image read offset overflow")
         })?;
@@ -264,7 +264,7 @@ impl ChunkCacheShard {
     }
 }
 
-struct EwfImage {
+pub(crate) struct EwfImage {
     segments: Vec<ConcurrentFile>,
     chunk_size: usize,
     total_bytes: u64,
@@ -1790,6 +1790,10 @@ pub(crate) struct OpenedImage {
 }
 
 impl OpenedImage {
+    pub(crate) fn read_exact(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.backend.read_exact(offset, buf)
+    }
+
     fn ntfs_volume(&self, fs_offset: u64) -> Option<Arc<DirectNtfsVolume>> {
         if let Ok(guard) = self.ntfs_volumes.read()
             && let Some(entry) = guard.get(&fs_offset)

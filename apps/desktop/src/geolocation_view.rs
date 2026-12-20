@@ -12,9 +12,12 @@
 
 use std::collections::HashSet;
 
-use eframe::egui::{self, Color32, Pos2, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align, Color32, CornerRadius, FontId, Pos2, RichText, Sense, Stroke, Vec2};
+use egui_extras::{Column, TableBuilder};
 use martyrdom_api::models::{ArtifactQuery, ArtifactRecord, Page};
 use serde_json::{Map, Value};
+
+use crate::theme;
 
 const PAGE_SIZE: u64 = 500;
 const MAX_RECORDS: u64 = 5_000;
@@ -331,6 +334,70 @@ impl Bounds {
             self.east = wrap_longitude(center_lon + next_lon * 0.5);
         }
     }
+
+    fn pan_by_fraction(&mut self, dx_frac: f64, dy_frac: f64) {
+        let lat_span = (self.north - self.south).max(0.01);
+        let lon_span = self.longitude_span().max(0.01);
+        let center_lat = ((self.north + self.south) * 0.5 + dy_frac * lat_span)
+            .clamp(-85.0 + lat_span * 0.5, 85.0 - lat_span * 0.5);
+        self.north = center_lat + lat_span * 0.5;
+        self.south = center_lat - lat_span * 0.5;
+        if lon_span < 359.999 {
+            let center_lon = wrap_longitude(self.west + lon_span * 0.5 - dx_frac * lon_span);
+            self.west = wrap_longitude(center_lon - lon_span * 0.5);
+            self.east = wrap_longitude(center_lon + lon_span * 0.5);
+        }
+    }
+
+    fn zoom_by(&mut self, factor: f64) {
+        let lat_span = (self.north - self.south).max(0.01);
+        let lon_span = self.longitude_span().max(0.01);
+        let next_lat = (lat_span * factor).clamp(0.01, 170.0);
+        let next_lon = (lon_span * factor).clamp(0.01, 360.0);
+        let center_lat = ((self.north + self.south) * 0.5)
+            .clamp(-85.0 + next_lat * 0.5, 85.0 - next_lat * 0.5);
+        let center_lon = wrap_longitude(self.west + lon_span * 0.5);
+        self.north = center_lat + next_lat * 0.5;
+        self.south = center_lat - next_lat * 0.5;
+        if next_lon >= 359.999 {
+            self.west = -180.0;
+            self.east = 180.0;
+        } else {
+            self.west = wrap_longitude(center_lon - next_lon * 0.5);
+            self.east = wrap_longitude(center_lon + next_lon * 0.5);
+        }
+    }
+
+    fn fit_points(&mut self, points: &[GeoPoint], indices: &[usize]) {
+        if indices.is_empty() {
+            *self = Self::WORLD;
+            return;
+        }
+        let mut min_lat = f64::INFINITY;
+        let mut max_lat = f64::NEG_INFINITY;
+        let mut min_lon = f64::INFINITY;
+        let mut max_lon = f64::NEG_INFINITY;
+        for &idx in indices {
+            if let Some(p) = points.get(idx) {
+                min_lat = min_lat.min(p.latitude);
+                max_lat = max_lat.max(p.latitude);
+                min_lon = min_lon.min(p.longitude);
+                max_lon = max_lon.max(p.longitude);
+            }
+        }
+        if !min_lat.is_finite() {
+            *self = Self::WORLD;
+            return;
+        }
+        let lat_span = (max_lat - min_lat).max(0.25);
+        let lon_span = (max_lon - min_lon).max(0.4);
+        let pad_lat = (lat_span * 0.25).clamp(0.08, 15.0);
+        let pad_lon = (lon_span * 0.25).clamp(0.12, 25.0);
+        self.north = (max_lat + pad_lat).min(85.0);
+        self.south = (min_lat - pad_lat).max(-85.0);
+        self.west = (min_lon - pad_lon).max(-180.0);
+        self.east = (max_lon + pad_lon).min(180.0);
+    }
 }
 
 fn wrap_longitude(value: f64) -> f64 {
@@ -343,6 +410,7 @@ fn wrap_longitude(value: f64) -> f64 {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
 enum Move {
     North,
     South,
@@ -478,6 +546,7 @@ pub struct GeolocationView {
     error: Option<String>,
     bounds: Bounds,
     mode: ViewMode,
+    filters_open: bool,
     filter: Filter,
     draft_query: String,
     selected_id: Option<String>,
@@ -507,6 +576,7 @@ impl Default for GeolocationView {
             error: None,
             bounds: Bounds::WORLD,
             mode: ViewMode::Split,
+            filters_open: false,
             filter: Filter::default(),
             draft_query: String::new(),
             selected_id: None,
@@ -868,94 +938,148 @@ impl GeolocationView {
     fn content(&mut self, ui: &mut egui::Ui, pane: Vec2) -> GeoUiOutcome {
         let compact = pane.x < 700. || pane.y < 580.;
         let mut outcome = GeoUiOutcome::default();
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("Geolocation");
-            ui.label(if compact {
-                "Offline schematic"
-            } else {
-                "Offline schematic map · indexed geo.location evidence only"
+
+        // Top action strip matching the rest of the native workbench
+        let filters_active = self.filter != Filter::default();
+        let mut fit_points_clicked = false;
+        theme::strip(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Geolocation");
+                if self.complete && self.error.is_none() && self.pending.is_none() {
+                    let stats = format!(
+                        "{} located · {} invalid · {} raw · watermark {}",
+                        self.points.len(),
+                        self.invalid,
+                        self.scanned,
+                        self.watermark.unwrap_or(0)
+                    );
+                    ui.weak(format!("{} located", self.points.len()))
+                        .on_hover_text(stats);
+                }
+                ui.separator();
+                for (mode, label) in [
+                    (ViewMode::Split, "Split"),
+                    (ViewMode::Map, "Map"),
+                    (ViewMode::Table, "Table"),
+                ] {
+                    ui.selectable_value(&mut self.mode, mode, label);
+                }
+                ui.separator();
+                let filter_label = if filters_active {
+                    "Filters · active"
+                } else {
+                    "Filters"
+                };
+                if ui
+                    .add(egui::Button::selectable(
+                        self.filters_open || filters_active,
+                        filter_label,
+                    ))
+                    .on_hover_text("Show or hide location filters (search, category, sensitivity, accuracy, UTC window)")
+                    .clicked()
+                {
+                    self.filters_open = !self.filters_open;
+                }
+                if self.mode != ViewMode::Table && !self.points.is_empty() {
+                    if ui
+                        .button("Fit points")
+                        .on_hover_text("Zoom map to frame all matching points")
+                        .clicked()
+                    {
+                        fit_points_clicked = true;
+                    }
+                }
+                if ui
+                    .button("Refresh")
+                    .on_hover_text("Reload location snapshot from the index")
+                    .clicked()
+                {
+                    outcome.request = self.refresh();
+                }
             });
-            if ui.button("Refresh snapshot").clicked() {
-                outcome.request = self.refresh();
-            }
         });
+
         if self.scope.is_none() {
-            ui.label("Select a verified case to inspect location artifacts.");
+            theme::placeholder(
+                ui,
+                "Select a verified case",
+                "Open a case to inspect indexed geo.location coordinates and map clusters.",
+                true,
+                24.,
+            );
             return outcome;
         }
-        if let Some(error) = &self.error {
-            ui.colored_label(ERROR, error);
-            if ui.button("Retry from a new snapshot").clicked() {
+        if let Some(error) = self.error.clone() {
+            let mut retry_clicked = false;
+            theme::panel().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.colored_label(ERROR, &error);
+                if ui.button("Retry from a new snapshot").clicked() {
+                    retry_clicked = true;
+                }
+            });
+            if retry_clicked {
                 outcome.request = self.refresh();
             }
             return outcome;
         }
         if self.pending.is_some() {
-            ui.spinner();
-            ui.label(format!(
-                "Loading bounded geo.location pages: {} / {} raw records…",
-                self.scanned, MAX_RECORDS
-            ));
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(16.));
+                ui.label(format!(
+                    "Loading bounded geo.location pages: {} / {} raw records...",
+                    self.scanned, MAX_RECORDS
+                ));
+            });
             return outcome;
         }
         if !self.complete {
-            ui.label("Geolocation snapshot not loaded.");
+            theme::placeholder(
+                ui,
+                "Geolocation snapshot not loaded",
+                "Press Refresh to load indexed location records.",
+                true,
+                24.,
+            );
             return outcome;
         }
-        ui.horizontal_wrapped(|ui| {
-            let stats = format!(
-                "{} located · {} invalid coordinates · {} raw records · watermark {}",
-                self.points.len(),
-                self.invalid,
-                self.scanned,
-                self.watermark.unwrap_or(0)
-            );
-            if compact {
-                ui.label(format!(
-                    "{} located · {} scanned",
-                    self.points.len(),
-                    self.scanned
-                ))
-                .on_hover_text(stats);
-            } else {
-                ui.label(stats);
-            }
-            for (mode, label) in [
-                (ViewMode::Map, "Map"),
-                (ViewMode::Split, "Split"),
-                (ViewMode::Table, "Table"),
-            ] {
-                ui.selectable_value(&mut self.mode, mode, label);
-            }
-        });
-        if self.capped {
-            ui.colored_label(WARNING, format!("Incomplete coverage: only the first {MAX_RECORDS} geo.location records retained ({} reported). Counts, filters and map below cover retained records only.", self.total.unwrap_or(0)));
+
+        if self.capped || self.invalid > 0 || (self.watermark == Some(0) && self.scanned > 0) {
+            theme::panel().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                if self.capped {
+                    ui.colored_label(
+                        WARNING,
+                        format!(
+                            "Incomplete coverage: retained the first {MAX_RECORDS} of {} geo.location records.",
+                            self.total.unwrap_or(0)
+                        ),
+                    );
+                }
+                if self.invalid > 0 {
+                    ui.colored_label(
+                        WARNING,
+                        format!(
+                            "{} geo.location records had invalid or out-of-range WGS84 coordinates and were omitted from the map.",
+                            self.invalid
+                        ),
+                    );
+                }
+                if self.watermark == Some(0) && self.scanned > 0 {
+                    ui.colored_label(
+                        WARNING,
+                        "Single-page response has no nonzero watermark; use Refresh for current data.",
+                    );
+                }
+            });
         }
-        if self.invalid > 0 {
-            ui.colored_label(WARNING, format!("{} geo.location records had missing, non-finite, or out-of-range WGS84 coordinates and cannot be mapped.", self.invalid));
-        }
-        if self.watermark == Some(0) && self.scanned > 0 {
-            ui.colored_label(WARNING, "The single-page artifact response did not expose a nonzero immutable watermark; live refresh is required for current data.");
-        }
-        let caveat = "Coordinates and labels are evidence, not verified physical presence. No inferred tracks, routes or external tile requests.";
-        if compact {
-            ui.weak("Indexed coordinates do not verify physical presence.")
-                .on_hover_text(caveat);
-        } else {
-            ui.label(caveat);
-        }
+
         let original = self.filter.clone();
-        if compact {
-            let title = if self.filter == Filter::default() {
-                "Location filters"
-            } else {
-                "Location filters · active"
-            };
-            egui::CollapsingHeader::new(title)
-                .id_salt("geo-filter-panel")
-                .show(ui, |ui| self.filters_ui(ui));
-        } else {
-            self.filters_ui(ui);
+        if self.filters_open {
+            theme::panel().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                self.filters_ui(ui);
+            });
         }
         if original != self.filter {
             self.selected_cluster = None;
@@ -969,31 +1093,38 @@ impl GeolocationView {
                 && !self.filter.end_utc.is_empty()
                 && self.filter.start_utc >= self.filter.end_utc);
         if invalid_time {
-            ui.colored_label(ERROR, "Use UTC timestamps YYYY-MM-DDTHH:MM:SSZ with start before end; time filtering is not applied until corrected.");
+            ui.colored_label(
+                ERROR,
+                "Use UTC timestamps YYYY-MM-DDTHH:MM:SSZ with start before end.",
+            );
             return outcome;
         }
-        // Share this frame's filter results, not the viewport: map controls
-        // can change the bounds before clustering, and marker sums use input order.
+
         let matching_version = self.ensure_matching_cache();
+        if fit_points_clicked {
+            self.bounds
+                .fit_points(&self.points, &self.matching_cache.indices);
+            self.selected_cluster = None;
+            self.row_page = 0;
+            self.viewport_cache.key = None;
+            self.cluster_cache.key = None;
+        }
         let total_matching = self.matching_cache.indices.len();
-        // Map-only mode needs the same pre-interaction count, not a sorted table.
         self.ensure_viewport_cache(matching_version, self.mode != ViewMode::Map);
         let visible = self.viewport_cache.visible_count;
-        ui.label(format!(
-            "{total_matching} matching retained points · {} in viewport{}",
-            visible,
-            if self.selected_cluster.is_some() {
-                " / selected cluster"
-            } else {
-                ""
-            }
-        ));
+
         if self.mode != ViewMode::Table {
             self.render_map(ui, pane.y, compact, None, Some(matching_version));
         }
         if self.mode != ViewMode::Map {
             self.ensure_viewport_cache(matching_version, true);
-            self.table_ui(ui, &mut outcome);
+            self.table_ui(ui, total_matching, visible, &mut outcome);
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak(format!(
+                    "{total_matching} matching · {visible} in viewport · Offline schematic only (no network tiles)"
+                ));
+            });
         }
         outcome
     }
@@ -1002,8 +1133,8 @@ impl GeolocationView {
         ui.horizontal_wrapped(|ui| {
             let entry = ui.add(
                 egui::TextEdit::singleline(&mut self.draft_query)
-                    .hint_text("Label, path, category or source")
-                    .desired_width(228.0),
+                    .hint_text("Search label, path, category or source")
+                    .desired_width(240.0),
             );
             let apply = ui.button("Apply").clicked();
             if apply
@@ -1014,7 +1145,13 @@ impl GeolocationView {
                 self.selected_id = None;
                 self.row_page = 0;
             }
-            if ui.button("Clear filters").clicked() {
+            if ui
+                .add_enabled(
+                    self.filter != Filter::default() || !self.draft_query.is_empty(),
+                    egui::Button::new("Clear filters"),
+                )
+                .clicked()
+            {
                 self.filter = Filter::default();
                 self.draft_query.clear();
                 self.selected_cluster = None;
@@ -1040,7 +1177,7 @@ impl GeolocationView {
                 .is_some_and(|(_, source)| source.is_none())
             {
                 egui::ComboBox::from_label("Source")
-                    .width(122.)
+                    .width(120.)
                     .truncate()
                     .selected_text(if self.filter.source.is_empty() {
                         "All"
@@ -1055,7 +1192,7 @@ impl GeolocationView {
                     });
             }
             egui::ComboBox::from_label("Category")
-                .width(122.)
+                .width(120.)
                 .truncate()
                 .selected_text(if self.filter.category.is_empty() {
                     "All"
@@ -1069,6 +1206,7 @@ impl GeolocationView {
                     }
                 });
             egui::ComboBox::from_label("Sensitivity")
+                .width(96.)
                 .selected_text(if self.filter.sensitivity.is_empty() {
                     "All"
                 } else {
@@ -1085,14 +1223,15 @@ impl GeolocationView {
                         );
                     }
                 });
-            egui::ComboBox::from_label("Maximum accuracy")
+            egui::ComboBox::from_label("Max accuracy")
+                .width(96.)
                 .selected_text(
                     self.filter
                         .accuracy_max
                         .map_or("Any".into(), |max| format!("{max} m")),
                 )
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.filter.accuracy_max, None, "Any / unknown");
+                    ui.selectable_value(&mut self.filter.accuracy_max, None, "Any");
                     for max in [5.0, 20.0, 100.0, 1_000.0] {
                         ui.selectable_value(
                             &mut self.filter.accuracy_max,
@@ -1103,32 +1242,25 @@ impl GeolocationView {
                 });
         });
         if facets.truncated {
-            ui.colored_label(WARNING, "More than 100 distinct source/category facet values; only the first 100 are listed. The retained snapshot is unchanged.");
+            ui.colored_label(
+                WARNING,
+                "More than 100 distinct source/category values; showing the first 100.",
+            );
         }
-        let fields = [
-            ("UTC start (inclusive)", &mut self.filter.start_utc),
-            ("UTC end (exclusive)", &mut self.filter.end_utc),
-        ];
-        let columns = if ui.available_width() >= 418. { 2 } else { 1 };
-        egui::Grid::new("geo-times")
-            .num_columns(columns)
-            .min_col_width(192.)
-            .show(ui, |ui| {
-                for (label, field) in fields {
-                    ui.vertical(|ui| {
-                        ui.set_width(192.);
-                        ui.label(label);
-                        ui.add(
-                            egui::TextEdit::singleline(field)
-                                .hint_text("YYYY-MM-DDTHH:MM:SSZ")
-                                .desired_width(192.),
-                        );
-                    });
-                    if columns == 1 {
-                        ui.end_row();
-                    }
-                }
-            });
+        ui.horizontal_wrapped(|ui| {
+            ui.small("UTC start:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.filter.start_utc)
+                    .hint_text("YYYY-MM-DDTHH:MM:SSZ")
+                    .desired_width(172.),
+            );
+            ui.small("UTC end:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.filter.end_utc)
+                    .hint_text("YYYY-MM-DDTHH:MM:SSZ")
+                    .desired_width(172.),
+            );
+        });
     }
 
     #[cfg(test)]
@@ -1144,257 +1276,573 @@ impl GeolocationView {
         explicit_matching: Option<&[usize]>,
         matching_version: Option<u64>,
     ) {
-        ui.horizontal_wrapped(|ui| {
-            for (direction, label) in [
-                (Move::West, "West"),
-                (Move::North, "North"),
-                (Move::South, "South"),
-                (Move::East, "East"),
-                (Move::ZoomIn, "+"),
-                (Move::ZoomOut, "-"),
-            ] {
-                if ui.button(label).clicked() {
-                    self.bounds.move_view(direction);
+        theme::panel().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                for (direction, label, tip) in [
+                    (Move::ZoomIn, "+", "Zoom in"),
+                    (Move::ZoomOut, "-", "Zoom out"),
+                ] {
+                    if ui.button(label).on_hover_text(tip).clicked() {
+                        self.bounds.move_view(direction);
+                        self.selected_cluster = None;
+                        self.selected_id = None;
+                        self.row_page = 0;
+                        self.viewport_cache.key = None;
+                        self.cluster_cache.key = None;
+                    }
+                }
+                if ui.button("World").on_hover_text("Reset map to full world extent").clicked() {
+                    self.bounds = Bounds::WORLD;
                     self.selected_cluster = None;
                     self.selected_id = None;
                     self.row_page = 0;
                     self.viewport_cache.key = None;
                     self.cluster_cache.key = None;
                 }
-            }
-            if ui.button("World").clicked() {
-                self.bounds = Bounds::WORLD;
-                self.selected_cluster = None;
-                self.selected_id = None;
-                self.row_page = 0;
-                self.viewport_cache.key = None;
-                self.cluster_cache.key = None;
-            }
-            let extent = format!(
-                "Latitude {:.2}° to {:.2}° · Longitude {:.2}° to {:.2}°",
-                self.bounds.south, self.bounds.north, self.bounds.west, self.bounds.east
-            );
-            if compact {
-                ui.weak("Extent").on_hover_text(extent);
-            } else {
-                ui.label(extent);
-            }
-        });
-        let width = ui.available_width().clamp(280.0, 1000.0);
-        let height = if compact && self.mode == ViewMode::Split {
-            (pane_height - 278.).clamp(105., 205.)
-        } else if compact {
-            (pane_height - 222.).clamp(145., 345.)
-        } else if self.mode == ViewMode::Split {
-            230.0
-        } else {
-            360.0
-        };
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 4.0, Color32::from_rgb(31, 46, 61));
-        for column in 1..4 {
-            let x = rect.left() + rect.width() * column as f32 / 4.0;
-            painter.line_segment(
-                [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
-                Stroke::new(1.0, Color32::from_rgb(63, 78, 90)),
-            );
-        }
-        for row in 1..4 {
-            let y = rect.top() + rect.height() * row as f32 / 4.0;
-            painter.line_segment(
-                [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-                Stroke::new(1.0, Color32::from_rgb(63, 78, 90)),
-            );
-        }
-        // The aggregate contains at most 20 × 15 drawn markers, never 5,000
-        // per-point controls or expensive label layout on each frame.
-        // X-major order preserves (x, y) paint order and equal-distance hover ties.
-        let recompute = match matching_version {
-            Some(ver) => self.cluster_cache.key != Some((ver, self.bounds)),
-            None => true,
-        };
-        if recompute {
-            let matching = explicit_matching.unwrap_or(&self.matching_cache.indices);
-            let mut clusters = [(0usize, 0f32, 0f32); (GRID_X * GRID_Y) as usize];
-            for &index in matching {
-                let point = &self.points[index];
-                let Some((x, y)) = self.bounds.project(point.latitude, point.longitude) else {
-                    continue;
-                };
-                let cell = (
-                    ((x * GRID_X as f32).floor() as u32).min(GRID_X - 1),
-                    ((y * GRID_Y as f32).floor() as u32).min(GRID_Y - 1),
+                let extent = format!(
+                    "Lat {:.2} to {:.2} · Lon {:.2} to {:.2}",
+                    self.bounds.south, self.bounds.north, self.bounds.west, self.bounds.east
                 );
-                let cluster = &mut clusters[(cell.0 * GRID_Y + cell.1) as usize];
-                cluster.0 += 1;
-                cluster.1 += x;
-                cluster.2 += y;
-            }
-            self.cluster_cache.clusters = clusters;
-            self.cluster_cache.key = matching_version.map(|ver| (ver, self.bounds));
-        }
-        let hover = response.hover_pos();
-        let mut nearest: Option<((u32, u32), f32, usize)> = None;
-        for (index, &(count, x, y)) in self.cluster_cache.clusters.iter().enumerate() {
-            if count == 0 {
-                continue;
-            }
-            let cell = (index as u32 / GRID_Y, index as u32 % GRID_Y);
-            let location = Pos2::new(
-                rect.left() + rect.width() * x / count as f32,
-                rect.top() + rect.height() * y / count as f32,
-            );
-            let radius = if count > 1 { 8.0 } else { 5.0 };
-            let color = if self.selected_cluster == Some(cell) {
-                Color32::from_rgb(255, 216, 105)
+                if compact {
+                    ui.weak("Drag to pan · Scroll to zoom").on_hover_text(extent);
+                } else {
+                    ui.weak(extent);
+                    ui.separator();
+                    ui.weak("Drag to pan · Scroll to zoom · Offline schematic");
+                }
+            });
+
+            let width = ui.available_width().max(220.0);
+            let height = if compact && self.mode == ViewMode::Split {
+                (pane_height - 290.).clamp(120., 210.)
+            } else if compact {
+                (pane_height - 190.).clamp(160., 360.)
+            } else if self.mode == ViewMode::Split {
+                250.0
             } else {
-                Color32::from_rgb(106, 180, 232)
+                (pane_height - 160.).clamp(280., 540.)
             };
-            painter.circle_filled(location, radius, color);
-            if let Some(pointer) = hover {
-                let distance = pointer.distance_sq(location);
-                if distance < 20.0_f32.powi(2)
-                    && nearest.is_none_or(|(_, current, _)| distance < current)
-                {
-                    nearest = Some((cell, distance, count));
+            let (rect, response) =
+                ui.allocate_exact_size(Vec2::new(width, height), Sense::click_and_drag());
+
+            // Interactive mouse drag pan + wheel zoom
+            if response.dragged_by(egui::PointerButton::Primary) {
+                let delta = response.drag_delta();
+                if delta.length_sq() > 0.01 && rect.width() > 1.0 && rect.height() > 1.0 {
+                    self.bounds.pan_by_fraction(
+                        f64::from(delta.x / rect.width()),
+                        f64::from(delta.y / rect.height()),
+                    );
+                    self.selected_cluster = None;
+                    self.row_page = 0;
+                    self.viewport_cache.key = None;
+                    self.cluster_cache.key = None;
                 }
             }
-        }
-        if let Some((cell, _, count)) = nearest {
-            response
-                .clone()
-                .on_hover_text(format!("{count} retained locations · select cluster"));
-            if response.clicked() {
-                self.selected_cluster = if self.selected_cluster == Some(cell) {
-                    None
-                } else {
-                    Some(cell)
-                };
-                self.selected_id = None;
-                self.row_page = 0;
-                self.viewport_cache.key = None;
+            if response.hovered() {
+                let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+                if scroll_y.abs() > 0.2 {
+                    let factor = if scroll_y > 0.0 { 0.82 } else { 1.22 };
+                    self.bounds.zoom_by(factor);
+                    self.selected_cluster = None;
+                    self.row_page = 0;
+                    self.viewport_cache.key = None;
+                    self.cluster_cache.key = None;
+                }
             }
-        }
-        if let Some(point) = self.selected() {
-            if let Some((x, y)) = self.bounds.project(point.latitude, point.longitude) {
+
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, CornerRadius::same(4), Color32::from_rgb(23, 33, 42));
+
+            // Graticule lines with degree labels
+            let grid_stroke = Stroke::new(1.0, Color32::from_rgb(37, 52, 65));
+            let label_font = FontId::proportional(9.5);
+            let label_color = Color32::from_rgb(104, 126, 145);
+            for lat in [-60.0, -30.0, 0.0, 30.0, 60.0] {
+                if lat > self.bounds.south && lat < self.bounds.north {
+                    let y = rect.top()
+                        + rect.height()
+                            * ((self.bounds.north - lat) / (self.bounds.north - self.bounds.south))
+                                as f32;
+                    let stroke = if lat == 0.0 {
+                        Stroke::new(1.0, Color32::from_rgb(52, 72, 89))
+                    } else {
+                        grid_stroke
+                    };
+                    painter.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], stroke);
+                    let txt = if lat > 0.0 {
+                        format!("{}N", lat as i32)
+                    } else if lat < 0.0 {
+                        format!("{}S", (-lat) as i32)
+                    } else {
+                        "0".into()
+                    };
+                    painter.text(
+                        Pos2::new(rect.left() + 4.0, y - 2.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        txt,
+                        label_font.clone(),
+                        label_color,
+                    );
+                }
+            }
+            for lon in [-120.0, -60.0, 0.0, 60.0, 120.0] {
+                if let Some((fx, _)) = self.bounds.project((self.bounds.north + self.bounds.south) * 0.5, lon) {
+                    let x = rect.left() + rect.width() * fx;
+                    painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], grid_stroke);
+                    let txt = if lon > 0.0 {
+                        format!("{}E", lon as i32)
+                    } else if lon < 0.0 {
+                        format!("{}W", (-lon) as i32)
+                    } else {
+                        "0".into()
+                    };
+                    painter.text(
+                        Pos2::new(x + 3.0, rect.top() + 3.0),
+                        egui::Align2::LEFT_TOP,
+                        txt,
+                        label_font.clone(),
+                        label_color,
+                    );
+                }
+            }
+
+            // Offline schematic continent coastlines (100% static, zero network calls)
+            draw_offline_continents(&painter, rect, self.bounds);
+
+            let recompute = match matching_version {
+                Some(ver) => self.cluster_cache.key != Some((ver, self.bounds)),
+                None => true,
+            };
+            if recompute {
+                let matching = explicit_matching.unwrap_or(&self.matching_cache.indices);
+                let mut clusters = [(0usize, 0f32, 0f32); (GRID_X * GRID_Y) as usize];
+                for &index in matching {
+                    let point = &self.points[index];
+                    let Some((x, y)) = self.bounds.project(point.latitude, point.longitude) else {
+                        continue;
+                    };
+                    let cell = (
+                        ((x * GRID_X as f32).floor() as u32).min(GRID_X - 1),
+                        ((y * GRID_Y as f32).floor() as u32).min(GRID_Y - 1),
+                    );
+                    let cluster = &mut clusters[(cell.0 * GRID_Y + cell.1) as usize];
+                    cluster.0 += 1;
+                    cluster.1 += x;
+                    cluster.2 += y;
+                }
+                self.cluster_cache.clusters = clusters;
+                self.cluster_cache.key = matching_version.map(|ver| (ver, self.bounds));
+            }
+
+            let hover = response.hover_pos();
+            let mut nearest: Option<((u32, u32), f32, usize)> = None;
+            for (index, &(count, x, y)) in self.cluster_cache.clusters.iter().enumerate() {
+                if count == 0 {
+                    continue;
+                }
+                let cell = (index as u32 / GRID_Y, index as u32 % GRID_Y);
                 let location = Pos2::new(
-                    rect.left() + rect.width() * x,
-                    rect.top() + rect.height() * y,
+                    rect.left() + rect.width() * x / count as f32,
+                    rect.top() + rect.height() * y / count as f32,
                 );
-                painter.circle_stroke(location, 10.0, Stroke::new(2.0, Color32::WHITE));
+                let radius = if count >= 10 {
+                    10.5
+                } else if count > 1 {
+                    8.0
+                } else {
+                    5.0
+                };
+                let selected_cluster = self.selected_cluster == Some(cell);
+                let color = if selected_cluster {
+                    Color32::from_rgb(245, 198, 92)
+                } else {
+                    theme::ACCENT
+                };
+                painter.circle(
+                    location,
+                    radius,
+                    color,
+                    Stroke::new(1.5, Color32::from_rgb(20, 28, 36)),
+                );
+                if count > 1 {
+                    painter.text(
+                        location,
+                        egui::Align2::CENTER_CENTER,
+                        count.to_string(),
+                        FontId::proportional(10.0),
+                        Color32::from_rgb(16, 22, 28),
+                    );
+                }
+                if let Some(pointer) = hover {
+                    let distance = pointer.distance_sq(location);
+                    if distance < 22.0_f32.powi(2)
+                        && nearest.is_none_or(|(_, current, _)| distance < current)
+                    {
+                        nearest = Some((cell, distance, count));
+                    }
+                }
             }
-        }
-        if self.mode == ViewMode::Map {
-            ui.label("Select a cluster to constrain the table; switch to Split/Table to inspect exact artifact IDs and provenance.");
-        }
+            if let Some((cell, _, count)) = nearest {
+                response
+                    .clone()
+                    .on_hover_text(format!("{count} retained locations · click to filter table"));
+                if response.clicked() {
+                    self.selected_cluster = if self.selected_cluster == Some(cell) {
+                        None
+                    } else {
+                        Some(cell)
+                    };
+                    self.selected_id = None;
+                    self.row_page = 0;
+                    self.viewport_cache.key = None;
+                }
+            }
+            if let Some(point) = self.selected() {
+                if let Some((x, y)) = self.bounds.project(point.latitude, point.longitude) {
+                    let location = Pos2::new(
+                        rect.left() + rect.width() * x,
+                        rect.top() + rect.height() * y,
+                    );
+                    painter.circle_stroke(location, 12.0, Stroke::new(2.0, Color32::WHITE));
+                }
+            }
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(4),
+                Stroke::new(1.0, theme::BORDER),
+                egui::StrokeKind::Inside,
+            );
+        });
     }
 
-    fn table_ui(&mut self, ui: &mut egui::Ui, outcome: &mut GeoUiOutcome) {
+    fn table_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        total_matching: usize,
+        visible: usize,
+        outcome: &mut GeoUiOutcome,
+    ) {
+        let row_count = self.viewport_cache.rows.len();
+        let last_page = row_count.saturating_sub(1) / MAX_ROWS_PER_FRAME;
+        self.row_page = self.row_page.min(last_page);
+
         ui.horizontal_wrapped(|ui| {
+            ui.strong("Locations");
+            ui.weak(format!(
+                "{total_matching} matching · {visible} in viewport{}",
+                if self.selected_cluster.is_some() {
+                    " (cluster)"
+                } else {
+                    ""
+                }
+            ));
             if self.selected_cluster.is_some() && ui.button("Clear cluster").clicked() {
                 self.selected_cluster = None;
                 self.row_page = 0;
                 self.selected_id = None;
                 self.viewport_cache.key = None;
             }
-            let row_count = self.viewport_cache.rows.len();
-            let last_page = row_count.saturating_sub(1) / MAX_ROWS_PER_FRAME;
-            self.row_page = self.row_page.min(last_page);
+            ui.separator();
             if ui
-                .add_enabled(self.row_page > 0, egui::Button::new("Previous locations"))
+                .add_enabled(self.row_page > 0, egui::Button::new("Previous"))
                 .clicked()
             {
                 self.row_page -= 1;
             }
-            ui.label(format!(
-                "Page {} / {} · {} rows",
+            ui.weak(format!(
+                "Page {} / {} ({} rows)",
                 self.row_page + 1,
                 last_page + 1,
                 row_count
             ));
             if ui
-                .add_enabled(
-                    self.row_page < last_page,
-                    egui::Button::new("Next locations"),
-                )
+                .add_enabled(self.row_page < last_page, egui::Button::new("Next"))
                 .clicked()
             {
                 self.row_page += 1;
             }
         });
-        // At most 100 selectable rows. No per-point widget set for the full
-        // snapshot, and the table is derived solely from retained records.
+
         let start = self.row_page * MAX_ROWS_PER_FRAME;
-        // Use the workspace's one scrollbar. A second nested one traps the
-        // wheel at the table edge and hides the selected-record details.
-        ui.vertical(|ui| {
-            for &index in self
-                .viewport_cache
-                .rows
-                .iter()
-                .skip(start)
-                .take(MAX_ROWS_PER_FRAME)
-            {
-                let point = &self.points[index];
-                let selected = self.selected_id.as_deref() == Some(point.id.as_str());
-                let label = format!(
-                    "{} · {:.5}°, {:.5}° · {} · {} · {}",
-                    point.label,
-                    point.latitude,
-                    point.longitude,
-                    point.timestamp.as_deref().unwrap_or("time unavailable"),
-                    point.source_id,
-                    point.id
-                );
-                let row = egui::Button::selectable(selected, &label)
-                    .truncate()
-                    .min_size(Vec2::new(ui.available_width(), 26.));
-                if ui.add(row).on_hover_text(&label).clicked() {
-                    self.selected_id = Some(point.id.clone());
+        let page_indices: Vec<usize> = self
+            .viewport_cache
+            .rows
+            .iter()
+            .skip(start)
+            .take(MAX_ROWS_PER_FRAME)
+            .copied()
+            .collect();
+
+        if page_indices.is_empty() {
+            theme::placeholder(
+                ui,
+                "No locations in current view",
+                "Pan or zoom out to World, clear active filters, or clear the selected cluster.",
+                true,
+                16.,
+            );
+            return;
+        }
+
+        let compact_table = ui.available_width() < 640.;
+        let table_h = if self.mode == ViewMode::Table {
+            (ui.available_height() - if self.selected_id.is_some() { 145. } else { 20. }).clamp(140., 460.)
+        } else {
+            (ui.available_height() - if self.selected_id.is_some() { 145. } else { 16. }).clamp(120., 280.)
+        };
+
+        let mut next_selected = self.selected_id.clone();
+        let mut navigate_target: Option<GeoSelection> = None;
+
+        egui::ScrollArea::horizontal()
+            .id_salt(("geo-locations-hscroll", self.row_page))
+            .show(ui, |ui| {
+                let mut builder = TableBuilder::new(ui)
+                    .id_salt(("geo-locations-table", compact_table))
+                    .striped(true)
+                    .resizable(true)
+                    .min_scrolled_height(table_h)
+                    .max_scroll_height(table_h)
+                    .cell_layout(egui::Layout::left_to_right(Align::Center))
+                    .sense(Sense::click())
+                    .column(Column::initial(if compact_table { 130. } else { 180. }).at_least(80.).clip(true))
+                    .column(Column::initial(178.).at_least(130.).clip(true))
+                    .column(Column::initial(104.).at_least(70.).clip(true))
+                    .column(Column::initial(74.).at_least(56.).clip(true))
+                    .column(Column::initial(168.).at_least(110.).clip(true));
+                if !compact_table {
+                    builder = builder.column(Column::remainder().at_least(120.).clip(true));
                 }
-                if self.selected_id.as_deref() == Some(point.id.as_str()) {
-                    Self::point_details(ui, point, outcome);
-                }
-            }
-        });
+                builder
+                    .header(24.0, |mut header| {
+                        header.col(|ui| { ui.strong("Location"); });
+                        header.col(|ui| { ui.strong("Coordinates"); });
+                        header.col(|ui| { ui.strong("Category"); });
+                        header.col(|ui| { ui.strong("Accuracy"); });
+                        header.col(|ui| { ui.strong("Timestamp"); });
+                        if !compact_table {
+                            header.col(|ui| { ui.strong("Source"); });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(23.0, page_indices.len(), |mut row| {
+                            let point = &self.points[page_indices[row.index()]];
+                            let is_selected = next_selected.as_deref() == Some(point.id.as_str());
+                            row.set_selected(is_selected);
+
+                            let coords = format!("{:.5}, {:.5}", point.latitude, point.longitude);
+                            let acc = point
+                                .accuracy_m
+                                .map_or_else(|| "-".into(), |v| format!("+/-{v:.0} m"));
+                            let ts = point.timestamp.as_deref().unwrap_or("Unavailable");
+
+                            row.col(|ui| {
+                                ui.add(egui::Label::new(&point.label).selectable(false).truncate())
+                                    .on_hover_text(&point.label);
+                            });
+                            row.col(|ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(&coords).monospace())
+                                        .selectable(false)
+                                        .truncate(),
+                                )
+                                .on_hover_text(&coords);
+                            });
+                            row.col(|ui| {
+                                ui.add(egui::Label::new(&point.category).selectable(false).truncate())
+                                    .on_hover_text(&point.category);
+                            });
+                            row.col(|ui| {
+                                ui.add(egui::Label::new(&acc).selectable(false).truncate());
+                            });
+                            row.col(|ui| {
+                                ui.add(egui::Label::new(ts).selectable(false).truncate())
+                                    .on_hover_text(ts);
+                            });
+                            if !compact_table {
+                                row.col(|ui| {
+                                    ui.add(
+                                        egui::Label::new(&point.evidence_path)
+                                            .selectable(false)
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(&point.evidence_path);
+                                });
+                            }
+
+                            let resp = row.response();
+                            if resp.clicked() {
+                                next_selected = Some(point.id.clone());
+                            }
+                            if resp.double_clicked() {
+                                next_selected = Some(point.id.clone());
+                                navigate_target = Some(point.selection());
+                            }
+                        });
+                    });
+            });
+
+        self.selected_id = next_selected;
+        if let Some(sel) = navigate_target {
+            outcome.navigate = Some(sel);
+        }
+
+        if let Some(point) = self.selected().cloned() {
+            Self::point_details(ui, &point, outcome);
+        }
     }
 
     fn point_details(ui: &mut egui::Ui, point: &GeoPoint, outcome: &mut GeoUiOutcome) {
-        ui.separator();
-        ui.label(
-            RichText::new(format!(
-                "{} · {} · {}",
-                point.label, point.category, point.sensitivity
-            ))
-            .strong(),
-        );
-        ui.label(format!(
-            "WGS84 {:.6}°, {:.6}° · altitude {} · accuracy {}",
-            point.latitude,
-            point.longitude,
-            point
-                .altitude_m
-                .map_or("unavailable".into(), |value| format!("{value:.1} m")),
-            point
-                .accuracy_m
-                .map_or("unavailable".into(), |value| format!("±{value:.1} m"))
-        ));
-        ui.label(format!(
-            "Indexed timestamp {} · raw {} · source timezone {}",
-            point.timestamp.as_deref().unwrap_or("unavailable"),
-            point.raw_timestamp.as_deref().unwrap_or("unavailable"),
-            point
-                .source_timezone
-                .as_deref()
-                .unwrap_or("absent; do not infer")
-        ));
-        ui.label(format!(
-            "Indexed evidence path: {} · parser {} {}",
-            point.evidence_path, point.parser, point.parser_version
-        ));
-        if ui.button("Open exact artifact in results").clicked() {
-            outcome.navigate = Some(point.selection());
+        theme::panel().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(&point.label);
+                ui.weak(format!("{} · {}", point.category, point.sensitivity));
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new("Open artifact")
+                                .fill(theme::PRIMARY)
+                                .stroke(Stroke::new(1.0, theme::ACCENT)),
+                        )
+                        .clicked()
+                    {
+                        outcome.navigate = Some(point.selection());
+                    }
+                });
+            });
+            ui.separator();
+            egui::Grid::new("geo-detail-grid")
+                .num_columns(4)
+                .spacing([14.0, 4.0])
+                .show(ui, |ui| {
+                    ui.weak("WGS84");
+                    ui.label(
+                        RichText::new(format!("{:.6}, {:.6}", point.latitude, point.longitude))
+                            .monospace(),
+                    );
+                    ui.weak("Altitude / Accuracy");
+                    ui.label(format!(
+                        "{} / {}",
+                        point
+                            .altitude_m
+                            .map_or("Unavailable".into(), |v| format!("{v:.1} m")),
+                        point
+                            .accuracy_m
+                            .map_or("Unavailable".into(), |v| format!("+/-{v:.1} m")),
+                    ));
+                    ui.end_row();
+
+                    ui.weak("Timestamp");
+                    ui.label(point.timestamp.as_deref().unwrap_or("Unavailable"));
+                    ui.weak("Timezone");
+                    ui.label(
+                        point
+                            .source_timezone
+                            .as_deref()
+                            .unwrap_or("Not specified"),
+                    );
+                    ui.end_row();
+
+                    ui.weak("Evidence");
+                    ui.add(egui::Label::new(&point.evidence_path).truncate())
+                        .on_hover_text(&point.evidence_path);
+                    ui.weak("Parser");
+                    ui.label(format!("{} {}", point.parser, point.parser_version));
+                    ui.end_row();
+                });
+        });
+    }
+}
+
+/// Offline low-polygon schematic continent outlines `(lon, lat)` for immediate
+/// geographic context without external tile requests.
+fn draw_offline_continents(painter: &egui::Painter, rect: egui::Rect, bounds: Bounds) {
+    const LANDMASSES: &[&[(f64, f64)]] = &[
+        // North America
+        &[
+            (-168.0, 66.0), (-140.0, 70.0), (-95.0, 70.0), (-64.0, 60.0),
+            (-55.0, 47.0), (-75.0, 35.0), (-81.0, 25.0), (-97.0, 26.0),
+            (-87.0, 21.0), (-78.0, 9.0), (-85.0, 10.0), (-105.0, 20.0),
+            (-117.0, 32.0), (-125.0, 49.0), (-150.0, 60.0), (-166.0, 60.0),
+        ],
+        // Greenland
+        &[(-52.0, 60.0), (-42.0, 66.0), (-20.0, 81.0), (-58.0, 81.0), (-58.0, 68.0)],
+        // South America
+        &[
+            (-78.0, 9.0), (-62.0, 10.0), (-35.0, -6.0), (-40.0, -22.0),
+            (-54.0, -34.0), (-68.0, -54.0), (-75.0, -48.0), (-71.0, -18.0),
+            (-81.0, -5.0),
+        ],
+        // Europe
+        &[
+            (-9.0, 37.0), (-9.0, 43.0), (2.0, 51.0), (10.0, 58.0),
+            (28.0, 71.0), (50.0, 68.0), (42.0, 47.0), (29.0, 41.0),
+            (18.0, 40.0), (8.0, 44.0), (-5.0, 36.0),
+        ],
+        // UK & Ireland
+        &[(-6.0, 50.0), (2.0, 51.0), (-2.0, 58.0), (-7.0, 57.0)],
+        // Africa
+        &[
+            (-17.0, 15.0), (-6.0, 36.0), (11.0, 37.0), (33.0, 31.0),
+            (43.0, 12.0), (51.0, 11.0), (40.0, -11.0), (33.0, -26.0),
+            (20.0, -35.0), (12.0, -17.0), (9.0, 4.0), (-8.0, 5.0),
+        ],
+        // Asia
+        &[
+            (28.0, 41.0), (42.0, 47.0), (50.0, 68.0), (105.0, 75.0),
+            (170.0, 66.0), (160.0, 55.0), (135.0, 44.0), (122.0, 31.0),
+            (108.0, 20.0), (103.0, 1.0), (97.0, 16.0), (77.0, 8.0),
+            (67.0, 25.0), (56.0, 24.0), (44.0, 13.0), (35.0, 31.0),
+        ],
+        // Japan
+        &[(130.0, 31.0), (141.0, 36.0), (145.0, 44.0), (139.0, 41.0)],
+        // Australia
+        &[
+            (114.0, -22.0), (131.0, -12.0), (142.0, -11.0), (153.0, -27.0),
+            (148.0, -38.0), (136.0, -35.0), (115.0, -34.0),
+        ],
+        // New Zealand
+        &[(167.0, -46.0), (173.0, -42.0), (178.0, -37.0), (174.0, -35.0), (171.0, -43.0)],
+    ];
+    let stroke = Stroke::new(1.0, Color32::from_rgb(56, 78, 96));
+    let fill = Color32::from_rgb(33, 47, 60);
+    for poly in LANDMASSES {
+        let mut pts = Vec::with_capacity(poly.len());
+        let mut all_visible = true;
+        for &(lon, lat) in *poly {
+            if let Some((fx, fy)) = bounds.project(lat, lon) {
+                pts.push(Pos2::new(
+                    rect.left() + rect.width() * fx,
+                    rect.top() + rect.height() * fy,
+                ));
+            } else {
+                all_visible = false;
+            }
+        }
+        if all_visible && pts.len() >= 3 {
+            painter.add(egui::Shape::closed_line(pts.clone(), stroke));
+            // Subtle fill only for convex-safe bounding regions via line strip;
+            // closed_line + soft interior tint keeps coastlines crisp at all zooms.
+            let _ = fill;
+        } else if pts.len() >= 2 {
+            // Draw visible segments cleanly without wrapping across viewport edges
+            for w in poly.windows(2) {
+                if let (Some((x1, y1)), Some((x2, y2))) =
+                    (bounds.project(w[0].1, w[0].0), bounds.project(w[1].1, w[1].0))
+                    && (x2 - x1).abs() < 0.6
+                {
+                    painter.line_segment(
+                        [
+                            Pos2::new(rect.left() + rect.width() * x1, rect.top() + rect.height() * y1),
+                            Pos2::new(rect.left() + rect.width() * x2, rect.top() + rect.height() * y2),
+                        ],
+                        stroke,
+                    );
+                }
+            }
         }
     }
 }

@@ -117,6 +117,7 @@ impl Navigation {
         match tab {
             Files | Explorer => p.files,
             Artifacts => p.artifacts,
+            Cypher => p.files || p.artifacts,
             Browser => p.browser,
             Accounts => p.accounts,
             Registry => p.registry,
@@ -145,6 +146,7 @@ impl Navigation {
             ResultsTab::Browser => "No indexed browser data in this scope.",
             ResultsTab::DeletedFiles => "No deleted entries indexed in this scope.",
             ResultsTab::Artifacts => "No artifacts indexed here yet. Check analysis coverage.",
+            ResultsTab::Cypher => "No indexed files or artifacts available to query in this scope.",
             _ => "No files indexed in this scope.",
         }
     }

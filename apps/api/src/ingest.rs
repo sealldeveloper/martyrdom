@@ -2640,14 +2640,39 @@ impl IngestService {
             fs::remove_file(&catalog_path)?;
         }
 
-        let message = if is_ad1 {
+        let (message, is_non_tsk) = if is_ad1 {
             crate::image_content::ad1_catalog::create(&catalog_path, &source, &spec.primary)?;
-            "Importing AD1 logical image catalog".into()
+            ("Importing AD1 logical image catalog".into(), true)
         } else if is_zip {
             crate::image_content::zip_catalog::create(&catalog_path, &source, &spec.primary)?;
-            "Importing ZIP logical image catalog".into()
+            ("Importing ZIP logical image catalog".into(), true)
+        } else if crate::image_content::fatx_catalog::has_fatx_partitions(&spec) {
+            job.message = format!("Cataloging Xbox FATX/XTAF partitions in {image_scope}");
+            self.control.update_job(&job)?;
+            self.publish_nonfatal(&job.case_id, "job.updated", &job);
+            let fatx_msg = crate::image_content::fatx_catalog::try_create(
+                &catalog_path,
+                &source,
+                &spec,
+            )?
+            .ok_or_else(|| AppError::Unavailable("failed to catalog Xbox FATX/XTAF partitions".into()))?;
+            (fatx_msg, true)
         } else {
-            self.catalog_tsk_image_with_progress(&catalog_path, &spec, &image_scope, &mut job)?
+            match self.catalog_tsk_image_with_progress(&catalog_path, &spec, &image_scope, &mut job)
+            {
+                Ok(msg) => (msg, false),
+                Err(tsk_err) => {
+                    if let Ok(Some(fatx_msg)) = crate::image_content::fatx_catalog::try_create(
+                        &catalog_path,
+                        &source,
+                        &spec,
+                    ) {
+                        (fatx_msg, true)
+                    } else {
+                        return Err(tsk_err);
+                    }
+                }
+            }
         };
         self.import_image_catalog(
             source,
@@ -2656,7 +2681,7 @@ impl IngestService {
             catalog_path,
             message,
             import_label,
-            is_ad1 || is_zip,
+            is_non_tsk,
         )
     }
 
@@ -2932,46 +2957,88 @@ impl IngestService {
             committed_batches += 1;
         }
 
-        for technique in &mut techniques {
-            if technique.definition.manifest.mode == TechniqueMode::DataSource {
-                self.finish_technique(
-                    technique,
-                    "skipped",
-                    "runner-unsupported",
-                    "Data-source technique requires a dedicated source adapter and was not fed ordinary image files",
-                    None,
-                );
-            } else {
-                self.finish_technique(
-                    technique,
-                    "skipped",
-                    "blocked",
-                    "Image-backed file technique execution is blocked during initial ingest until source-backed staging runs through the analysis boundary",
-                    None,
-                );
-            }
-        }
-
         source.status = "ready".into();
         source.file_count = processed;
         source.updated_at = now();
-        job.status = "complete".into();
-        job.phase = "complete".into();
-        job.processed = processed;
-        job.total = Some(processed);
-        job.warning_count = warnings + techniques.len() as u64;
-        job.message = if techniques.is_empty() {
-            indexing_summary(processed, committed_batches, true)
-        } else {
-            format!(
-                "Indexed {processed} image entries; {} selected techniques were blocked because image-backed file staging is not available",
-                techniques.len()
-            )
-        };
-        job.completed_at = Some(now());
         self.control.update_source(&source)?;
-        self.control.update_job(&job)?;
         self.publish_nonfatal(&job.case_id, "source.updated", &source);
+
+        if techniques.is_empty() {
+            job.status = "complete".into();
+            job.phase = "complete".into();
+            job.processed = processed;
+            job.total = Some(processed);
+            job.warning_count = warnings;
+            job.message = indexing_summary(processed, committed_batches, true);
+            job.completed_at = Some(now());
+            self.control.update_job(&job)?;
+            self.publish_nonfatal(&job.case_id, "job.updated", &job);
+            return Ok(());
+        }
+
+        // Run all selected image techniques immediately after cataloging so
+        // choosing "Source defaults", "All compatible", or a custom selection
+        // during live import executes them instead of skipping everything.
+        if let Err(error) = self
+            .image_content
+            .ensure_companion_index(&source.case_id, &source)
+        {
+            tracing::warn!(error = %error, "could not index image companion lookups");
+        }
+        job.phase = "selecting-inputs".into();
+        job.processed = 0;
+        job.total = Some(techniques.len() as u64);
+        job.message = format!(
+            "Indexed {processed} entries; selecting inputs for {} techniques",
+            techniques.len()
+        );
+        self.control.update_job(&job)?;
+        self.publish_nonfatal(&job.case_id, "job.updated", &job);
+
+        let (mut candidates, overflow) =
+            self.collect_indexed_candidates(&source, &techniques)?;
+        job.phase = "techniques".into();
+        job.message = format!("Running {} selected techniques", techniques.len());
+        self.control.update_job(&job)?;
+        self.publish_nonfatal(&job.case_id, "job.updated", &job);
+
+        let outcome =
+            self.run_image_techniques(&source, &mut techniques, &mut candidates, &overflow);
+        self.update_analysis_source_summary(&source, &techniques, outcome.derived.len() as u64)?;
+
+        let completed = techniques
+            .iter()
+            .filter(|technique| technique.run.status == "complete")
+            .count();
+        let skipped = techniques
+            .iter()
+            .filter(|technique| technique.run.status == "skipped")
+            .count();
+        let failed = techniques
+            .iter()
+            .filter(|technique| technique.run.status == "failed")
+            .count();
+        let total_artifacts: u64 = techniques
+            .iter()
+            .map(|technique| technique.run.artifact_count)
+            .sum();
+        let total_warnings: u64 = warnings
+            + techniques
+                .iter()
+                .map(|technique| technique.run.warning_count)
+                .sum::<u64>()
+                .max(outcome.warnings);
+        job.status = if failed > 0 { "failed" } else { "complete" }.into();
+        job.phase = job.status.clone();
+        job.processed = techniques.len() as u64;
+        job.total = Some(techniques.len() as u64);
+        job.warning_count = total_warnings;
+        job.message = format!(
+            "Indexed {processed} entries; analysis finished: {completed} complete, {skipped} skipped, {failed} failed ({total_artifacts} artifacts)"
+        );
+        job.error = (failed > 0).then(|| format!("{failed} selected techniques failed"));
+        job.completed_at = Some(now());
+        self.control.update_job(&job)?;
         self.publish_nonfatal(&job.case_id, "job.updated", &job);
         Ok(())
     }

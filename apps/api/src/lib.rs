@@ -8,6 +8,7 @@ mod commands;
 pub mod config;
 mod content;
 pub mod control;
+pub mod cypher;
 pub mod deletion;
 pub(crate) mod direct_image;
 pub mod email;

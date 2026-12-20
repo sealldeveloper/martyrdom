@@ -1419,22 +1419,145 @@ impl ProgressView {
                                 if analysis
                                     && matches!(
                                         job.status.as_str(),
-                                        "failed" | "skipped" | "cancelled"
+                                        "failed" | "skipped" | "cancelled" | "complete"
                                     )
-                                    && ui
-                                        .add_enabled(
-                                            enabled && can_retry,
-                                            egui::Button::new("Retry"),
-                                        )
-                                        .clicked()
                                 {
-                                    action = Some(DockAction::Command(
-                                        super::Command::RetryAnalysis {
+                                    let is_complete = job.status == "complete";
+                                    let btn_label = if is_complete { "Re-run" } else { "Retry" };
+                                    let mut failed_ids = Vec::new();
+                                    let mut failed_or_skipped_ids = Vec::new();
+                                    let mut same_scan_ids = Vec::new();
+                                    let mut seen_same = HashSet::new();
+                                    for child in jobs.iter().filter(|c| {
+                                        c.parent_job_id.as_deref() == Some(job.id.as_str())
+                                            && c.data_source_id == job.data_source_id
+                                    }) {
+                                        if let Some(tid) = child.technique_id.as_ref()
+                                            && seen_same.insert(tid.as_str())
+                                        {
+                                            same_scan_ids.push(tid.clone());
+                                            if child.status == "failed" {
+                                                failed_ids.push(tid.clone());
+                                                failed_or_skipped_ids.push(tid.clone());
+                                            } else if matches!(
+                                                child.status.as_str(),
+                                                "skipped" | "cancelled"
+                                            ) {
+                                                failed_or_skipped_ids.push(tid.clone());
+                                            }
+                                        }
+                                    }
+                                    let source_kind = sources
+                                        .iter()
+                                        .find(|s| {
+                                            s.case_id == case && s.id == job.data_source_id
+                                        })
+                                        .map(|s| s.kind.as_str());
+                                    let compatible_ids: Vec<String> = source_kind
+                                        .map(|kind| {
+                                            techniques
+                                                .iter()
+                                                .filter(|t| {
+                                                    t.supported_source_kinds
+                                                        .iter()
+                                                        .any(|k| k == kind)
+                                                })
+                                                .map(|t| t.id.clone())
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    let start_subset = |ids: Vec<String>| {
+                                        DockAction::Command(super::Command::StartAnalysis {
                                             case_id: case.into(),
                                             source_id: job.data_source_id.clone(),
-                                            job_id: job.id.clone(),
-                                        },
-                                    ));
+                                            input: create_analysis_run_for_ids(ids),
+                                            memory_config: None,
+                                        })
+                                    };
+                                    ui.add_enabled_ui(enabled && can_retry, |ui| {
+                                        ui.menu_button(btn_label, |ui| {
+                                            if !failed_ids.is_empty()
+                                                && ui
+                                                    .button(format!(
+                                                        "Retry failed ({})",
+                                                        failed_ids.len()
+                                                    ))
+                                                    .clicked()
+                                            {
+                                                action = Some(start_subset(failed_ids.clone()));
+                                                ui.close();
+                                            }
+                                            if !failed_or_skipped_ids.is_empty()
+                                                && failed_or_skipped_ids.len() != failed_ids.len()
+                                                && ui
+                                                    .button(format!(
+                                                        "Retry failed & skipped ({})",
+                                                        failed_or_skipped_ids.len()
+                                                    ))
+                                                    .clicked()
+                                            {
+                                                action = Some(start_subset(
+                                                    failed_or_skipped_ids.clone(),
+                                                ));
+                                                ui.close();
+                                            }
+                                            if !same_scan_ids.is_empty() {
+                                                if ui
+                                                    .button(format!(
+                                                        "Restart same scan ({})",
+                                                        same_scan_ids.len()
+                                                    ))
+                                                    .clicked()
+                                                {
+                                                    action =
+                                                        Some(start_subset(same_scan_ids.clone()));
+                                                    ui.close();
+                                                }
+                                            } else if !is_complete
+                                                && ui.button("Restart same scan").clicked()
+                                            {
+                                                action = Some(DockAction::Command(
+                                                    super::Command::RetryAnalysis {
+                                                        case_id: case.into(),
+                                                        source_id: job.data_source_id.clone(),
+                                                        job_id: job.id.clone(),
+                                                    },
+                                                ));
+                                                ui.close();
+                                            }
+                                            if !compatible_ids.is_empty()
+                                                && ui
+                                                    .button(format!(
+                                                        "Run all compatible ({})",
+                                                        compatible_ids.len()
+                                                    ))
+                                                    .clicked()
+                                            {
+                                                action =
+                                                    Some(start_subset(compatible_ids.clone()));
+                                                ui.close();
+                                            }
+                                            if !is_complete {
+                                                ui.separator();
+                                                if ui
+                                                    .button("Replay original plan")
+                                                    .on_hover_text(
+                                                        "Replay using the saved original analysis plan and options",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action = Some(DockAction::Command(
+                                                        super::Command::RetryAnalysis {
+                                                            case_id: case.into(),
+                                                            source_id: job.data_source_id.clone(),
+                                                            job_id: job.id.clone(),
+                                                        },
+                                                    ));
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
+                                    });
                                 }
                                 let source_failed = sources.iter().any(|s| {
                                     s.case_id == case
@@ -2166,7 +2289,7 @@ fn current_row_indexed(
         && job.parent_job_id.is_some();
     let can_retry_child = matches!(
         job.status.as_str(),
-        "failed" | "skipped" | "cancelled"
+        "failed" | "skipped" | "cancelled" | "complete"
     ) && job.parent_job_id.is_some();
     if can_defer || can_cancel || can_retry_child {
         frame_resp.response.container_context_menu(|ui| {
@@ -2196,24 +2319,59 @@ fn current_row_indexed(
                 }));
                 ui.close();
             }
-            if can_retry_child
-                && ui
-                    .add_enabled(
-                        enabled && can_retry,
-                        egui::Button::new("Retry technique"),
-                    )
+            if can_retry_child {
+                let retry_label = if job.status == "complete" {
+                    "Re-run technique"
+                } else {
+                    "Retry technique"
+                };
+                if ui
+                    .add_enabled(enabled && can_retry, egui::Button::new(retry_label))
                     .clicked()
-            {
-                row_action = Some(DockAction::Command(super::Command::RetryAnalysis {
-                    case_id: case.into(),
-                    source_id: job.data_source_id.clone(),
-                    job_id: job.id.clone(),
-                }));
-                ui.close();
+                {
+                    if let Some(tid) = job.technique_id.clone() {
+                        row_action = Some(DockAction::Command(super::Command::StartAnalysis {
+                            case_id: case.into(),
+                            source_id: job.data_source_id.clone(),
+                            input: create_analysis_run_for_ids(vec![tid]),
+                            memory_config: None,
+                        }));
+                    } else {
+                        row_action = Some(DockAction::Command(super::Command::RetryAnalysis {
+                            case_id: case.into(),
+                            source_id: job.data_source_id.clone(),
+                            job_id: job.id.clone(),
+                        }));
+                    }
+                    ui.close();
+                }
             }
         });
     }
     row_action
+}
+
+fn create_analysis_run_for_ids(
+    technique_ids: Vec<String>,
+) -> martyrdom_api::models::CreateAnalysisRun {
+    martyrdom_api::models::CreateAnalysisRun {
+        technique_ids: Some(technique_ids),
+        analysis_secrets: Vec::new(),
+        analysis_secret_references: Vec::new(),
+        firefox_primary_password: None,
+        firefox_decrypt_logins: None,
+        chromium_safe_storage_password: None,
+        chromium_master_key_hex: None,
+        chromium_decrypt_secrets: None,
+        chromium_platform: None,
+        chromium_use_recovered_keychain_secret: false,
+        electron_safe_storage_password: None,
+        electron_master_key_hex: None,
+        electron_decrypt_secrets: None,
+        electron_platform: None,
+        electron_use_recovered_keychain_secret: false,
+        zoom_decrypt: None,
+    }
 }
 
 #[cfg(test)]

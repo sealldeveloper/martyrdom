@@ -12,6 +12,7 @@ mod autorun_preview;
 mod autoscroll;
 mod bmp_preflight;
 mod case_preferences;
+mod cypher_view;
 mod deleted_files_view;
 mod directory_tree;
 mod document;
@@ -59,6 +60,7 @@ mod wifi_preview;
 
 use artifact_facets::{ArtifactFacetsRequest, ArtifactFacetsView, ArtifactTypeSelection};
 use case_preferences::{Preferences, Selection, SourceRef, WorkspaceOptions};
+use cypher_view::CypherView;
 use deleted_files_view::{DeletedFilesRequest, DeletedFilesView, FilesNavigation};
 use explorer::{ExplorerRequest, SourceExplorer};
 use geolocation_view::{GeoPoint, GeoRequest, GeoSelection, GeolocationView};
@@ -125,6 +127,7 @@ enum ResultsTab {
     Geolocation,
     Registry,
     Artifacts,
+    Cypher,
     Explorer,
     Summary,
     Accounts,
@@ -1457,6 +1460,12 @@ enum Command {
     ArtifactSecretReveal(artifact_display::RevealRequest),
     WebArtifactTree(WebArtifactTreeRequest),
     OsAccounts(OsAccountsRequest),
+    Cypher {
+        case_id: String,
+        source_id: Option<String>,
+        request_id: u64,
+        query: String,
+    },
     ReadRange {
         case_id: String,
         file_id: String,
@@ -1685,6 +1694,12 @@ enum Event {
     OsAccounts {
         request: OsAccountsRequest,
         result: Result<OsAccountsResponse>,
+    },
+    Cypher {
+        case_id: String,
+        source_id: Option<String>,
+        request_id: u64,
+        result: Result<martyrdom_api::cypher::CypherQueryResult>,
     },
     Range {
         case_id: String,
@@ -2329,6 +2344,69 @@ fn run_core(
                 );
             }
         });
+    let (artifacts_tx, artifacts_rx) =
+        std::sync::mpsc::sync_channel::<(String, u64, ArtifactQuery)>(16);
+    let latest_artifact_req = Arc::new(AtomicU64::new(0));
+    let artifacts_latest = Arc::clone(&latest_artifact_req);
+    let artifacts_core = core.clone();
+    let artifacts_replies = tx.clone();
+    let artifacts_repaint = ctx.clone();
+    let _artifacts_worker = std::thread::Builder::new()
+        .name("martyrdom-artifacts".into())
+        .spawn(move || {
+            for (case_id, request_id, query) in artifacts_rx {
+                // Skip superseded searches immediately so rapid filter/Event ID
+                // toggles never pile up behind an older DuckDB scan.
+                if request_id < artifacts_latest.load(Ordering::Acquire) {
+                    continue;
+                }
+                let page = if query.artifact_type.as_deref() == Some("os.shell_history") {
+                    artifact_reader::history(&artifacts_core, &case_id, query, max_content_bytes)
+                } else {
+                    artifacts_core
+                        .list_artifacts(&case_id, query)
+                        .map_err(|e| e.to_string())
+                };
+                send_event(
+                    &artifacts_replies,
+                    &artifacts_repaint,
+                    Event::Artifacts {
+                        page,
+                        case_id,
+                        request_id,
+                    },
+                );
+            }
+        });
+    let (cypher_tx, cypher_rx) =
+        std::sync::mpsc::sync_channel::<(String, Option<String>, u64, String)>(8);
+    let latest_cypher_req = Arc::new(AtomicU64::new(0));
+    let cypher_latest = Arc::clone(&latest_cypher_req);
+    let cypher_core = core.clone();
+    let cypher_replies = tx.clone();
+    let cypher_repaint = ctx.clone();
+    let _cypher_worker = std::thread::Builder::new()
+        .name("martyrdom-cypher".into())
+        .spawn(move || {
+            for (case_id, source_id, request_id, query) in cypher_rx {
+                if request_id < cypher_latest.load(Ordering::Acquire) {
+                    continue;
+                }
+                let result = cypher_core
+                    .run_cypher_query(&case_id, source_id.as_deref(), &query)
+                    .map_err(|e| e.to_string());
+                send_event(
+                    &cypher_replies,
+                    &cypher_repaint,
+                    Event::Cypher {
+                        case_id,
+                        source_id,
+                        request_id,
+                        result,
+                    },
+                );
+            }
+        });
     for command in rx {
         let event = match command {
             Command::ListCases => Event::Cases(core.list_cases().map_err(|e| e.to_string())),
@@ -2609,16 +2687,26 @@ fn run_core(
                 case_id,
                 request_id,
                 query,
-            } => Event::Artifacts {
-                page: if query.artifact_type.as_deref() == Some("os.shell_history") {
-                    artifact_reader::history(&core, &case_id, query, max_content_bytes)
-                } else {
-                    core.list_artifacts(&case_id, query)
-                        .map_err(|e| e.to_string())
-                },
-                case_id,
-                request_id,
-            },
+            } => {
+                use std::sync::mpsc::TrySendError;
+                latest_artifact_req.store(request_id, Ordering::Release);
+                match artifacts_tx.try_send((case_id, request_id, query)) {
+                    Ok(()) => continue,
+                    Err(TrySendError::Full((case_id, request_id, _))) => Event::Artifacts {
+                        case_id,
+                        request_id,
+                        page: Err(
+                            "Artifact search queue is busy; retry after current query finishes."
+                                .into(),
+                        ),
+                    },
+                    Err(TrySendError::Disconnected((case_id, request_id, _))) => Event::Artifacts {
+                        case_id,
+                        request_id,
+                        page: Err("Artifact search worker is unavailable; restart the desktop.".into()),
+                    },
+                }
+            }
             Command::ArtifactFacets(request) => Event::ArtifactFacets {
                 result: core
                     .artifact_facets(&request.case_id, request.source_id.as_deref())
@@ -2659,6 +2747,37 @@ fn run_core(
                             "OS Accounts worker is unavailable; restart the desktop.".into(),
                         ),
                     },
+                }
+            }
+            Command::Cypher {
+                case_id,
+                source_id,
+                request_id,
+                query,
+            } => {
+                use std::sync::mpsc::TrySendError;
+                latest_cypher_req.store(request_id, Ordering::Release);
+                match cypher_tx.try_send((case_id, source_id, request_id, query)) {
+                    Ok(()) => continue,
+                    Err(TrySendError::Full((case_id, source_id, request_id, _))) => Event::Cypher {
+                        case_id,
+                        source_id,
+                        request_id,
+                        result: Err(
+                            "Cypher query queue is busy; wait for the current query to finish."
+                                .into(),
+                        ),
+                    },
+                    Err(TrySendError::Disconnected((case_id, source_id, request_id, _))) => {
+                        Event::Cypher {
+                            case_id,
+                            source_id,
+                            request_id,
+                            result: Err(
+                                "Cypher query worker is unavailable; restart the desktop.".into(),
+                            ),
+                        }
+                    }
                 }
             }
             Command::Structured(..)
@@ -3225,6 +3344,8 @@ struct Desktop {
     applied_artifact_type: String,
     search_text: String,
     applied_search: String,
+    cypher_view: CypherView,
+    cypher_request_id: u64,
     new_case: bool,
     edit_case: Option<CaseRecord>,
     new_source: bool,
@@ -3560,6 +3681,8 @@ impl Desktop {
             applied_artifact_type: String::new(),
             search_text: String::new(),
             applied_search: String::new(),
+            cypher_view: CypherView::default(),
+            cypher_request_id: 0,
             new_case: false,
             edit_case: None,
             new_source: false,
@@ -4257,6 +4380,7 @@ impl Desktop {
             ResultsTab::Geolocation => "geo",
             ResultsTab::Registry => "registry",
             ResultsTab::Artifacts => "artifacts",
+            ResultsTab::Cypher => "cypher",
             ResultsTab::Explorer => "explorer",
             ResultsTab::Summary => "summary",
             ResultsTab::Accounts => "accounts",
@@ -4646,6 +4770,7 @@ impl Desktop {
         let mut view = CaseViewState::default();
         view.tab = match saved.tab.as_str() {
             "artifacts" => ResultsTab::Artifacts,
+            "cypher" | "query" => ResultsTab::Cypher,
             "explorer" => ResultsTab::Explorer,
             "summary" => ResultsTab::Summary,
             "accounts" => ResultsTab::Accounts,
@@ -6550,6 +6675,19 @@ impl Desktop {
                     }
                     self.dispatch_os_accounts(followups);
                 }
+                Event::Cypher {
+                    case_id,
+                    source_id,
+                    request_id,
+                    result,
+                } => {
+                    if self.active_case.as_deref() != Some(case_id.as_str())
+                        || self.source_filter != source_id
+                    {
+                        continue;
+                    }
+                    self.cypher_view.apply_result(request_id, result);
+                }
                 Event::Structured(file, id, result) if self.content_request_id == id && self.inspector_file_id() == Some(file.as_str()) => {
                     self.content_loading = false;
                     self.document = Some(result);
@@ -7306,6 +7444,7 @@ impl Desktop {
             self.deleted_files_view.clear();
             self.geolocation_view.clear();
             self.os_accounts_view.clear();
+            self.cypher_view.reset_for_scope();
             self.artifact_facets_view.clear();
             self.clear_source_summary();
             self.explorer.reset_for_case(case_id);
@@ -7950,6 +8089,7 @@ impl Desktop {
         self.browser_file_scope = None;
         self.browser_artifact_scope = None;
         self.os_accounts_view.clear();
+        self.cypher_view.reset_for_scope();
         self.clear_source_summary();
         self.file_history.clear();
         self.artifact_history.clear();
@@ -9104,6 +9244,7 @@ impl Desktop {
             || matches!(
                 self.tab,
                 ResultsTab::Summary
+                    | ResultsTab::Cypher
                     | ResultsTab::Accounts
                     | ResultsTab::Browser
                     | ResultsTab::DeletedFiles
@@ -10178,6 +10319,7 @@ impl Desktop {
                         let tabs = [
                             (ResultsTab::Files, "Files"),
                             (ResultsTab::Artifacts, "Artifacts"),
+                            (ResultsTab::Cypher, "Query"),
                             (ResultsTab::Accounts, "OS Accounts"),
                             (ResultsTab::Summary, "Source summary"),
                             (ResultsTab::Explorer, "Source explorer"),
@@ -10311,6 +10453,25 @@ impl Desktop {
                     self.dispatch_os_accounts(requests);
                     return;
                 }
+                if self.tab == ResultsTab::Cypher {
+                    let source_name = self
+                        .source_filter
+                        .as_deref()
+                        .and_then(|id| self.sources.iter().find(|s| s.id == id))
+                        .map(|s| s.name.as_str());
+                    let outcome = self.cypher_view.ui(ui, source_name);
+                    if let Some(query) = outcome.run_query {
+                        self.run_cypher_query(query);
+                    }
+                    if let Some((source_id, file_id)) = outcome.open_source {
+                        if let Some(case_id) = self.active_id() {
+                            self.content_request_id = self.content_request_id.wrapping_add(1);
+                            let g = self.content_request_id;
+                            self.dispatch(Command::SourceFile(g, case_id, source_id, file_id));
+                        }
+                    }
+                    return;
+                }
                 if self.tab == ResultsTab::Summary {
                     self.source_summary_panel(ui);
                     return;
@@ -10329,8 +10490,12 @@ impl Desktop {
                 };
                 let encryption = self.tab == ResultsTab::Artifacts
                     && self.applied_artifact_type == WorkspaceOptions::ENCRYPTION;
+                let event_log = self.tab == ResultsTab::Artifacts
+                    && self.applied_artifact_type.contains("event_log");
                 let required = if encryption {
                     268.
+                } else if event_log {
+                    216.
                 } else if scoped {
                     207.
                 } else {
@@ -10408,6 +10573,91 @@ impl Desktop {
         true
     }
 
+    fn run_cypher_query(&mut self, query: String) {
+        let Some(case_id) = self.active_id() else {
+            return;
+        };
+        self.cypher_request_id = self.cypher_request_id.wrapping_add(1);
+        let request_id = self.cypher_request_id;
+        self.cypher_view.begin_request(request_id);
+        let source_id = self.source_filter.clone();
+        if !self.dispatch(Command::Cypher {
+            case_id,
+            source_id,
+            request_id,
+            query,
+        }) {
+            self.cypher_view
+                .apply_result(request_id, Err("Cypher worker unavailable.".into()));
+        }
+    }
+
+    fn active_event_id_filters(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for tok in self.search_text.split_whitespace() {
+            if let Some((k, v)) = tok.split_once(':')
+                && matches!(k.to_ascii_lowercase().as_str(), "event_id" | "eventid" | "eid")
+            {
+                for id in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if !out.iter().any(|existing: &String| existing == id) {
+                        out.push(id.to_owned());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn toggle_event_id_filter(&mut self, event_id: &str) {
+        let mut ids = self.active_event_id_filters();
+        if let Some(pos) = ids.iter().position(|id| id == event_id) {
+            ids.remove(pos);
+        } else {
+            ids.push(event_id.to_owned());
+        }
+        let mut other_tokens: Vec<&str> = self
+            .search_text
+            .split_whitespace()
+            .filter(|tok| {
+                tok.split_once(':').map_or(true, |(k, _)| {
+                    !matches!(k.to_ascii_lowercase().as_str(), "event_id" | "eventid" | "eid")
+                })
+            })
+            .collect();
+        let eid_token = if ids.is_empty() {
+            None
+        } else {
+            Some(format!("event_id:{}", ids.join(",")))
+        };
+        if let Some(ref t) = eid_token {
+            other_tokens.insert(0, t.as_str());
+        }
+        self.search_text = other_tokens.join(" ");
+        self.apply_search();
+    }
+
+    fn open_event_log_in_cypher(&mut self) {
+        let ids = self.active_event_id_filters();
+        let query = if ids.len() == 1 {
+            format!(
+                "MATCH (e:EventLog)\nWHERE e.event_id = {}\nRETURN e.timestamp, e.event_id, e.channel, e.computer, e.title\nORDER BY e.timestamp DESC\nLIMIT 200",
+                ids[0]
+            )
+        } else if !ids.is_empty() {
+            format!(
+                "MATCH (e:EventLog)\nWHERE e.event_id IN [{}]\nRETURN e.timestamp, e.event_id, e.channel, e.computer, e.title\nORDER BY e.timestamp DESC\nLIMIT 200",
+                ids.join(", ")
+            )
+        } else {
+            "MATCH (e:EventLog)\nRETURN e.event_id, COUNT(e) AS count\nORDER BY count DESC\nLIMIT 50"
+                .into()
+        };
+        self.cypher_view.query_text = query.clone();
+        self.cypher_view.mode = cypher_view::CypherViewMode::Table;
+        self.explorer_tab(ResultsTab::Cypher);
+        self.run_cypher_query(query);
+    }
+
     fn result_rows(&mut self, ui: &mut egui::Ui) {
         // A two-line toolbar can displace every row when the progress dock
         // is visible at 200% zoom. Keep the whole search on one line here.
@@ -10456,6 +10706,48 @@ impl Desktop {
                     self.refresh_artifacts(None);
                 }
                 ui.label("High entropy alone does not establish encryption. Compressed data can look similar.");
+            }
+            if !inline_artifacts && self.applied_artifact_type.contains("event_log") {
+                const EVENT_ID_PRESETS: &[(&str, &str)] = &[
+                    ("4624", "4624 Logon"),
+                    ("4625", "4625 Failed"),
+                    ("4672", "4672 Priv"),
+                    ("4688", "4688 Process"),
+                    ("4720", "4720 UserAdd"),
+                    ("7045", "7045 Service"),
+                    ("1102", "1102 Cleared"),
+                ];
+                let active_ids = self.active_event_id_filters();
+                let mut toggle_id: Option<&'static str> = None;
+                let mut open_cypher = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    ui.weak("Event IDs:");
+                    for &(eid, label) in EVENT_ID_PRESETS {
+                        let active = active_ids.iter().any(|id| id == eid);
+                        if ui
+                            .add(egui::Button::selectable(active, egui::RichText::new(label).small()))
+                            .on_hover_text(format!("Toggle event_id:{eid} filter"))
+                            .clicked()
+                        {
+                            toggle_id = Some(eid);
+                        }
+                    }
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new("Query in Cypher").small()))
+                        .on_hover_text("Open these Event Log filters in the BloodHound/Cypher Query workbench")
+                        .clicked()
+                    {
+                        open_cypher = true;
+                    }
+                });
+                if let Some(eid) = toggle_id {
+                    self.toggle_event_id_filter(eid);
+                }
+                if open_cypher {
+                    self.open_event_log_in_cypher();
+                    return;
+                }
             }
             self.sync_artifact_facets_scope();
             if self.catalog_open {
@@ -10780,19 +11072,28 @@ impl Desktop {
             } else {
                 ui.weak(count_label(total, "result"));
             }
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.search_text)
-                    .desired_width(search_width)
-                    .hint_text(if inline_artifacts {
-                        "Title or value"
-                    } else if inline_filters {
-                        "Name or path"
-                    } else if files {
-                        "Search names and paths"
-                    } else {
-                        "Search titles and values"
-                    }),
-            );
+            let is_event_log = !files && self.applied_artifact_type.contains("event_log");
+            let response = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.search_text)
+                        .desired_width(search_width)
+                        .hint_text(if inline_artifacts {
+                            "event_id:4624 or text"
+                        } else if inline_filters {
+                            "Name or path"
+                        } else if files {
+                            "Search names and paths"
+                        } else if is_event_log {
+                            "event_id:4624,4625 channel:Security user:alice"
+                        } else {
+                            "Search or filter: event_id:4624 channel:Security"
+                        }),
+                )
+                .on_hover_text(if files {
+                    "Filter indexed files by name or path."
+                } else {
+                    "Supports structured filters: event_id:4624,4625 channel:Security provider:Sysmon computer:DC01 level:Error user:alice sid:S-1-5-... after:2026-01-01 before:2026-12-31 attr.<key>:val -exclude"
+                });
             if (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                 || ui.button("Search").clicked()
             {
@@ -10836,7 +11137,8 @@ impl Desktop {
         match self.tab {
             ResultsTab::Files => self.files_table(ui),
             ResultsTab::Artifacts => self.artifacts_table(ui),
-            ResultsTab::Explorer
+            ResultsTab::Cypher
+            | ResultsTab::Explorer
             | ResultsTab::Summary
             | ResultsTab::Accounts
             | ResultsTab::Browser
@@ -11798,6 +12100,26 @@ impl Desktop {
                             }
                             let value = rooted.as_deref().unwrap_or(raw);
                             let text: std::borrow::Cow<'_, str> = if !mixed
+                                && field == Display(1)
+                                && artifact.artifact_type == "geo.location"
+                            {
+                                let attrs = &artifact.details["attributes"];
+                                let lat = attrs
+                                    .get("latitude")
+                                    .or_else(|| attrs.get("lat"))
+                                    .and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()));
+                                let lon = attrs
+                                    .get("longitude")
+                                    .or_else(|| attrs.get("lon"))
+                                    .or_else(|| attrs.get("lng"))
+                                    .and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()));
+                                match (lat, lon) {
+                                    (Some(la), Some(lo)) if la.is_finite() && lo.is_finite() => {
+                                        std::borrow::Cow::Owned(format!("{la:.5}, {lo:.5}"))
+                                    }
+                                    _ => artifact_display::single_line_cow(value),
+                                }
+                            } else if !mixed
                                 && field == Display(1)
                                 && artifact.artifact_type == "web.preference"
                                 && matches!(
