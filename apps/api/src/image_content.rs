@@ -1505,9 +1505,178 @@ impl CatalogConnectionPool {
     }
 }
 
+#[derive(Clone, Debug)]
+enum CachedStreamName {
+    DefaultEmpty,
+    Named(Box<str>),
+    NonUtf8,
+}
+
+#[derive(Clone, Debug)]
+struct CachedCatalogInvocation {
+    filesystem_offset_sectors: u64,
+    sector_size: u64,
+    metadata_address: u64,
+    attribute_type: Option<u32>,
+    attribute_id: Option<u32>,
+    size: u64,
+    stream_name: CachedStreamName,
+}
+
+impl CachedCatalogInvocation {
+    fn to_tsk_invocation(&self) -> TskInvocation {
+        let address = match (self.attribute_type, self.attribute_id) {
+            (Some(attr_type), Some(attr_id)) if attr_type > 0 => {
+                format!("{}-{attr_type}-{attr_id}", self.metadata_address)
+            }
+            _ => self.metadata_address.to_string(),
+        };
+        let stream_name = match &self.stream_name {
+            CachedStreamName::DefaultEmpty => Some(String::new()),
+            CachedStreamName::Named(s) => Some(s.to_string()),
+            CachedStreamName::NonUtf8 => None,
+        };
+        TskInvocation {
+            segments: Vec::new(),
+            image_type: None,
+            sector_size: self.sector_size,
+            filesystem_offset_sectors: self.filesystem_offset_sectors,
+            address,
+            stream_name,
+            slack: false,
+            recover_deleted: false,
+            output_prefix_bytes: 0,
+        }
+    }
+}
+
+type CachedSessionIndex = (
+    PathBuf,
+    CatalogFileIdentity,
+    Arc<HashMap<i64, CachedCatalogInvocation>>,
+);
+
 pub struct ImageExtractSession {
     catalog_path: PathBuf,
     spec: crate::image::DiskImageSpec,
+    invocations: Option<Arc<HashMap<i64, CachedCatalogInvocation>>>,
+}
+
+impl ImageExtractSession {
+    fn lookup_cached_invocation(
+        &self,
+        locator: &ImageLocator,
+        expected_size: u64,
+    ) -> Option<TskInvocation> {
+        let ImageLocator::Catalog(object_id) = locator else {
+            return None;
+        };
+        let entry = self.invocations.as_ref()?.get(object_id)?;
+        if entry.size != expected_size {
+            return None;
+        }
+        Some(entry.to_tsk_invocation())
+    }
+}
+
+fn preload_allocated_catalog_invocations(
+    connection: &Connection,
+) -> AppResult<HashMap<i64, CachedCatalogInvocation>> {
+    let mut fs_offsets: HashMap<i64, u64> = HashMap::new();
+    {
+        let mut stmt = connection.prepare("SELECT obj_id, img_offset FROM tsk_fs_info")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let obj_id: i64 = row.get(0)?;
+            let offset: Option<i64> = row.get(1)?;
+            if let Some(off) = offset.and_then(|v| u64::try_from(v).ok()) {
+                fs_offsets.insert(obj_id, off);
+            }
+        }
+    }
+    let mut img_sectors: HashMap<i64, u64> = HashMap::new();
+    {
+        let mut stmt =
+            connection.prepare("SELECT obj_id, COALESCE(NULLIF(ssize,0),512) FROM tsk_image_info")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let obj_id: i64 = row.get(0)?;
+            let ssize: i64 = row.get(1)?;
+            let sector = u64::try_from(ssize)
+                .ok()
+                .filter(|v| *v > 0)
+                .unwrap_or(DEFAULT_SECTOR_SIZE);
+            img_sectors.insert(obj_id, sector);
+        }
+    }
+    let mut map: HashMap<i64, CachedCatalogInvocation> = HashMap::new();
+    let mut stmt = connection.prepare(
+        "SELECT obj_id, fs_obj_id, data_source_obj_id, attr_type, attr_id, meta_addr, \
+                COALESCE(size,0), \
+                CASE WHEN instr(CAST(COALESCE(name,'') AS BLOB), X'3A') > 0 \
+                     THEN CAST(name AS BLOB) ELSE NULL END \
+         FROM tsk_files \
+         WHERE type=0 AND COALESCE(has_layout,0)=0 \
+           AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+           AND (COALESCE(dir_flags,0) & 2)=0 AND (COALESCE(meta_flags,0) & 2)=0 \
+           AND fs_obj_id IS NOT NULL AND meta_addr>=0 AND COALESCE(size,0)>=0",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let obj_id: i64 = row.get(0)?;
+        let fs_obj_id: i64 = row.get(1)?;
+        let ds_obj_id: Option<i64> = row.get(2)?;
+        let attr_type: Option<i64> = row.get(3)?;
+        let attr_id: Option<i64> = row.get(4)?;
+        let meta_addr: i64 = row.get(5)?;
+        let size_raw: i64 = row.get(6)?;
+        let ads_blob: Option<Vec<u8>> = row.get(7)?;
+        let Some(&fs_offset) = fs_offsets.get(&fs_obj_id) else {
+            continue;
+        };
+        let sector_size = ds_obj_id
+            .and_then(|id| img_sectors.get(&id).copied())
+            .unwrap_or(DEFAULT_SECTOR_SIZE);
+        if fs_offset % sector_size != 0 {
+            continue;
+        }
+        let Ok(metadata_address) = u64::try_from(meta_addr) else {
+            continue;
+        };
+        let Ok(size) = u64::try_from(size_raw) else {
+            continue;
+        };
+        let (parsed_attr_type, parsed_attr_id) = match (attr_type, attr_id) {
+            (Some(t), Some(id)) if t > 0 && id >= 0 => {
+                match (u32::try_from(t).ok(), u32::try_from(id).ok()) {
+                    (Some(tu), Some(iu)) => (Some(tu), Some(iu)),
+                    _ => (None, None),
+                }
+            }
+            _ => (None, None),
+        };
+        let stream_name = match ads_blob {
+            None => CachedStreamName::DefaultEmpty,
+            Some(raw) => match ntfs_stream_name_from_tsk_name(&raw, false) {
+                Some(s) if s.is_empty() => CachedStreamName::DefaultEmpty,
+                Some(s) => CachedStreamName::Named(s.into_boxed_str()),
+                None => CachedStreamName::NonUtf8,
+            },
+        };
+        map.insert(
+            obj_id,
+            CachedCatalogInvocation {
+                filesystem_offset_sectors: fs_offset / sector_size,
+                sector_size,
+                metadata_address,
+                attribute_type: parsed_attr_type,
+                attribute_id: parsed_attr_id,
+                size,
+                stream_name,
+            },
+        );
+    }
+    Ok(map)
 }
 
 #[derive(Clone)]
@@ -1520,6 +1689,7 @@ pub struct TskImageContentReader {
     timeout: Duration,
     runner: Arc<dyn TskCommandRunner>,
     catalog_pool: Arc<CatalogConnectionPool>,
+    session_index_cache: Arc<std::sync::Mutex<Option<CachedSessionIndex>>>,
     bitlocker_leases: crate::bitlocker::BitlockerLeases,
     direct_reader: Option<Arc<crate::direct_image::DirectImageCache>>,
 }
@@ -1555,6 +1725,7 @@ impl TskImageContentReader {
             timeout: Duration::from_secs(30),
             runner: Arc::new(CliTskCommandRunner),
             catalog_pool: Arc::new(CatalogConnectionPool::default()),
+            session_index_cache: Arc::new(std::sync::Mutex::new(None)),
             bitlocker_leases: crate::bitlocker::BitlockerLeases::default(),
             direct_reader: Some(Arc::new(crate::direct_image::DirectImageCache::new())),
         }
@@ -1579,6 +1750,7 @@ impl TskImageContentReader {
             timeout: Duration::from_secs(1),
             runner,
             catalog_pool: Arc::new(CatalogConnectionPool::default()),
+            session_index_cache: Arc::new(std::sync::Mutex::new(None)),
             bitlocker_leases: crate::bitlocker::BitlockerLeases::default(),
             direct_reader: None,
         }
@@ -1731,7 +1903,55 @@ impl TskImageContentReader {
         }
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
         let spec = resolve_image(&self.data_dir, source)?;
-        Ok(ImageExtractSession { catalog_path, spec })
+        let invocations = if !crate::image::is_ad1(&spec.primary)
+            && !crate::image::is_zip(&spec.primary)
+        {
+            self.load_or_cache_session_invocations(&catalog_path)
+        } else {
+            None
+        };
+        Ok(ImageExtractSession {
+            catalog_path,
+            spec,
+            invocations,
+        })
+    }
+
+    fn load_or_cache_session_invocations(
+        &self,
+        catalog_path: &Path,
+    ) -> Option<Arc<HashMap<i64, CachedCatalogInvocation>>> {
+        let identity = CatalogFileIdentity::from_path(catalog_path).ok()?;
+        if let Ok(guard) = self.session_index_cache.lock()
+            && let Some((cached_path, cached_id, cached_map)) = guard.as_ref()
+            && cached_path == catalog_path
+            && *cached_id == identity
+        {
+            return Some(Arc::clone(cached_map));
+        }
+        let connection = self.catalog_pool.checkout(catalog_path).ok()?;
+        let map = preload_allocated_catalog_invocations(&connection).ok()?;
+        drop(connection);
+        let arc = Arc::new(map);
+        if let Ok(mut guard) = self.session_index_cache.lock() {
+            *guard = Some((catalog_path.to_path_buf(), identity, Arc::clone(&arc)));
+        }
+        Some(arc)
+    }
+
+    fn load_invocation_for_read(
+        &self,
+        catalog_path: &Path,
+        session: Option<&ImageExtractSession>,
+        locator: &ImageLocator,
+        expected_size: u64,
+    ) -> AppResult<TskInvocation> {
+        if let Some(cached) = session.and_then(|s| s.lookup_cached_invocation(locator, expected_size))
+        {
+            return Ok(cached);
+        }
+        let connection = self.catalog_pool.checkout(catalog_path)?;
+        load_locator_invocation_with_connection(&connection, locator, expected_size)
     }
 
     pub fn extract_file(
@@ -1825,10 +2045,8 @@ impl TskImageContentReader {
             )?
             .stage(target, expected_size);
         }
-        let connection = self.catalog_pool.checkout(catalog_path)?;
         let invocation =
-            load_locator_invocation_with_connection(&connection, &locator, expected_size)?;
-        drop(connection);
+            self.load_invocation_for_read(catalog_path, session, &locator, expected_size)?;
         let direct_ok = if expected_size == 0 {
             File::create(target)?;
             true
@@ -1912,10 +2130,9 @@ impl TskImageContentReader {
             return None;
         }
         let locator = parse_image_locator(&source.id, file_id).ok()?;
-        let connection = self.catalog_pool.checkout(&session.catalog_path).ok()?;
-        let invocation =
-            load_locator_invocation_with_connection(&connection, &locator, expected_size).ok()?;
-        drop(connection);
+        let invocation = self
+            .load_invocation_for_read(&session.catalog_path, Some(session), &locator, expected_size)
+            .ok()?;
         Some(ImageStreamKey {
             fs_offset_sectors: invocation.filesystem_offset_sectors,
             address: invocation.address,
@@ -1996,10 +2213,8 @@ impl TskImageContentReader {
         if crate::image::is_ad1(&spec_ref.primary) || crate::image::is_zip(&spec_ref.primary) {
             return Ok(false);
         }
-        let connection = self.catalog_pool.checkout(catalog_ref)?;
         let invocation =
-            load_locator_invocation_with_connection(&connection, &locator, expected_size)?;
-        drop(connection);
+            self.load_invocation_for_read(catalog_ref, session, &locator, expected_size)?;
         let stream_len = max_bytes.map_or(expected_size, |m| expected_size.min(m));
         if stream_len == 0 {
             return Ok(true);
@@ -2140,10 +2355,12 @@ impl TskImageContentReader {
             )?
             .stage(target, expected_logical_size.min(prefix_length as u64));
         }
-        let connection = self.catalog_pool.checkout(catalog_path)?;
-        let invocation =
-            load_locator_invocation_with_connection(&connection, &locator, expected_logical_size)?;
-        drop(connection);
+        let invocation = self.load_invocation_for_read(
+            catalog_path,
+            session,
+            &locator,
+            expected_logical_size,
+        )?;
         let length = expected_logical_size.min(prefix_length as u64) as usize;
 
         // Exclusive creation owns this handle before any reader is started.

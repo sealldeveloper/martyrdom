@@ -37,7 +37,7 @@ const EWF_HEADER_LEN: u64 = 13;
 const EWF_SECTION_HEADER_LEN: u64 = 76;
 const MAX_CACHED_IMAGES: usize = 4;
 const CHUNK_CACHE_SHARDS: usize = 16;
-const CHUNK_CACHE_ENTRIES_PER_SHARD: usize = 128; // 16 * 128 * 32 KiB = 64 MiB max per E01 image
+const CHUNK_CACHE_ENTRIES_PER_SHARD: usize = 512; // 16 * 512 * 32 KiB = 256 MiB max per E01 image
 const STREAM_BUF_BYTES: usize = 256 * 1024;
 
 const NTFS_ATTR_ATTRIBUTE_LIST: u32 = 0x20;
@@ -78,10 +78,67 @@ fn read_at_once(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
     file.seek_read(buf, offset)
 }
 
+/// Concurrent random-access handle for an immutable evidence file/segment.
+///
+/// On Unix, `pread` (`FileExt::read_at`) is lock-free across threads on a single
+/// descriptor. On Windows, `FileExt::seek_read` on a synchronous `HANDLE` acquires
+/// the NT kernel `FILE_OBJECT` lock and serializes all concurrent readers on that
+/// segment; pooling independent read-only `File` handles removes that serialization.
+struct ConcurrentFile {
+    #[cfg(unix)]
+    file: File,
+    #[cfg(windows)]
+    path: PathBuf,
+    #[cfg(windows)]
+    pool: Mutex<Vec<File>>,
+}
+
+impl ConcurrentFile {
+    fn from_open(path: &Path, file: File) -> Self {
+        #[cfg(unix)]
+        {
+            let _ = path;
+            Self { file }
+        }
+        #[cfg(windows)]
+        {
+            Self {
+                path: path.to_path_buf(),
+                pool: Mutex::new(vec![file]),
+            }
+        }
+    }
+
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            read_exact_at(&self.file, offset, buf)
+        }
+        #[cfg(windows)]
+        {
+            const MAX_POOLED_HANDLES: usize = 16;
+            let file = self
+                .pool
+                .lock()
+                .ok()
+                .and_then(|mut pool| pool.pop())
+                .map(Ok)
+                .unwrap_or_else(|| File::open(&self.path))?;
+            let res = read_exact_at(&file, offset, buf);
+            if let Ok(mut pool) = self.pool.lock() {
+                if pool.len() < MAX_POOLED_HANDLES {
+                    pool.push(file);
+                }
+            }
+            res
+        }
+    }
+}
+
 /// Low-level random-access disk image reader (Raw or EWF v1).
 enum DiskImageBackend {
     Raw {
-        file: File,
+        file: ConcurrentFile,
         len: u64,
     },
     Ewf(EwfImage),
@@ -119,7 +176,7 @@ impl DiskImageBackend {
         }
         if segments.len() == 1 {
             return Ok(Some(DiskImageBackend::Raw {
-                file: first,
+                file: ConcurrentFile::from_open(&segments[0], first),
                 len: first_len,
             }));
         }
@@ -144,7 +201,7 @@ impl DiskImageBackend {
             ));
         }
         match self {
-            DiskImageBackend::Raw { file, .. } => read_exact_at(file, offset, buf),
+            DiskImageBackend::Raw { file, .. } => file.read_exact_at(offset, buf),
             DiskImageBackend::Ewf(ewf) => ewf.read_exact(offset, buf),
         }
     }
@@ -201,7 +258,7 @@ impl ChunkCacheShard {
 }
 
 struct EwfImage {
-    segments: Vec<File>,
+    segments: Vec<ConcurrentFile>,
     chunk_size: usize,
     total_bytes: u64,
     /// Packed `(compressed: 1b, segment_idx: 16b, offset: 47b)` per chunk (8 bytes).
@@ -353,7 +410,7 @@ impl EwfImage {
                 }
                 sec_offset = next_offset;
             }
-            segments.push(file);
+            segments.push(ConcurrentFile::from_open(path, file));
         }
 
         let Some(chunk_size) = chunk_size else {
@@ -399,7 +456,7 @@ impl EwfImage {
         let seg = &self.segments[seg_idx];
         let out: Vec<u8> = if compressed {
             let mut compressed_buf = vec![0u8; raw_len];
-            read_exact_at(seg, offset, &mut compressed_buf)?;
+            seg.read_exact_at(offset, &mut compressed_buf)?;
             let mut decoder = ZlibDecoder::new(&compressed_buf[..]);
             let mut decompressed = Vec::with_capacity(self.chunk_size);
             decoder.read_to_end(&mut decompressed)?;
@@ -418,7 +475,7 @@ impl EwfImage {
             decompressed
         } else {
             let mut raw = vec![0u8; self.chunk_size];
-            read_exact_at(seg, offset, &mut raw)?;
+            seg.read_exact_at(offset, &mut raw)?;
             raw
         };
         let arc: Arc<[u8]> = Arc::from(out);

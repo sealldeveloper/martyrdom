@@ -1140,7 +1140,7 @@ impl IngestService {
         let execution_governor = Arc::new(ExecutionGovernor::with_slot_limit(
             config.analysis_worker_slots,
         ));
-        let artifact_batch_sequence = Arc::new(AtomicU64::new(analytics.watermark() + 1));
+        let artifact_batch_sequence = Arc::new(AtomicU64::new(analytics.max_batch_sequence() + 1));
         let service = Self {
             control,
             analytics,

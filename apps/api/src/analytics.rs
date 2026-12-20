@@ -502,6 +502,11 @@ pub trait AnalyticsStore: Send + Sync {
             .collect()
     }
     fn watermark(&self) -> u64;
+    /// Highest committed `batch_sequence` (or watermark) across `ingest_batches`,
+    /// so new sessions never collide with previously committed batch sequences.
+    fn max_batch_sequence(&self) -> u64 {
+        self.watermark()
+    }
 }
 
 // Keep SQL backfill/projection and fast ingest classification in sync. This
@@ -1371,24 +1376,38 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         let connection = self.connect()?;
         connection.execute_batch("BEGIN TRANSACTION")?;
         let result = (|| -> AppResult<(u64, Vec<BatchCommit>)> {
-            let mut active = Vec::with_capacity(non_empty.len());
-            for batch in &non_empty {
-                if self
-                    .existing_batch(
-                        &connection,
-                        &batch.source_id,
-                        "artifacts",
-                        batch.batch_sequence,
-                    )?
-                    .is_none()
-                {
-                    active.push(*batch);
+            // Map each input batch index to either an already-committed watermark
+            // (pre-existing in `ingest_batches` or duplicated within `batches`)
+            // or `None` if it must be appended and recorded in `ingest_batches`.
+            let mut duplicate_watermarks: Vec<Option<u64>> = vec![None; batches.len()];
+            let mut seen_in_call: HashMap<(&str, u64), usize> = HashMap::new();
+            let mut active: Vec<(usize, &ArtifactBatch)> = Vec::with_capacity(non_empty.len());
+            for (idx, batch) in batches.iter().enumerate() {
+                if batch.rows.is_empty() {
+                    continue;
                 }
+                if let Some(existing_wm) = self.existing_batch(
+                    &connection,
+                    &batch.source_id,
+                    "artifacts",
+                    batch.batch_sequence,
+                )? {
+                    duplicate_watermarks[idx] = Some(existing_wm);
+                    continue;
+                }
+                if seen_in_call
+                    .insert((batch.source_id.as_str(), batch.batch_sequence), idx)
+                    .is_some()
+                {
+                    duplicate_watermarks[idx] = Some(self.watermark());
+                    continue;
+                }
+                active.push((idx, batch));
             }
-            {
+            if !active.is_empty() {
                 let mut appender = connection.appender("artifacts")?;
                 let (mut details, mut provenance) = (Vec::new(), Vec::new());
-                for batch in &active {
+                for (_, batch) in &active {
                     for row in &batch.rows {
                         appender.append_row(params![
                             row.id,
@@ -1415,9 +1434,17 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             }
             let mut by_file = BTreeMap::new();
             let mut trusted_scopes = BTreeSet::new();
-            for batch in &active {
+            let mut any_registry_mime = false;
+            for (_, batch) in &active {
                 for row in &batch.rows {
                     if let Some((mime_type, confidence)) = trusted_file_type_projection(row) {
+                        if matches!(
+                            mime_type.to_ascii_lowercase().as_str(),
+                            "application/x-windows-registry-hive"
+                                | "application/vnd.microsoft.registry"
+                        ) {
+                            any_registry_mime = true;
+                        }
                         trusted_scopes.insert((row.case_id.as_str(), row.data_source_id.as_str()));
                         let key = (
                             row.case_id.as_str(),
@@ -1466,19 +1493,46 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                      WHERE files.case_id=p.case_id AND files.data_source_id=p.data_source_id AND files.id=p.file_id \
                      AND (files.detected_mime_confidence IS NULL OR files.detected_mime_confidence <= p.confidence)",
                 )?;
-                refresh_registry_detection_candidates(&connection)?;
-                for (case_id, source_id) in trusted_scopes {
-                    bump_registry_scope_revision(&connection, case_id, source_id)?;
+                if any_registry_mime {
+                    refresh_registry_detection_candidates(&connection)?;
+                    for (case_id, source_id) in trusted_scopes {
+                        bump_registry_scope_revision(&connection, case_id, source_id)?;
+                    }
+                } else {
+                    let deleted = connection.execute(
+                        "DELETE FROM registry_hive_candidates c USING registry_hive_detection_files p \
+                         WHERE c.file_id=p.file_id AND c.case_id=p.case_id AND c.data_source_id=p.data_source_id",
+                        [],
+                    )?;
+                    if deleted > 0 {
+                        // A previously detected registry hive was reclassified; re-evaluate
+                        // just the affected candidates (preserving name-based hive entries).
+                        refresh_registry_detection_candidates(&connection)?;
+                        for (case_id, source_id) in trusted_scopes {
+                            bump_registry_scope_revision(&connection, case_id, source_id)?;
+                        }
+                    } else {
+                        connection.execute_batch("DROP TABLE registry_hive_detection_files")?;
+                    }
                 }
             }
             let mut last_watermark = self.watermark();
             let mut commits = Vec::with_capacity(batches.len());
-            for batch in batches {
+            for (idx, batch) in batches.iter().enumerate() {
                 if batch.rows.is_empty() {
                     commits.push(BatchCommit {
                         watermark: last_watermark,
                         rows: 0,
                         duplicate: false,
+                        receipt: None,
+                    });
+                    continue;
+                }
+                if let Some(existing_wm) = duplicate_watermarks[idx] {
+                    commits.push(BatchCommit {
+                        watermark: existing_wm,
+                        rows: 0,
+                        duplicate: true,
                         receipt: None,
                     });
                     continue;
@@ -3618,6 +3672,21 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
 
     fn watermark(&self) -> u64 {
         self.watermark.load(Ordering::Acquire)
+    }
+
+    fn max_batch_sequence(&self) -> u64 {
+        let wm = self.watermark.load(Ordering::Acquire);
+        let Ok(connection) = self.connect() else {
+            return wm;
+        };
+        let max_seq: i64 = connection
+            .query_row(
+                "SELECT GREATEST(COALESCE(MAX(watermark),0), COALESCE(MAX(batch_sequence),0)) FROM ingest_batches",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        wm.max(max_seq.max(0) as u64)
     }
 }
 
@@ -11263,5 +11332,49 @@ mod tests {
             )
             .unwrap();
         assert_eq!(store.current_artifact_count("CASE1", "SRC1").unwrap(), 4);
+
+        // High batch_sequence ahead of watermark must be reflected by max_batch_sequence(),
+        // and replaying an already-committed batch_sequence in append_mixed_artifact_batches
+        // must be idempotent without throwing a UNIQUE constraint violation.
+        let high_commits = store
+            .append_mixed_artifact_batches(&[ArtifactBatch {
+                case_id: "CASE1".into(),
+                source_id: "SRC1".into(),
+                rows: vec![mk_row("A4", "org.martyrdom.alpha")],
+                batch_sequence: 500,
+                module_run_id: Some("RUN_A3".into()),
+                technique_id: Some("org.martyrdom.alpha".into()),
+            }])
+            .unwrap();
+        assert_eq!(high_commits.len(), 1);
+        assert!(!high_commits[0].duplicate);
+        assert!(store.max_batch_sequence() >= 500);
+        assert!(store.max_batch_sequence() > store.watermark());
+
+        let replay_commits = store
+            .append_mixed_artifact_batches(&[
+                ArtifactBatch {
+                    case_id: "CASE1".into(),
+                    source_id: "SRC1".into(),
+                    rows: vec![mk_row("A4_DUP", "org.martyrdom.alpha")],
+                    batch_sequence: 500,
+                    module_run_id: Some("RUN_A3".into()),
+                    technique_id: Some("org.martyrdom.alpha".into()),
+                },
+                ArtifactBatch {
+                    case_id: "CASE1".into(),
+                    source_id: "SRC1".into(),
+                    rows: vec![mk_row("A5", "org.martyrdom.alpha")],
+                    batch_sequence: 501,
+                    module_run_id: Some("RUN_A3".into()),
+                    technique_id: Some("org.martyrdom.alpha".into()),
+                },
+            ])
+            .unwrap();
+        assert_eq!(replay_commits.len(), 2);
+        assert!(replay_commits[0].duplicate);
+        assert_eq!(replay_commits[0].rows, 0);
+        assert!(!replay_commits[1].duplicate);
+        assert_eq!(replay_commits[1].rows, 1);
     }
 }

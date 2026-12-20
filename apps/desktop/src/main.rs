@@ -1637,7 +1637,28 @@ enum Event {
         result: Result<PreparedPreview>,
     },
     ParentComplete(String, String),
+    WorkspaceInUse {
+        data_dir: PathBuf,
+        detail: String,
+    },
     StartupError(String),
+}
+
+fn is_workspace_lock_conflict(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("another martyrdom process owns")
+        || lower.contains(".martyrdom.lock")
+        || lower.contains(".control.sqlite.martyrdom.lock")
+        || lower.contains(".analytics.duckdb.martyrdom.lock")
+}
+
+#[derive(Debug, Clone)]
+struct WorkspaceInUseNotice {
+    data_dir: PathBuf,
+    detail: String,
+    show_details: bool,
+    retrying: bool,
+    retry_count: u32,
 }
 
 fn send_event(tx: &Sender<Event>, ctx: &egui::Context, event: Event) {
@@ -1992,9 +2013,11 @@ fn run_core(
     preview_generation: Arc<AtomicU64>,
     core_handle: Arc<Mutex<Option<NativeCore>>>,
 ) {
+    let mut resolved_data_dir: Option<PathBuf> = None;
     let core = desktop_config().and_then(|config| {
         let max_content_bytes = config.max_content_bytes;
         let data_dir = config.data_dir.clone();
+        resolved_data_dir = Some(data_dir.clone());
         startup_trace("opening workspace");
         let core = NativeCore::bootstrap(config).map_err(|error| error.to_string())?;
         startup_trace("workspace opened");
@@ -2004,7 +2027,18 @@ fn run_core(
         Ok(core) => core,
         Err(error) => {
             startup_trace(&error);
-            send_event(&tx, &ctx, Event::StartupError(error));
+            if is_workspace_lock_conflict(&error) {
+                send_event(
+                    &tx,
+                    &ctx,
+                    Event::WorkspaceInUse {
+                        data_dir: resolved_data_dir.unwrap_or_default(),
+                        detail: error,
+                    },
+                );
+            } else {
+                send_event(&tx, &ctx, Event::StartupError(error));
+            }
             return;
         }
     };
@@ -2930,6 +2964,7 @@ struct Desktop {
     events: Receiver<Event>,
     online: bool,
     worker_failed: bool,
+    workspace_in_use: Option<WorkspaceInUseNotice>,
     image_tools: String,
     deletion_capabilities: HealthCapabilities,
     max_content_bytes: Option<u64>,
@@ -3254,6 +3289,7 @@ impl Desktop {
             events,
             online: false,
             worker_failed: false,
+            workspace_in_use: None,
             image_tools: String::new(),
             deletion_capabilities: HealthCapabilities::default(),
             max_content_bytes: None,
@@ -5529,6 +5565,9 @@ impl Desktop {
             }
             match event {
                 Event::Ready { image_tools, capabilities, max_content_bytes, data_dir } => {
+                    self.workspace_in_use = None;
+                    self.worker_failed = false;
+                    self.error = None;
                     self.image_tools = image_tools;
                     let (sender, receiver) = mpsc::sync_channel(32);
                     let replies = self.preference_replies_tx.clone();
@@ -5555,7 +5594,23 @@ impl Desktop {
                         && last_active_parent(&self.jobs, &case, &id) => {
                     self.completion_page = self.live_page_generation().map(|generation| (case, self.tab, generation));
                 }
+                Event::WorkspaceInUse { data_dir, detail } => {
+                    self.worker_failed = true;
+                    self.error = None;
+                    let (show_details, retry_count) = match &self.workspace_in_use {
+                        Some(prev) => (prev.show_details, prev.retry_count.saturating_add(1)),
+                        None => (false, 0),
+                    };
+                    self.workspace_in_use = Some(WorkspaceInUseNotice {
+                        data_dir,
+                        detail,
+                        show_details,
+                        retrying: false,
+                        retry_count,
+                    });
+                }
                 Event::StartupError(error) => {
+                    self.workspace_in_use = None;
                     self.worker_failed = true;
                     self.error = Some(format!("Could not open the case workspace: {error}"));
                 }
@@ -7744,7 +7799,218 @@ impl Desktop {
         }
     }
 
+    fn retry_workspace_bootstrap(&mut self, ctx: &egui::Context) {
+        if let Some(notice) = &mut self.workspace_in_use {
+            if notice.retrying {
+                return;
+            }
+            notice.retrying = true;
+        }
+        let (commands, rx) = mpsc::sync_channel(64);
+        let (inspector_tx, inspector_rx) = mpsc::sync_channel(16);
+        let (navigation_tx, navigation_rx) = mpsc::sync_channel(8);
+        let (tx, events) = mpsc::channel();
+        let worker_hex_generation = Arc::clone(&self.hex_generation);
+        let worker_preview_generation = Arc::clone(&self.preview_generation);
+        let worker_core_handle = Arc::clone(&self.core_handle);
+        let worker_ctx = ctx.clone();
+        if thread::Builder::new()
+            .name("martyrdom-core".into())
+            .spawn(move || {
+                run_core(
+                    inspector_rx,
+                    navigation_rx,
+                    rx,
+                    tx,
+                    worker_ctx,
+                    worker_hex_generation,
+                    worker_preview_generation,
+                    worker_core_handle,
+                )
+            })
+            .is_ok()
+        {
+            self.commands = commands;
+            self.events = events;
+            self.inspector_tx = inspector_tx;
+            self.navigation_tx = navigation_tx;
+            self.worker_failed = false;
+            self.error = None;
+            self.case_list = CaseListState::Loading;
+            ctx.request_repaint();
+        }
+    }
+
+    fn workspace_in_use_panel(&mut self, ui: &mut egui::Ui) {
+        let mut retry_clicked = false;
+        let mut close_clicked = false;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(24.0))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let avail_w = ui.available_width();
+                    let avail_h = ui.available_height();
+                    let card_w = (avail_w - 16.0).clamp(280.0, 500.0);
+                    let top_pad = ((avail_h - 320.0) * 0.35).max(16.0);
+                    ui.add_space(top_pad);
+                    ui.vertical_centered(|ui| {
+                        egui::Frame::new()
+                            .fill(theme::SURFACE)
+                            .stroke((1.0, theme::BORDER))
+                            .corner_radius(8)
+                            .inner_margin(egui::Margin::symmetric(24, 22))
+                            .show(ui, |ui| {
+                                ui.set_width(card_w - 48.0);
+                                ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                                    let Some(notice) = &mut self.workspace_in_use else {
+                                        return;
+                                    };
+                                    egui::Frame::new()
+                                        .fill(Color32::from_rgb(56, 46, 26))
+                                        .stroke((1.0, Color32::from_rgb(138, 108, 48)))
+                                        .corner_radius(4)
+                                        .inner_margin(egui::Margin::symmetric(8, 3))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                egui::RichText::new("Workspace in use")
+                                                    .size(11.5)
+                                                    .strong()
+                                                    .color(Color32::from_rgb(238, 200, 114)),
+                                            );
+                                        });
+                                    ui.add_space(12.0);
+                                    ui.label(
+                                        egui::RichText::new("Martyrdom is already open")
+                                            .size(19.0)
+                                            .strong()
+                                            .color(theme::TEXT),
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Another Martyrdom window is already using this case workspace. Only one instance can open the same workspace at a time so databases and running analyses stay safe.",
+                                        )
+                                        .size(13.0)
+                                        .color(theme::SECONDARY),
+                                    );
+                                    if !notice.data_dir.as_os_str().is_empty() {
+                                        ui.add_space(12.0);
+                                        egui::Frame::new()
+                                            .fill(theme::INSET)
+                                            .stroke((1.0, theme::BORDER))
+                                            .corner_radius(4)
+                                            .inner_margin(egui::Margin::symmetric(10, 7))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        notice.data_dir.display().to_string(),
+                                                    )
+                                                    .monospace()
+                                                    .size(11.5)
+                                                    .color(theme::MUTED),
+                                                );
+                                            });
+                                    }
+                                    ui.add_space(12.0);
+                                    if notice.retrying {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Checking whether the workspace is available...",
+                                            )
+                                            .size(12.5)
+                                            .color(theme::ACCENT),
+                                        );
+                                    } else if notice.retry_count > 0 {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Still open in another Martyrdom window. Switch to the existing window, or close it first and click Retry.",
+                                            )
+                                            .size(12.5)
+                                            .color(Color32::from_rgb(238, 200, 114)),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Switch to your existing window, or close it and click Retry to open it here.",
+                                            )
+                                            .size(12.5)
+                                            .color(theme::MUTED),
+                                        );
+                                    }
+                                    ui.add_space(16.0);
+                                    ui.horizontal(|ui| {
+                                        let retry_btn = egui::Button::new(
+                                            egui::RichText::new(if notice.retrying {
+                                                "Retrying..."
+                                            } else {
+                                                "Retry"
+                                            })
+                                            .strong()
+                                            .color(theme::TEXT),
+                                        )
+                                        .fill(theme::PRIMARY)
+                                        .min_size(egui::vec2(92.0, 30.0));
+                                        if ui.add_enabled(!notice.retrying, retry_btn).clicked() {
+                                            retry_clicked = true;
+                                        }
+                                        let close_btn = egui::Button::new(
+                                            egui::RichText::new("Close Window")
+                                                .color(theme::SECONDARY),
+                                        )
+                                        .fill(theme::SUBTLE)
+                                        .stroke((1.0, theme::BORDER))
+                                        .min_size(egui::vec2(110.0, 30.0));
+                                        if ui.add(close_btn).clicked() {
+                                            close_clicked = true;
+                                        }
+                                    });
+                                    ui.add_space(12.0);
+                                    let toggle_label = if notice.show_details {
+                                        "Hide technical details"
+                                    } else {
+                                        "Technical details"
+                                    };
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(toggle_label)
+                                                    .size(11.5)
+                                                    .color(theme::MUTED),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .clicked()
+                                    {
+                                        notice.show_details = !notice.show_details;
+                                    }
+                                    if notice.show_details {
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new(&notice.detail)
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(theme::MUTED),
+                                        );
+                                    }
+                                });
+                            });
+                    });
+                });
+            });
+        if retry_clicked {
+            self.retry_workspace_bootstrap(ui.ctx());
+        }
+        if close_clicked {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     fn workspace(&mut self, ui: &mut egui::Ui) {
+        if self.workspace_in_use.is_some() {
+            self.workspace_in_use_panel(ui);
+            return;
+        }
         let case = self
             .active_id()
             .filter(|_| !self.preferences_loading && self.sources_verified);
@@ -16287,7 +16553,9 @@ impl eframe::App for Desktop {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
         self.sync_navigation();
-        self.header(ui);
+        if self.workspace_in_use.is_none() {
+            self.header(ui);
+        }
         if let Some(error) = &self.error
             && message_bar(ui, "error", error, Color32::LIGHT_RED).clicked()
         {
@@ -18725,6 +18993,71 @@ fn app_window_icon() -> Option<egui::IconData> {
     })
 }
 
+fn crash_log_path() -> Option<PathBuf> {
+    if let Some(dir) = env::var_os("MARTYRDOM_DATA_DIR").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir).join("desktop-crash.log"));
+    }
+    let home = env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from)?;
+    let root = if cfg!(target_os = "windows") {
+        env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData/Roaming"))
+    } else if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local/share"))
+    };
+    Some(root.join("Martyrdom").join("desktop-crash.log"))
+}
+
+fn append_crash_log(entry: &str) {
+    let Some(path) = crash_log_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        use std::io::Write as _;
+        let _ = writeln!(file, "{entry}");
+    }
+}
+
+fn install_crash_hook(build_version: &'static str) {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let thread_name = thread.name().unwrap_or("<unnamed>");
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "<unknown>".into());
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("<non-string panic payload>");
+        let bt = std::backtrace::Backtrace::force_capture();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        append_crash_log(&format!(
+            "[ts={ts}] PANIC martyrdom-desktop {build_version} thread={thread_name} at {location}: {payload}\n{bt}\n---"
+        ));
+        prev(info);
+    }));
+}
+
 /// Also used by the version-only Linux launcher.
 pub fn start_desktop(build_version: &'static str) -> eframe::Result {
     match std::env::args_os()
@@ -18742,6 +19075,7 @@ pub fn start_desktop(build_version: &'static str) -> eframe::Result {
         }
         _ => {}
     }
+    install_crash_hook(build_version);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Martyrdom")
         .with_inner_size([1350.0, 850.0])
@@ -18753,12 +19087,22 @@ pub fn start_desktop(build_version: &'static str) -> eframe::Result {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "Martyrdom",
         options,
         Box::new(|cc| {
             theme::install(&cc.egui_ctx);
             Ok(Box::new(Desktop::new(cc.egui_ctx.clone(), build_version)))
         }),
-    )
+    );
+    if let Err(ref error) = result {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        append_crash_log(&format!(
+            "[ts={ts}] EFRAME_ERROR martyrdom-desktop {build_version}: {error}"
+        ));
+    }
+    result
 }

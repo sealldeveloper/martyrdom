@@ -95,7 +95,7 @@ use crate::{
 const SHARD_BYTES_THRESHOLD: u64 = 16 * 1024 * 1024;
 const SHARD_INPUTS_THRESHOLD: usize = 5_000;
 const DEFAULT_SHARD_WORKERS: usize = 4;
-const IMAGE_EXTRACT_CONCURRENCY: usize = 8;
+const IMAGE_EXTRACT_CONCURRENCY: usize = 12;
 const STREAM_WINDOW_DIRECTORY: usize = 256;
 const STREAM_WINDOW_IMAGE: usize = 256;
 
@@ -833,7 +833,7 @@ impl AsyncArtifactSink {
                             pending_checkpoints += sub.completed_file_ids.len();
                             pending.push(sub);
                             let mut pending_barriers = Vec::new();
-                            while pending_rows < coalesce_rows && pending_checkpoints < 2_000 {
+                            while pending_rows < coalesce_rows && pending_checkpoints < 25_000 {
                                 match receiver.try_recv() {
                                     Ok(SinkMessage::Submit(next)) => {
                                         if !next.batch.rows.is_empty()
@@ -853,7 +853,7 @@ impl AsyncArtifactSink {
                             }
                             if !pending_barriers.is_empty()
                                 || pending_rows >= coalesce_rows
-                                || pending_checkpoints >= 2_000
+                                || pending_checkpoints >= 25_000
                                 || oldest.is_some_and(|t| t.elapsed() >= coalesce_age)
                             {
                                 flush(
@@ -1900,7 +1900,7 @@ impl IngestService {
         let async_sink = opts.async_duckdb.then(|| {
             AsyncArtifactSink::spawn(
                 self.clone(),
-                self.config.ingest_batch_rows.max(5_000),
+                self.config.ingest_batch_rows.max(25_000),
                 Duration::from_millis(3_000),
             )
         });
@@ -3158,7 +3158,7 @@ impl IngestService {
             let shards = match backend {
                 SlotBackend::InProcess => {
                     // In-process scanners scale cheaply with zero process spawn cost!
-                    fast_slot_count().min(8).min(per_slot_counts[slot_pos].div_ceil(64).max(1))
+                    fast_slot_count().min(12).min(per_slot_counts[slot_pos].div_ceil(64).max(1))
                 }
                 SlotBackend::Worker(_) => {
                     let qualifies = opts.shard_workers > 1
@@ -3364,17 +3364,33 @@ impl IngestService {
                 .map(|_| AtomicUsize::new(0))
                 .collect();
 
+            let all_prefix_capped_inproc = !active_indices.is_empty()
+                && slot_is_inprocess.iter().all(|&b| b)
+                && slot_prefix.iter().all(|p| p.is_some());
             let mut fanout_order: Vec<usize> = (0..unique_files.len()).collect();
-            fanout_order.sort_unstable_by(|&a, &b| {
-                let ca = &unique_files[a];
-                let cb = &unique_files[b];
-                size_priority_tier(ca.size)
-                    .cmp(&size_priority_tier(cb.size))
-                    .then_with(|| extension_priority_bucket(ca).cmp(&extension_priority_bucket(cb)))
-                    .then_with(|| {
-                        locality_file_id_key(&ca.file_id).cmp(&locality_file_id_key(&cb.file_id))
-                    })
-            });
+            if all_prefix_capped_inproc {
+                // Pure prefix-only in-process waves (`file.type` + `extension.mismatch`)
+                // read at most 64 KiB per file, so pure MFT/inode locality order maximizes
+                // E01 `$MFT` and adjacent cluster chunk cache hits (~32 MFT records/chunk).
+                fanout_order.sort_unstable_by(|&a, &b| {
+                    locality_file_id_key(&unique_files[a].file_id)
+                        .cmp(&locality_file_id_key(&unique_files[b].file_id))
+                });
+            } else {
+                fanout_order.sort_unstable_by(|&a, &b| {
+                    let ca = &unique_files[a];
+                    let cb = &unique_files[b];
+                    size_priority_tier(ca.size)
+                        .cmp(&size_priority_tier(cb.size))
+                        .then_with(|| {
+                            extension_priority_bucket(ca).cmp(&extension_priority_bucket(cb))
+                        })
+                        .then_with(|| {
+                            locality_file_id_key(&ca.file_id)
+                                .cmp(&locality_file_id_key(&cb.file_id))
+                        })
+                });
+            }
 
             let unique_files_ref = &unique_files;
             let file_targets_ref = &file_targets;
