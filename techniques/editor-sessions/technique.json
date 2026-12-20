@@ -1,0 +1,50 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.editor.sessions",
+  "name": "Text Editor Sessions and Search History (Notepad++ and Sublime Text)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-editor-sessions"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "session.xml",
+      "pathContains": "Notepad++",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "config.xml",
+      "pathContains": "Notepad++",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "pathContains": "Notepad++/backup/",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "Session.sublime_session",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basename": "Auto Save Session.sublime_session",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    }
+  ],
+  "outputs": [
+    "editor.session_tab",
+    "editor.search_history"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

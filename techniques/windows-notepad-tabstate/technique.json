@@ -1,0 +1,30 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.notepad-tabstate",
+  "name": "Windows 11 Notepad TabState",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-windows-notepad-tabstate"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "bin",
+      "pathContains": "Microsoft.WindowsNotepad_",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "bin",
+      "pathContains": "TabState/",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    }
+  ],
+  "outputs": ["windows.notepad_tab"],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

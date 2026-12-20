@@ -1,0 +1,99 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.fast-triage",
+  "name": "Windows RDP Profiles, Everything Search, URL Shortcuts and Startup Scripts",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-windows-fast-triage"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "rdp",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "Search History.csv",
+      "pathContains": "Everything",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "Run History.csv",
+      "pathContains": "Everything",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "Everything.ini",
+      "pathContains": "Everything",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "extension": "url",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "pathContains": "/Start Menu/Programs/Startup/",
+      "extension": "bat",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "pathContains": "/Start Menu/Programs/Startup/",
+      "extension": "cmd",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "pathContains": "/Start Menu/Programs/Startup/",
+      "extension": "vbs",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "pathContains": "/Start Menu/Programs/Startup/",
+      "extension": "ps1",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "pathContains": "/Start Menu/Programs/Startup/",
+      "extension": "hta",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "pathContains": "/Start Menu/Programs/Startup/",
+      "extension": "js",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "pathContains": "/Start Menu/Programs/Startup/",
+      "extension": "jse",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "pathContains": "/Start Menu/Programs/Startup/",
+      "extension": "wsf",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    }
+  ],
+  "outputs": [
+    "remote.rdp_profile",
+    "app.search_history",
+    "windows.internet_shortcut",
+    "os.startup_script"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

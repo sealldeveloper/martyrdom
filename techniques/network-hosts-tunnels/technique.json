@@ -1,0 +1,115 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.network.hosts-tunnels",
+  "name": "Hosts, Firewall Logs, and Reverse Tunnel/Proxy Configurations",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-network-hosts-tunnels"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "hosts",
+      "pathContainsAny": [
+        "/drivers/etc/",
+        "/etc/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "lmhosts",
+      "pathContains": "/drivers/etc/",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "resolv.conf",
+      "pathContains": "/etc/",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "pfirewall.log",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "log",
+      "pathContains": "/LogFiles/Firewall/",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "ngrok.yml",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "ngrok.yaml",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "pathContains": "cloudflared/",
+      "extension": "yml",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "pathContains": "cloudflared/",
+      "extension": "yaml",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "pathContains": "cloudflared/",
+      "extension": "json",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "frpc.ini",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "frpc.toml",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "proxychains.conf",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "proxychains4.conf",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "torrc",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "pathContains": "zerotier-one/",
+      "extension": "conf",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    }
+  ],
+  "outputs": [
+    "network.hosts_entry",
+    "network.firewall_event",
+    "network.tunnel_config"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

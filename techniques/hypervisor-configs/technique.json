@@ -1,0 +1,49 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.vm.configs",
+  "name": "Hypervisor and Virtual Machine Configurations (VMware, VirtualBox, QEMU/libvirt, Hyper-V)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-hypervisor-configs"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "vmx",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "extension": "vbox",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "VirtualBox.xml",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "extension": "xml",
+      "pathContains": "libvirt/qemu/",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "extension": "xml",
+      "pathContains": "Hyper-V/Virtual Machines/",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    }
+  ],
+  "outputs": [
+    "vm.configuration"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

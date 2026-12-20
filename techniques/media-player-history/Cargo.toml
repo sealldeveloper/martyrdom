@@ -1,0 +1,25 @@
+[package]
+name = "martyrdom-media-player-history"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Opt-in offline forensic parser for VLC, mpv, and Windows Photos media playback and library history"
+publish = false
+
+[lib]
+name = "martyrdom_media_player_history"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-media-player-history"
+path = "src/main.rs"
+
+[dependencies]
+hex = "0.4"
+quick-xml = "0.42"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"

@@ -1937,6 +1937,66 @@ fn trusted_catalog_policy(
             "devops-secrets-recovery",
             "martyrdom-devops-secrets-recovery",
         ),
+        "org.martyrdom.windows.notepad-tabstate" => (
+            "Parses Windows 11 Notepad TabState binary files to recover unsaved text buffers, original paths, encodings, and edit chunks.",
+            false,
+            "windows-notepad-tabstate",
+            "martyrdom-windows-notepad-tabstate",
+        ),
+        "org.martyrdom.windows.screensketch" => (
+            "Inspects Windows Snipping Tool and ScreenSketch captures and Pictures/Screenshots headers, dimensions, SHA-256 hashes, and session JSON metadata.",
+            false,
+            "windows-screensketch",
+            "martyrdom-windows-screensketch",
+        ),
+        "org.martyrdom.windows.fast-triage" => (
+            "Parses saved Windows RDP profiles, Voidtools Everything search and run history, .url Internet Shortcuts with NTLM-trap detection, and Startup folder scripts.",
+            false,
+            "windows-fast-triage",
+            "martyrdom-windows-fast-triage",
+        ),
+        "org.martyrdom.editor.sessions" => (
+            "Recovers Notepad++ and Sublime Text open tabs, unsaved scratch backups, recent file histories, and find/replace search histories.",
+            false,
+            "editor-sessions",
+            "martyrdom-editor-sessions",
+        ),
+        "org.martyrdom.media.player-history" => (
+            "Parses VLC recent MRLs and media library playlists, mpv watch_later state files, and Windows Photos MediaDb.v1.sqlite entries.",
+            false,
+            "media-player-history",
+            "martyrdom-media-player-history",
+        ),
+        "org.martyrdom.vm.configs" => (
+            "Parses VMware .vmx, VirtualBox .vbox and VirtualBox.xml, libvirt/QEMU XML, and Hyper-V XML hypervisor configuration files.",
+            false,
+            "hypervisor-configs",
+            "martyrdom-hypervisor-configs",
+        ),
+        "org.martyrdom.network.hosts-tunnels" => (
+            "Parses hosts, lmhosts, resolv.conf, Windows Firewall logs, and reverse-tunnel or proxy configs (ngrok, cloudflared, frpc, proxychains, torrc, ZeroTier).",
+            false,
+            "network-hosts-tunnels",
+            "martyrdom-network-hosts-tunnels",
+        ),
+        "org.martyrdom.macos.recent-items" => (
+            "Parses macOS Spotlight Shortcuts, Shared File Lists (.sfl2/.sfl3), Finder and Dock plists, and Homebrew installation logs.",
+            false,
+            "macos-recent-items",
+            "martyrdom-macos-recent-items",
+        ),
+        "org.martyrdom.server.configs" => (
+            "Parses SSHd, IIS applicationHost.config, Nginx, Apache, sudoers, and TCP wrappers (hosts.allow/hosts.deny) configuration and privilege policies.",
+            false,
+            "server-service-configs",
+            "martyrdom-server-service-configs",
+        ),
+        "org.martyrdom.file.binary-filename-triage" => (
+            "Inspects bounded 64 KiB PE, ELF, and Mach-O binary headers alongside double-extension, Unicode BiDi spoofing, and system-binary masquerading checks.",
+            false,
+            "binary-filename-triage",
+            "martyrdom-binary-filename-triage",
+        ),
         _ => ("", false, "", ""),
     };
     let trusted_identity = package_name == expected_package && program == expected_program;
@@ -1976,7 +2036,9 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.ai.ide-artifacts"
         | "org.martyrdom.dev.jetbrains"
         | "org.martyrdom.app.gaming" => "Recent Activity",
-        "org.martyrdom.image.perceptual" | "org.martyrdom.audio.transcription" => "Media",
+        "org.martyrdom.image.perceptual"
+        | "org.martyrdom.audio.transcription"
+        | "org.martyrdom.media.player-history" => "Media",
         "org.martyrdom.office.autorecovery"
         | "org.martyrdom.office.onenote"
         | "org.martyrdom.office.notes-apps"
@@ -1987,7 +2049,7 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.cloud.dropbox-dbx-recovery"
         | "org.martyrdom.cloud.rclone-recovery"
         | "org.martyrdom.torrent.artifacts" => "Recent Activity",
-        "org.martyrdom.editor.history" => "Recent Activity",
+        "org.martyrdom.editor.history" | "org.martyrdom.editor.sessions" => "Recent Activity",
         "org.martyrdom.chat.whatsapp"
         | "org.martyrdom.chat.whatsapp-crypt-recovery" => "Communications",
         "org.martyrdom.mail.clients" => "Email",
@@ -2039,9 +2101,11 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.crypto.volume-headers"
         | "org.martyrdom.crypto.aes-recovery" => "Security",
         "org.martyrdom.network.vpn-clients"
+        | "org.martyrdom.network.hosts-tunnels"
         | "org.martyrdom.remote.enterprise-vpn-rmm"
         | "org.martyrdom.network.captures"
-        | "org.martyrdom.server.web-container-logs" => "Network",
+        | "org.martyrdom.server.web-container-logs"
+        | "org.martyrdom.server.configs" => "Network",
         id if id.starts_with("org.martyrdom.android.") => "Mobile",
         "org.martyrdom.ios.ileapp"
         | "org.martyrdom.ios.backup-recovery"
@@ -2053,7 +2117,8 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.extension.mismatch"
         | "org.martyrdom.encryption.detection"
         | "org.martyrdom.interesting.files"
-        | "org.martyrdom.ntfs.resident-recovery" => "File Analysis",
+        | "org.martyrdom.ntfs.resident-recovery"
+        | "org.martyrdom.file.binary-filename-triage" => "File Analysis",
         "org.martyrdom.hash.lookup" => "Hash Analysis",
         "org.martyrdom.email.parser" | "org.martyrdom.email.headers" => "Email",
         "org.martyrdom.embedded.extraction" => "Embedded Files",
@@ -2062,7 +2127,7 @@ fn catalog_category(id: &str) -> &'static str {
         "org.martyrdom.picture.analyzer" | "org.martyrdom.object.detection" => "Media",
         "org.martyrdom.keyword.search" => "Search",
         "org.martyrdom.recent-activity" => "Recent Activity",
-        "org.martyrdom.vm.extractor" => "Virtual Machines",
+        "org.martyrdom.vm.extractor" | "org.martyrdom.vm.configs" => "Virtual Machines",
         "org.martyrdom.plaso" => "Timeline",
         "org.martyrdom.volatility"
         | "org.martyrdom.memory-overview"
@@ -2187,7 +2252,13 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.remote.terminal-sftp-recovery"
         | "org.martyrdom.remote.enterprise-vpn-rmm"
         | "org.martyrdom.dev.devops-secrets-recovery"
-        | "org.martyrdom.crypto.aes-recovery" => "cross-platform",
+        | "org.martyrdom.crypto.aes-recovery"
+        | "org.martyrdom.editor.sessions"
+        | "org.martyrdom.media.player-history"
+        | "org.martyrdom.vm.configs"
+        | "org.martyrdom.network.hosts-tunnels"
+        | "org.martyrdom.server.configs"
+        | "org.martyrdom.file.binary-filename-triage" => "cross-platform",
         id if id.starts_with("org.martyrdom.browser.")
             || id == "org.martyrdom.cloud.sync"
             || id == "org.martyrdom.mail.clients"
@@ -5958,6 +6029,111 @@ mod tests {
                 .definitions
                 .get(id)
                 .unwrap_or_else(|| panic!("missing bundled Batch 13 technique {id}"));
+            assert_eq!(definition.package_directory.file_name().unwrap(), package);
+            assert_eq!(definition.manifest.executable, vec![executable.to_owned()]);
+            assert_eq!(definition.category, category);
+            assert_eq!(technique_platform(id), platform);
+            assert!(!definition.enabled_by_default);
+            assert!(definition.supports_source_kind("directory"));
+            assert!(definition.supports_source_kind("disk-image"));
+            assert!(
+                !definition
+                    .description
+                    .contains("Explicit selection is required"),
+                "{id} failed trusted identity binding"
+            );
+            assert!(!defaults.iter().any(|d| d.manifest.id == id));
+            assert_eq!(
+                catalog
+                    .resolve_selection(Some(&[id.to_owned()]), "disk-image")
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn fast_triage_techniques_are_registered_default_off_and_identity_bound() {
+        let catalog = TechniqueCatalog::bundled().unwrap();
+        let defaults = catalog.resolve_selection(None, "directory").unwrap();
+
+        for (package, id, executable, category, platform) in [
+            (
+                "windows-notepad-tabstate",
+                "org.martyrdom.windows.notepad-tabstate",
+                "martyrdom-windows-notepad-tabstate",
+                "Windows",
+                "windows",
+            ),
+            (
+                "windows-screensketch",
+                "org.martyrdom.windows.screensketch",
+                "martyrdom-windows-screensketch",
+                "Windows",
+                "windows",
+            ),
+            (
+                "windows-fast-triage",
+                "org.martyrdom.windows.fast-triage",
+                "martyrdom-windows-fast-triage",
+                "Windows",
+                "windows",
+            ),
+            (
+                "editor-sessions",
+                "org.martyrdom.editor.sessions",
+                "martyrdom-editor-sessions",
+                "Recent Activity",
+                "cross-platform",
+            ),
+            (
+                "media-player-history",
+                "org.martyrdom.media.player-history",
+                "martyrdom-media-player-history",
+                "Media",
+                "cross-platform",
+            ),
+            (
+                "hypervisor-configs",
+                "org.martyrdom.vm.configs",
+                "martyrdom-hypervisor-configs",
+                "Virtual Machines",
+                "cross-platform",
+            ),
+            (
+                "network-hosts-tunnels",
+                "org.martyrdom.network.hosts-tunnels",
+                "martyrdom-network-hosts-tunnels",
+                "Network",
+                "cross-platform",
+            ),
+            (
+                "macos-recent-items",
+                "org.martyrdom.macos.recent-items",
+                "martyrdom-macos-recent-items",
+                "macOS",
+                "macos",
+            ),
+            (
+                "server-service-configs",
+                "org.martyrdom.server.configs",
+                "martyrdom-server-service-configs",
+                "Network",
+                "cross-platform",
+            ),
+            (
+                "binary-filename-triage",
+                "org.martyrdom.file.binary-filename-triage",
+                "martyrdom-binary-filename-triage",
+                "File Analysis",
+                "cross-platform",
+            ),
+        ] {
+            let definition = catalog
+                .definitions
+                .get(id)
+                .unwrap_or_else(|| panic!("missing bundled fast-triage technique {id}"));
             assert_eq!(definition.package_directory.file_name().unwrap(), package);
             assert_eq!(definition.manifest.executable, vec![executable.to_owned()]);
             assert_eq!(definition.category, category);

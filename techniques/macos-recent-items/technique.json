@@ -1,0 +1,58 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.macos.recent-items",
+  "name": "macOS Spotlight Shortcuts, Shared File Lists, Finder/Dock and Homebrew",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-macos-recent-items"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "com.apple.spotlight.Shortcuts",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "com.apple.spotlight.Shortcuts.plist",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "sfl2",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "sfl3",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "com.apple.finder.plist",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "com.apple.dock.plist",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "pathContains": "/Library/Logs/Homebrew/",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    }
+  ],
+  "outputs": [
+    "macos.spotlight_shortcut",
+    "macos.recent_item",
+    "macos.dock_item",
+    "macos.homebrew_event"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

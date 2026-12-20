@@ -1825,6 +1825,28 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "office.onenote_embedded" => schema("Filename", "Type", "Size", "Executable"),
         "windows.defender_quarantine" => schema("Threat", "Kind", "Path / Hash", "Materialized"),
         "windows.wer_report" => schema("App", "Event", "Fault Module", "Exception"),
+        "windows.notepad_tab" => schema("File / Tab", "State", "Encoding", "Preview"),
+        "windows.screenshot_artifact" => schema("File", "Capture Kind", "Format", "SHA-256"),
+        "remote.rdp_profile" => schema("Target", "Username", "Gateway", "Redirects"),
+        "app.search_history" => schema("Query / Item", "Source", "Count", "Timestamp"),
+        "windows.internet_shortcut" => schema("URL", "Icon", "NTLM Trap", "Source"),
+        "os.startup_script" => schema("Script", "Type", "Scope", "Preview"),
+        "editor.session_tab" => schema("File / Tab", "Editor", "State", "Preview"),
+        "editor.search_history" => schema("Query", "Editor", "Kind", "Source"),
+        "media.playback_history" => schema("Location", "Player", "Position", "Source"),
+        "media.library_item" => schema("Item", "Player / App", "Folder", "Timestamp"),
+        "vm.configuration" => schema("VM Name", "Hypervisor", "Guest OS", "Memory / Disks"),
+        "network.hosts_entry" => schema("IP / Directive", "Hostnames / Values", "Sinkhole", "Source"),
+        "network.firewall_event" => schema("Action", "Protocol", "Source -> Dest", "Timestamp"),
+        "network.tunnel_config" => schema("Tool", "Tunnel / Format", "Auth Token", "Source"),
+        "macos.spotlight_shortcut" => schema("Query", "Display Name", "URL", "Timestamp"),
+        "macos.recent_item" => schema("Item", "Category", "URL / Path", "Source"),
+        "macos.dock_item" => schema("App / Label", "Section", "Bundle ID", "URL"),
+        "macos.homebrew_event" => schema("Formula", "Stage", "Result", "Timestamp"),
+        "server.service_config" => schema("Directive / Site", "Service", "Value / Path", "Notable"),
+        "os.privilege_policy" => schema("Policy Source", "Rule Kind", "Rule", "Notable"),
+        "file.binary_header" => schema("File", "Format", "Arch / Kind", "Flags / PDB"),
+        "analysis.suspicious_filename" => schema("File", "Reason", "Severity", "Detail"),
         "windows.cryptnet_cache" => schema("Host", "URL", "Suspicious", "Content"),
         "email.autocomplete_entry" => schema("Display Name", "Email", "Type", "Weight"),
         "db.saved_connection" => schema("Connection", "Client", "Host", "State"),
@@ -3430,6 +3452,274 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                     .or(field("friendly_event_name"))
                     .unwrap_or(""),
                 field("fault_module").unwrap_or(""),
+            )
+        }
+        "windows.notepad_tab" => {
+            last = field("content_text").unwrap_or("");
+            let state = match a["is_saved_file"].as_bool() {
+                Some(false) => "unsaved",
+                Some(true) => field("state_kind").unwrap_or("saved"),
+                None => field("state_kind").unwrap_or(""),
+            };
+            (
+                field("file_path")
+                    .or(field("tab_guid"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                state,
+                field("encoding").unwrap_or(""),
+            )
+        }
+        "windows.screenshot_artifact" => {
+            last = field("sha256").unwrap_or("");
+            (
+                field("file_name").or_else(title).unwrap_or(file),
+                field("capture_kind").unwrap_or(""),
+                field("format").unwrap_or(""),
+            )
+        }
+        "remote.rdp_profile" => {
+            last = field("drive_store_redirect")
+                .or_else(|| match a["redirect_clipboard"].as_bool() {
+                    Some(true) => Some("clipboard"),
+                    _ => None,
+                })
+                .unwrap_or("");
+            (
+                field("full_address")
+                    .or(field("file_name"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("username").unwrap_or(""),
+                field("gateway_hostname").unwrap_or(""),
+            )
+        }
+        "app.search_history" => {
+            last = row.timestamp.as_deref().unwrap_or("");
+            (
+                field("query")
+                    .or(field("filename"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("source_artifact").unwrap_or(""),
+                field("search_count")
+                    .or(field("run_count"))
+                    .unwrap_or(""),
+            )
+        }
+        "windows.internet_shortcut" => {
+            let trap = match a["suspicious_ntlm_trap"].as_bool() {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "",
+            };
+            (
+                field("url").or(field("file_name")).or_else(title).unwrap_or(file),
+                field("icon_file").unwrap_or(""),
+                trap,
+            )
+        }
+        "os.startup_script" => {
+            last = field("preview").unwrap_or("");
+            (
+                field("file_name").or_else(title).unwrap_or(file),
+                field("script_type").unwrap_or(""),
+                field("startup_scope").unwrap_or(""),
+            )
+        }
+        "editor.session_tab" => {
+            last = field("content").unwrap_or("");
+            let state = match a["is_unsaved"]
+                .as_bool()
+                .or_else(|| a["is_unsaved_backup"].as_bool())
+            {
+                Some(true) => "unsaved",
+                Some(false) => "saved",
+                None => "",
+            };
+            (
+                field("file_path")
+                    .or(field("backup_filename"))
+                    .or(field("folder_path"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("editor").unwrap_or(""),
+                state,
+            )
+        }
+        "editor.search_history" => (
+            field("query").or_else(title).unwrap_or(file),
+            field("editor").unwrap_or(""),
+            field("entry_type").unwrap_or(""),
+        ),
+        "media.playback_history" => (
+            field("location")
+                .or(field("mrl"))
+                .or(field("filename_hash"))
+                .or_else(title)
+                .unwrap_or(file),
+            field("player").unwrap_or(""),
+            field("start_seconds")
+                .or(field("playback_position_ms"))
+                .unwrap_or(""),
+        ),
+        "media.library_item" => {
+            last = row.timestamp.as_deref().unwrap_or("");
+            (
+                field("file_name")
+                    .or(field("location"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("player").unwrap_or(""),
+                field("folder_path").unwrap_or(""),
+            )
+        }
+        "vm.configuration" => {
+            last = field("memory_raw")
+                .or(field("config_kind"))
+                .unwrap_or("");
+            (
+                field("display_name")
+                    .or(field("name"))
+                    .or(field("config_path"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("hypervisor").unwrap_or(""),
+                field("guest_os").or(field("os_type")).unwrap_or(""),
+            )
+        }
+        "network.hosts_entry" => {
+            let sinkhole = match a["is_loopback_sinkhole"].as_bool() {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "",
+            };
+            (
+                field("ip").or(field("directive")).or_else(title).unwrap_or(file),
+                a["hostnames"][0]
+                    .as_str()
+                    .and_then(text)
+                    .or_else(|| a["values"][0].as_str().and_then(text))
+                    .or_else(value)
+                    .unwrap_or(""),
+                sinkhole,
+            )
+        }
+        "network.firewall_event" => {
+            last = row.timestamp.as_deref().unwrap_or("");
+            (
+                field("action").or_else(title).unwrap_or(file),
+                field("protocol").unwrap_or(""),
+                field("dst_ip").or(field("src_ip")).or_else(value).unwrap_or(""),
+            )
+        }
+        "network.tunnel_config" => {
+            let has_token = match a["has_auth_token"].as_bool() {
+                Some(true) => "present",
+                Some(false) => "none",
+                None => "",
+            };
+            (
+                field("tool").or_else(title).unwrap_or(file),
+                field("tunnel_name")
+                    .or(field("config_format"))
+                    .unwrap_or(""),
+                has_token,
+            )
+        }
+        "macos.spotlight_shortcut" => {
+            last = row.timestamp.as_deref().unwrap_or("");
+            (
+                field("query").or_else(title).unwrap_or(file),
+                field("display_name").unwrap_or(""),
+                field("url").unwrap_or(""),
+            )
+        }
+        "macos.recent_item" => (
+            field("name").or(field("url")).or_else(title).unwrap_or(file),
+            field("list_category")
+                .or(field("source_artifact"))
+                .unwrap_or(""),
+            field("url")
+                .or(field("path"))
+                .or_else(|| a["extracted_urls"][0].as_str().and_then(text))
+                .unwrap_or(""),
+        ),
+        "macos.dock_item" => {
+            last = field("url").unwrap_or("");
+            (
+                field("file_label")
+                    .or(field("bundle_identifier"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("section").unwrap_or(""),
+                field("bundle_identifier").unwrap_or(""),
+            )
+        }
+        "macos.homebrew_event" => {
+            last = row.timestamp.as_deref().unwrap_or("");
+            (
+                field("formula").or_else(title).unwrap_or(file),
+                field("log_stage").unwrap_or(""),
+                field("result").unwrap_or(""),
+            )
+        }
+        "server.service_config" => {
+            last = match a["security_notable"].as_bool() {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "",
+            };
+            (
+                field("site_name")
+                    .or(field("directive"))
+                    .or(field("application_pool"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("service").unwrap_or(""),
+                field("value")
+                    .or(field("physical_path"))
+                    .or(field("binding_information"))
+                    .unwrap_or(""),
+            )
+        }
+        "os.privilege_policy" => {
+            last = match a["security_notable"].as_bool() {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "",
+            };
+            (
+                field("policy_source").or_else(title).unwrap_or(file),
+                field("rule_kind").unwrap_or(""),
+                field("raw_rule").unwrap_or(""),
+            )
+        }
+        "file.binary_header" => {
+            last = field("pdb_path")
+                .or_else(|| match a["has_rwx_section"].as_bool() {
+                    Some(true) => Some("RWX section"),
+                    _ => None,
+                })
+                .unwrap_or("");
+            (
+                field("basename").or_else(title).unwrap_or(file),
+                field("format").unwrap_or(""),
+                field("machine")
+                    .or(field("arch"))
+                    .or(field("pe_kind"))
+                    .unwrap_or(""),
+            )
+        }
+        "analysis.suspicious_filename" => {
+            last = field("detail").unwrap_or("");
+            (
+                field("basename")
+                    .or(field("source_path"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("reason").unwrap_or(""),
+                field("severity").unwrap_or(""),
             )
         }
         "windows.cryptnet_cache" => {
@@ -8046,5 +8336,127 @@ mod secret_tests {
                 .any(|s| s.contains("Encrypted in browser store (58 bytes)")),
             "{labels2:?}"
         );
+    }
+
+    #[test]
+    fn fast_triage_artifact_schemas_and_rows_render_cleanly() {
+        for (artifact_type, attrs, expected_col0) in [
+            (
+                "windows.notepad_tab",
+                json!({"file_path": "C:/Users/alice/notes.txt", "is_saved_file": false, "encoding": "utf-8", "content_text": "draft"}),
+                "C:/Users/alice/notes.txt",
+            ),
+            (
+                "windows.screenshot_artifact",
+                json!({"file_name": "snip.png", "capture_kind": "unsaved_temp_snip", "format": "png", "sha256": "abc123"}),
+                "snip.png",
+            ),
+            (
+                "remote.rdp_profile",
+                json!({"full_address": "10.0.0.5:3389", "username": "CORP\\admin", "gateway_hostname": "gw.corp.local"}),
+                "10.0.0.5:3389",
+            ),
+            (
+                "app.search_history",
+                json!({"query": "passwords.xlsx", "source_artifact": "everything_search_history"}),
+                "passwords.xlsx",
+            ),
+            (
+                "windows.internet_shortcut",
+                json!({"url": "file://10.0.0.9/share/icon.ico", "suspicious_ntlm_trap": true}),
+                "file://10.0.0.9/share/icon.ico",
+            ),
+            (
+                "os.startup_script",
+                json!({"file_name": "update.ps1", "script_type": "ps1", "startup_scope": "user", "preview": "powershell -enc ..."}),
+                "update.ps1",
+            ),
+            (
+                "editor.session_tab",
+                json!({"file_path": "C:/work/scratch.sql", "editor": "notepad++", "is_unsaved": true, "content": "SELECT 1"}),
+                "C:/work/scratch.sql",
+            ),
+            (
+                "editor.search_history",
+                json!({"query": "api_key", "editor": "sublime_text", "entry_type": "find"}),
+                "api_key",
+            ),
+            (
+                "media.playback_history",
+                json!({"location": "E:/video.mp4", "player": "vlc"}),
+                "E:/video.mp4",
+            ),
+            (
+                "media.library_item",
+                json!({"file_name": "IMG_001.jpg", "player": "windows_photos", "folder_path": "C:/Users/alice/Pictures"}),
+                "IMG_001.jpg",
+            ),
+            (
+                "vm.configuration",
+                json!({"display_name": "Kali-Lab", "hypervisor": "vmware", "guest_os": "ubuntu-64"}),
+                "Kali-Lab",
+            ),
+            (
+                "network.hosts_entry",
+                json!({"ip": "127.0.0.1", "hostnames": ["av.update.test"], "is_loopback_sinkhole": true}),
+                "127.0.0.1",
+            ),
+            (
+                "network.firewall_event",
+                json!({"action": "DROP", "protocol": "TCP", "dst_ip": "198.51.100.1"}),
+                "DROP",
+            ),
+            (
+                "network.tunnel_config",
+                json!({"tool": "cloudflared", "tunnel_name": "prod-tun", "has_auth_token": true}),
+                "cloudflared",
+            ),
+            (
+                "macos.spotlight_shortcut",
+                json!({"query": "secret", "display_name": "Secret.pdf", "url": "file:///Users/alice/Secret.pdf"}),
+                "secret",
+            ),
+            (
+                "macos.recent_item",
+                json!({"name": "smb://files.local/share", "list_category": "FavoriteServers"}),
+                "smb://files.local/share",
+            ),
+            (
+                "macos.dock_item",
+                json!({"file_label": "Terminal", "section": "persistent-apps", "bundle_identifier": "com.apple.Terminal"}),
+                "Terminal",
+            ),
+            (
+                "macos.homebrew_event",
+                json!({"formula": "nmap", "log_stage": "install", "result": "ok"}),
+                "nmap",
+            ),
+            (
+                "server.service_config",
+                json!({"directive": "PermitRootLogin", "service": "sshd", "value": "yes", "security_notable": true}),
+                "PermitRootLogin",
+            ),
+            (
+                "os.privilege_policy",
+                json!({"policy_source": "sudoers", "rule_kind": "user_spec", "raw_rule": "alice ALL=(ALL) NOPASSWD: ALL", "security_notable": true}),
+                "sudoers",
+            ),
+            (
+                "file.binary_header",
+                json!({"basename": "payload.exe", "format": "pe", "machine": "x64", "has_rwx_section": true}),
+                "payload.exe",
+            ),
+            (
+                "analysis.suspicious_filename",
+                json!({"basename": "invoice.pdf.exe", "reason": "double_extension", "severity": "high", "detail": "pdf -> exe"}),
+                "invoice.pdf.exe",
+            ),
+        ] {
+            let cols = columns(artifact_type);
+            assert_eq!(cols.len(), 4, "{artifact_type} schema");
+            let rec = artifact(artifact_type, expected_col0, attrs);
+            let cells = cells(&rec, false);
+            assert_eq!(cells[0], expected_col0, "{artifact_type} col0");
+        }
     }
 }

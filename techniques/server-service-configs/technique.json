@@ -1,0 +1,77 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.server.configs",
+  "name": "Server and Privilege Policy Configurations (SSHd, IIS, Nginx, Apache, Sudoers)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-server-service-configs"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "sshd_config",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "pathContains": "/sshd_config.d/",
+      "extension": "conf",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "applicationHost.config",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "nginx.conf",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "pathContainsAny": ["/nginx/sites-enabled/", "/nginx/conf.d/"],
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "httpd.conf",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "apache2.conf",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "sudoers",
+      "pathContains": "/etc/",
+      "caseSensitive": true,
+      "maximumBytes": 4194304
+    },
+    {
+      "pathContains": "/etc/sudoers.d/",
+      "caseSensitive": true,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "hosts.allow",
+      "pathContains": "/etc/",
+      "caseSensitive": true,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "hosts.deny",
+      "pathContains": "/etc/",
+      "caseSensitive": true,
+      "maximumBytes": 4194304
+    }
+  ],
+  "outputs": ["server.service_config", "os.privilege_policy"],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

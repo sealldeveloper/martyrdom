@@ -1,0 +1,45 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.media.player-history",
+  "name": "Media Player and Photos Library History (VLC, mpv, Windows Photos)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-media-player-history"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "vlc-qt-interface.ini",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "ml.xspf",
+      "pathContains": "vlc",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "pathContains": "mpv/watch_later/",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "MediaDb.v1.sqlite",
+      "pathContains": "Microsoft.Windows.Photos_",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    }
+  ],
+  "outputs": [
+    "media.playback_history",
+    "media.library_item"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

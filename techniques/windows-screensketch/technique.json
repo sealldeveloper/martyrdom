@@ -1,0 +1,60 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.screensketch",
+  "name": "Windows Snipping Tool and ScreenSketch Artifacts",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-windows-screensketch"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "png",
+      "pathContains": "Microsoft.ScreenSketch_",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "extension": "jpg",
+      "pathContains": "Microsoft.ScreenSketch_",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "extension": "jpeg",
+      "pathContains": "Microsoft.ScreenSketch_",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "extension": "json",
+      "pathContains": "Microsoft.ScreenSketch_",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "extension": "png",
+      "pathContains": "/Pictures/Screenshots/",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "extension": "jpg",
+      "pathContains": "/Pictures/Screenshots/",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "extension": "jpeg",
+      "pathContains": "/Pictures/Screenshots/",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    }
+  ],
+  "outputs": ["windows.screenshot_artifact"],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

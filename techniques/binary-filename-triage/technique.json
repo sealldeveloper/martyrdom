@@ -1,0 +1,41 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.file.binary-filename-triage",
+  "name": "Fast Binary Header (PE/ELF/Mach-O) and Suspicious Filename Triage",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-binary-filename-triage"],
+  "mode": "file",
+  "selectors": [
+    { "extension": "exe", "caseSensitive": false, "maximumBytes": 1073741824 },
+    { "extension": "dll", "caseSensitive": false, "maximumBytes": 1073741824 },
+    { "extension": "sys", "caseSensitive": false, "maximumBytes": 1073741824 },
+    { "extension": "scr", "caseSensitive": false, "maximumBytes": 1073741824 },
+    { "extension": "ocx", "caseSensitive": false, "maximumBytes": 1073741824 },
+    { "extension": "cpl", "caseSensitive": false, "maximumBytes": 1073741824 },
+    { "extension": "so", "caseSensitive": false, "maximumBytes": 1073741824 },
+    { "extension": "dylib", "caseSensitive": false, "maximumBytes": 1073741824 },
+    { "extension": "elf", "caseSensitive": false, "maximumBytes": 1073741824 },
+    { "extension": "macho", "caseSensitive": false, "maximumBytes": 1073741824 },
+    { "extension": "com", "caseSensitive": false, "maximumBytes": 1073741824 },
+    { "extension": "pif", "caseSensitive": false, "maximumBytes": 1073741824 },
+    { "extension": "lnk", "caseSensitive": false, "maximumBytes": 16777216 },
+    { "extension": "bat", "caseSensitive": false, "maximumBytes": 16777216 },
+    { "extension": "cmd", "caseSensitive": false, "maximumBytes": 16777216 },
+    { "extension": "ps1", "caseSensitive": false, "maximumBytes": 16777216 },
+    { "extension": "vbs", "caseSensitive": false, "maximumBytes": 16777216 },
+    { "extension": "js", "caseSensitive": false, "maximumBytes": 16777216 },
+    { "extension": "hta", "caseSensitive": false, "maximumBytes": 16777216 },
+    { "mimeType": "application/x-dosexec", "caseSensitive": false, "maximumBytes": 1073741824 },
+    { "mimeType": "application/x-executable", "caseSensitive": false, "maximumBytes": 1073741824 },
+    { "mimeType": "application/x-elf", "caseSensitive": false, "maximumBytes": 1073741824 },
+    { "mimeType": "application/x-mach-binary", "caseSensitive": false, "maximumBytes": 1073741824 }
+  ],
+  "outputs": ["file.binary_header", "analysis.suspicious_filename"],
+  "network": false,
+  "limits": {
+    "memoryMb": 128,
+    "timeoutSeconds": 180,
+    "maxOutputMb": 32
+  }
+}

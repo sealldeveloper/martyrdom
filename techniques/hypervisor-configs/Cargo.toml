@@ -1,0 +1,26 @@
+[package]
+name = "martyrdom-hypervisor-configs"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Opt-in offline forensic parser for VMware, VirtualBox, QEMU/libvirt, and Hyper-V virtual machine configurations"
+publish = false
+
+[lib]
+name = "martyrdom_hypervisor_configs"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-hypervisor-configs"
+path = "src/main.rs"
+
+[dependencies]
+hex = "0.4"
+quick-xml = "0.42"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

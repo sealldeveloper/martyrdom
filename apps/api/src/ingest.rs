@@ -17434,7 +17434,8 @@ fn materialization_prefix_bytes(id: &str) -> Option<u64> {
         "org.martyrdom.file.type" | "org.martyrdom.extension.mismatch" => {
             Some(FILE_TYPE_PREFIX_BYTES)
         }
-        "org.martyrdom.password.vault-inventory" => Some(64 * 1024),
+        "org.martyrdom.password.vault-inventory"
+        | "org.martyrdom.file.binary-filename-triage" => Some(64 * 1024),
         "org.martyrdom.crypto.volume-headers" => Some(16 * 1024 * 1024),
         _ => None,
     }
@@ -18306,6 +18307,15 @@ fn skip_ordinary_companions(id: &str) -> bool {
                 | "org.martyrdom.apple.dmg-recovery"
                 | "org.martyrdom.remote.terminal-sftp-recovery"
                 | "org.martyrdom.dev.devops-secrets-recovery"
+                | "org.martyrdom.windows.notepad-tabstate"
+                | "org.martyrdom.windows.screensketch"
+                | "org.martyrdom.windows.fast-triage"
+                | "org.martyrdom.editor.sessions"
+                | "org.martyrdom.vm.configs"
+                | "org.martyrdom.network.hosts-tunnels"
+                | "org.martyrdom.macos.recent-items"
+                | "org.martyrdom.server.configs"
+                | "org.martyrdom.file.binary-filename-triage"
         )
 }
 
@@ -21028,6 +21038,26 @@ fn normalize_artifact(
                     | "auth.totp_entry"
                     | "crypto.cloud_vault"
                     | "crypto.backup_container"
+                    | "windows.notepad_tab"
+                    | "windows.screenshot_artifact"
+                    | "remote.rdp_profile"
+                    | "app.search_history"
+                    | "windows.internet_shortcut"
+                    | "editor.session_tab"
+                    | "editor.search_history"
+                    | "media.playback_history"
+                    | "media.library_item"
+                    | "vm.configuration"
+                    | "network.hosts_entry"
+                    | "network.firewall_event"
+                    | "network.tunnel_config"
+                    | "macos.spotlight_shortcut"
+                    | "macos.recent_item"
+                    | "macos.dock_item"
+                    | "macos.homebrew_event"
+                    | "server.service_config"
+                    | "file.binary_header"
+                    | "analysis.suspicious_filename"
             )
         {
             windows_artifact_display(&artifact_type, &attributes)
@@ -22944,6 +22974,352 @@ fn windows_artifact_display(
                 == Some(true)
             {
                 parts.push("credentials".into());
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "windows.notepad_tab" => {
+            let title = first_string(attributes, &["file_path", "tab_guid"])
+                .unwrap_or_else(|| "Notepad tab".into());
+            let mut parts = Vec::new();
+            if attributes
+                .get("is_saved_file")
+                .and_then(serde_json::Value::as_bool)
+                == Some(false)
+            {
+                parts.push("unsaved".into());
+            } else if let Some(kind) = first_string(attributes, &["state_kind"]) {
+                parts.push(kind);
+            }
+            if let Some(enc) = first_string(attributes, &["encoding"]) {
+                parts.push(enc);
+            }
+            if let Some(text) = first_string(attributes, &["content_text"]) {
+                parts.push(truncate(&text, 120));
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "windows.screenshot_artifact" => {
+            let title = first_string(attributes, &["file_name"])
+                .unwrap_or_else(|| "Screenshot artifact".into());
+            let mut parts = Vec::new();
+            if let Some(kind) = first_string(attributes, &["capture_kind"]) {
+                parts.push(kind);
+            }
+            if let Some(fmt) = first_string(attributes, &["format"]) {
+                parts.push(fmt);
+            }
+            if let (Some(w), Some(h)) = (
+                attributes.get("width").and_then(serde_json::Value::as_u64),
+                attributes.get("height").and_then(serde_json::Value::as_u64),
+            ) {
+                parts.push(format!("{w}x{h}"));
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "remote.rdp_profile" => {
+            let title = first_string(attributes, &["full_address", "gateway_hostname", "file_name"])
+                .unwrap_or_else(|| "RDP profile".into());
+            let mut parts = Vec::new();
+            if let Some(user) = first_string(attributes, &["username"]) {
+                parts.push(user);
+            }
+            if let Some(gw) = first_string(attributes, &["gateway_hostname"]) {
+                parts.push(format!("gw:{gw}"));
+            }
+            if let Some(drives) = first_string(attributes, &["drive_store_redirect"]) {
+                parts.push(format!("drives:{drives}"));
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "app.search_history" => {
+            let title = first_string(attributes, &["query", "filename", "source_artifact"])
+                .unwrap_or_else(|| "Search history".into());
+            let mut parts = Vec::new();
+            if let Some(src) = first_string(attributes, &["source_artifact"]) {
+                parts.push(src);
+            }
+            if let Some(count) = attributes
+                .get("search_count")
+                .or_else(|| attributes.get("run_count"))
+                .and_then(serde_json::Value::as_u64)
+            {
+                parts.push(format!("count:{count}"));
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "windows.internet_shortcut" => {
+            let title = first_string(attributes, &["url", "file_name"])
+                .unwrap_or_else(|| "Internet shortcut".into());
+            let mut parts = Vec::new();
+            if let Some(icon) = first_string(attributes, &["icon_file"]) {
+                parts.push(format!("icon:{icon}"));
+            }
+            if attributes
+                .get("suspicious_ntlm_trap")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                parts.push("suspicious_ntlm_trap".into());
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.startup_script" => {
+            let title = first_string(attributes, &["file_name"])
+                .unwrap_or_else(|| "Startup script".into());
+            let mut parts = Vec::new();
+            if let Some(st) = first_string(attributes, &["script_type"]) {
+                parts.push(st);
+            }
+            if let Some(scope) = first_string(attributes, &["startup_scope"]) {
+                parts.push(scope);
+            }
+            if let Some(prev) = first_string(attributes, &["preview"]) {
+                parts.push(truncate(&prev, 100));
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "editor.session_tab" => {
+            let title = first_string(attributes, &["file_path", "backup_filename", "folder_path"])
+                .unwrap_or_else(|| "Editor session tab".into());
+            let mut parts = Vec::new();
+            if let Some(ed) = first_string(attributes, &["editor"]) {
+                parts.push(ed);
+            }
+            if attributes
+                .get("is_unsaved")
+                .or_else(|| attributes.get("is_unsaved_backup"))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                parts.push("unsaved".into());
+            }
+            if let Some(content) = first_string(attributes, &["content"]) {
+                parts.push(truncate(&content, 100));
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "editor.search_history" => {
+            let title = first_string(attributes, &["query"])
+                .unwrap_or_else(|| "Editor search".into());
+            let mut parts = Vec::new();
+            if let Some(ed) = first_string(attributes, &["editor"]) {
+                parts.push(ed);
+            }
+            if let Some(kind) = first_string(attributes, &["entry_type"]) {
+                parts.push(kind);
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "media.playback_history" | "media.library_item" => {
+            let title = first_string(attributes, &["location", "mrl", "file_name", "filename_hash"])
+                .unwrap_or_else(|| "Media item".into());
+            let mut parts = Vec::new();
+            if let Some(player) = first_string(attributes, &["player"]) {
+                parts.push(player);
+            }
+            if let Some(folder) = first_string(attributes, &["folder_path"]) {
+                parts.push(folder);
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "vm.configuration" => {
+            let title = first_string(attributes, &["display_name", "name", "config_path"])
+                .unwrap_or_else(|| "VM configuration".into());
+            let mut parts = Vec::new();
+            if let Some(hv) = first_string(attributes, &["hypervisor"]) {
+                parts.push(hv);
+            }
+            if let Some(os) = first_string(attributes, &["guest_os", "os_type"]) {
+                parts.push(os);
+            }
+            if let Some(mem) = attributes.get("memory_mb").and_then(serde_json::Value::as_u64) {
+                parts.push(format!("{mem} MB"));
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "network.hosts_entry" => {
+            let title = first_string(attributes, &["ip", "directive"])
+                .unwrap_or_else(|| "Hosts entry".into());
+            let mut parts = Vec::new();
+            if let Some(hosts) = attributes.get("hostnames").and_then(serde_json::Value::as_array) {
+                let names: Vec<&str> = hosts.iter().filter_map(serde_json::Value::as_str).take(4).collect();
+                if !names.is_empty() {
+                    parts.push(names.join(", "));
+                }
+            } else if let Some(vals) = attributes.get("values").and_then(serde_json::Value::as_array) {
+                let list: Vec<&str> = vals.iter().filter_map(serde_json::Value::as_str).take(4).collect();
+                if !list.is_empty() {
+                    parts.push(list.join(", "));
+                }
+            }
+            if attributes
+                .get("is_loopback_sinkhole")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                parts.push("loopback_sinkhole".into());
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "network.firewall_event" => {
+            let title = first_string(attributes, &["action", "protocol"])
+                .unwrap_or_else(|| "Firewall event".into());
+            let mut parts = Vec::new();
+            if let Some(proto) = first_string(attributes, &["protocol"]) {
+                parts.push(proto);
+            }
+            if let Some(src) = first_string(attributes, &["src_ip"]) {
+                parts.push(src);
+            }
+            if let Some(dst) = first_string(attributes, &["dst_ip"]) {
+                parts.push(format!("-> {dst}"));
+            }
+            let value = parts.join(" ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "network.tunnel_config" => {
+            let title = first_string(attributes, &["tool", "tunnel_name"])
+                .unwrap_or_else(|| "Tunnel config".into());
+            let mut parts = Vec::new();
+            if let Some(fmt) = first_string(attributes, &["config_format"]) {
+                parts.push(fmt);
+            }
+            if let Some(name) = first_string(attributes, &["tunnel_name"]) {
+                parts.push(name);
+            }
+            if attributes
+                .get("has_auth_token")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                parts.push("auth_token_present".into());
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "macos.spotlight_shortcut" => {
+            let title = first_string(attributes, &["query", "display_name"])
+                .unwrap_or_else(|| "Spotlight shortcut".into());
+            let mut parts = Vec::new();
+            if let Some(name) = first_string(attributes, &["display_name"]) {
+                parts.push(name);
+            }
+            if let Some(url) = first_string(attributes, &["url"]) {
+                parts.push(truncate(&url, 120));
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "macos.recent_item" | "macos.dock_item" => {
+            let title = first_string(attributes, &["name", "file_label", "bundle_identifier", "url"])
+                .unwrap_or_else(|| "macOS recent item".into());
+            let mut parts = Vec::new();
+            if let Some(cat) = first_string(attributes, &["list_category", "section", "source_artifact"]) {
+                parts.push(cat);
+            }
+            if let Some(url) = first_string(attributes, &["url", "path"]) {
+                parts.push(truncate(&url, 120));
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "macos.homebrew_event" => {
+            let title = first_string(attributes, &["formula"])
+                .unwrap_or_else(|| "Homebrew event".into());
+            let mut parts = Vec::new();
+            if let Some(stage) = first_string(attributes, &["log_stage"]) {
+                parts.push(stage);
+            }
+            if let Some(res) = first_string(attributes, &["result"]) {
+                parts.push(res);
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "server.service_config" => {
+            let title = first_string(attributes, &["site_name", "directive", "application_pool", "service"])
+                .unwrap_or_else(|| "Service config".into());
+            let mut parts = Vec::new();
+            if let Some(svc) = first_string(attributes, &["service"]) {
+                parts.push(svc);
+            }
+            if let Some(val) = first_string(attributes, &["value", "physical_path", "binding_information"]) {
+                parts.push(truncate(&val, 120));
+            }
+            if attributes
+                .get("security_notable")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                parts.push("security_notable".into());
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.privilege_policy" => {
+            let title = first_string(attributes, &["policy_source", "rule_kind"])
+                .unwrap_or_else(|| "Privilege policy".into());
+            let mut parts = Vec::new();
+            if let Some(rule) = first_string(attributes, &["raw_rule"]) {
+                parts.push(truncate(&rule, 120));
+            }
+            if attributes
+                .get("security_notable")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                parts.push("security_notable".into());
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "file.binary_header" => {
+            let title = first_string(attributes, &["basename"])
+                .unwrap_or_else(|| "Binary header".into());
+            let mut parts = Vec::new();
+            if let Some(fmt) = first_string(attributes, &["format"]) {
+                parts.push(fmt.to_ascii_uppercase());
+            }
+            if let Some(arch) = first_string(attributes, &["machine", "arch"]) {
+                parts.push(arch);
+            }
+            if attributes
+                .get("has_rwx_section")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                parts.push("RWX".into());
+            }
+            if let Some(pdb) = first_string(attributes, &["pdb_path"]) {
+                parts.push(truncate(&pdb, 80));
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "analysis.suspicious_filename" => {
+            let title = first_string(attributes, &["basename", "source_path"])
+                .unwrap_or_else(|| "Suspicious filename".into());
+            let mut parts = Vec::new();
+            if let Some(reason) = first_string(attributes, &["reason"]) {
+                parts.push(reason);
+            }
+            if let Some(sev) = first_string(attributes, &["severity"]) {
+                parts.push(sev);
+            }
+            if let Some(detail) = first_string(attributes, &["detail"]) {
+                parts.push(truncate(&detail, 100));
             }
             let value = parts.join(" · ");
             (title.clone(), if value.is_empty() { title } else { value })
