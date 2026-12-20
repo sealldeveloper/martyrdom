@@ -22,7 +22,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Condvar, Mutex, RwLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Instant, SystemTime},
@@ -37,7 +37,7 @@ const EWF_HEADER_LEN: u64 = 13;
 const EWF_SECTION_HEADER_LEN: u64 = 76;
 const MAX_CACHED_IMAGES: usize = 4;
 const CHUNK_CACHE_SHARDS: usize = 16;
-const CHUNK_CACHE_ENTRIES_PER_SHARD: usize = 512; // 16 * 512 * 32 KiB = 256 MiB max per E01 image
+const CHUNK_CACHE_ENTRIES_PER_SHARD: usize = 1024; // 16 * 1024 * 32 KiB = 512 MiB max per E01 image
 const STREAM_BUF_BYTES: usize = 256 * 1024;
 
 const NTFS_ATTR_ATTRIBUTE_LIST: u32 = 0x20;
@@ -226,9 +226,15 @@ fn unpack_chunk_meta(meta: u64) -> (usize, bool, u64) {
     (segment_idx, compressed, offset)
 }
 
+struct InflightChunk {
+    state: Mutex<Option<Result<Arc<[u8]>, (io::ErrorKind, String)>>>,
+    cvar: Condvar,
+}
+
 struct ChunkCacheShard {
     map: HashMap<usize, Arc<[u8]>>,
     order: VecDeque<usize>,
+    inflight: HashMap<usize, Arc<InflightChunk>>,
 }
 
 impl ChunkCacheShard {
@@ -236,6 +242,7 @@ impl ChunkCacheShard {
         Self {
             map: HashMap::with_capacity(CHUNK_CACHE_ENTRIES_PER_SHARD),
             order: VecDeque::with_capacity(CHUNK_CACHE_ENTRIES_PER_SHARD),
+            inflight: HashMap::new(),
         }
     }
 
@@ -443,46 +450,86 @@ impl EwfImage {
 
     fn load_chunk(&self, chunk_idx: usize) -> io::Result<Arc<[u8]>> {
         let shard = &self.cache[chunk_idx % CHUNK_CACHE_SHARDS];
-        if let Ok(guard) = shard.lock()
-            && let Some(hit) = guard.get(chunk_idx)
-        {
-            return Ok(hit);
-        }
-        let meta = *self.chunk_meta.get(chunk_idx).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::UnexpectedEof, "EWF chunk index out of range")
-        })?;
-        let raw_len = self.chunk_len[chunk_idx] as usize;
-        let (seg_idx, compressed, offset) = unpack_chunk_meta(meta);
-        let seg = &self.segments[seg_idx];
-        let out: Vec<u8> = if compressed {
-            let mut compressed_buf = vec![0u8; raw_len];
-            seg.read_exact_at(offset, &mut compressed_buf)?;
-            let mut decoder = ZlibDecoder::new(&compressed_buf[..]);
-            let mut decompressed = Vec::with_capacity(self.chunk_size);
-            decoder.read_to_end(&mut decompressed)?;
-            if decompressed.len() < self.chunk_size {
-                // Only the final chunk of an image may be shorter than chunk_size.
-                if chunk_idx + 1 != self.chunk_meta.len() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "truncated EWF decompressed chunk",
-                    ));
-                }
-                decompressed.resize(self.chunk_size, 0);
-            } else if decompressed.len() > self.chunk_size {
-                decompressed.truncate(self.chunk_size);
+        let leader = {
+            let mut guard = shard
+                .lock()
+                .map_err(|_| io::Error::other("EWF chunk cache lock poisoned"))?;
+            if let Some(hit) = guard.get(chunk_idx) {
+                return Ok(hit);
             }
-            decompressed
-        } else {
-            let mut raw = vec![0u8; self.chunk_size];
-            seg.read_exact_at(offset, &mut raw)?;
-            raw
+            if let Some(waiter) = guard.inflight.get(&chunk_idx).cloned() {
+                drop(guard);
+                let mut state = waiter
+                    .state
+                    .lock()
+                    .map_err(|_| io::Error::other("EWF inflight lock poisoned"))?;
+                while state.is_none() {
+                    state = waiter
+                        .cvar
+                        .wait(state)
+                        .map_err(|_| io::Error::other("EWF inflight wait poisoned"))?;
+                }
+                return match state.as_ref().unwrap() {
+                    Ok(arc) => Ok(Arc::clone(arc)),
+                    Err((kind, msg)) => Err(io::Error::new(*kind, msg.clone())),
+                };
+            }
+            let inflight = Arc::new(InflightChunk {
+                state: Mutex::new(None),
+                cvar: Condvar::new(),
+            });
+            guard.inflight.insert(chunk_idx, Arc::clone(&inflight));
+            inflight
         };
-        let arc: Arc<[u8]> = Arc::from(out);
+
+        let result: io::Result<Arc<[u8]>> = (|| {
+            let meta = *self.chunk_meta.get(chunk_idx).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::UnexpectedEof, "EWF chunk index out of range")
+            })?;
+            let raw_len = self.chunk_len[chunk_idx] as usize;
+            let (seg_idx, compressed, offset) = unpack_chunk_meta(meta);
+            let seg = &self.segments[seg_idx];
+            let out: Vec<u8> = if compressed {
+                let mut compressed_buf = vec![0u8; raw_len];
+                seg.read_exact_at(offset, &mut compressed_buf)?;
+                let mut decoder = ZlibDecoder::new(&compressed_buf[..]);
+                let mut decompressed = Vec::with_capacity(self.chunk_size);
+                decoder.read_to_end(&mut decompressed)?;
+                if decompressed.len() < self.chunk_size {
+                    // Only the final chunk of an image may be shorter than chunk_size.
+                    if chunk_idx + 1 != self.chunk_meta.len() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "truncated EWF decompressed chunk",
+                        ));
+                    }
+                    decompressed.resize(self.chunk_size, 0);
+                } else if decompressed.len() > self.chunk_size {
+                    decompressed.truncate(self.chunk_size);
+                }
+                decompressed
+            } else {
+                let mut raw = vec![0u8; self.chunk_size];
+                seg.read_exact_at(offset, &mut raw)?;
+                raw
+            };
+            Ok(Arc::from(out))
+        })();
+
         if let Ok(mut guard) = shard.lock() {
-            guard.insert(chunk_idx, arc.clone());
+            guard.inflight.remove(&chunk_idx);
+            if let Ok(ref arc) = result {
+                guard.insert(chunk_idx, Arc::clone(arc));
+            }
         }
-        Ok(arc)
+        if let Ok(mut state) = leader.state.lock() {
+            *state = Some(match &result {
+                Ok(arc) => Ok(Arc::clone(arc)),
+                Err(err) => Err((err.kind(), err.to_string())),
+            });
+            leader.cvar.notify_all();
+        }
+        result
     }
 
     fn read_exact(&self, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {

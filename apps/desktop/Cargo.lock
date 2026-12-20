@@ -2649,6 +2649,7 @@ dependencies = [
  "martyrdom-picture-analyzer",
  "martyrdom-registry-view",
  "martyrdom-source-summary",
+ "martyrdom-steganography",
  "martyrdom-windows-dpapi",
  "mime_guess",
  "nom 7.1.3",
@@ -2818,6 +2819,15 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "martyrdom-steganography"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

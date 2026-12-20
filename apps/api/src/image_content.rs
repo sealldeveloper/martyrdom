@@ -1520,6 +1520,8 @@ struct CachedCatalogInvocation {
     attribute_type: Option<u32>,
     attribute_id: Option<u32>,
     size: u64,
+    slack: bool,
+    output_prefix_bytes: u64,
     stream_name: CachedStreamName,
 }
 
@@ -1543,11 +1545,18 @@ impl CachedCatalogInvocation {
             filesystem_offset_sectors: self.filesystem_offset_sectors,
             address,
             stream_name,
-            slack: false,
+            slack: self.slack,
             recover_deleted: false,
-            output_prefix_bytes: 0,
+            output_prefix_bytes: self.output_prefix_bytes,
         }
     }
+}
+
+enum CachedInvocationLookup {
+    Hit(TskInvocation),
+    SizeMismatch,
+    NotReadable,
+    Uncached,
 }
 
 type CachedSessionIndex = (
@@ -1568,15 +1577,40 @@ impl ImageExtractSession {
         &self,
         locator: &ImageLocator,
         expected_size: u64,
-    ) -> Option<TskInvocation> {
+    ) -> CachedInvocationLookup {
         let ImageLocator::Catalog(object_id) = locator else {
-            return None;
+            return CachedInvocationLookup::Uncached;
         };
-        let entry = self.invocations.as_ref()?.get(object_id)?;
-        if entry.size != expected_size {
-            return None;
+        let Some(map) = self.invocations.as_ref() else {
+            return CachedInvocationLookup::Uncached;
+        };
+        match map.get(object_id) {
+            Some(entry) if entry.size == expected_size => {
+                CachedInvocationLookup::Hit(entry.to_tsk_invocation())
+            }
+            Some(_) => CachedInvocationLookup::SizeMismatch,
+            // The preloaded map is exhaustive over all readable allocated regular
+            // (`type=0`) and slack (`type=7`) catalog objects; anything absent is
+            // unallocated, virtual, carved, layout, directory, or missing a base file.
+            None => CachedInvocationLookup::NotReadable,
         }
-        Some(entry.to_tsk_invocation())
+    }
+
+    /// Returns a physical-locality sort key `(fs_offset_sectors, metadata_address)`
+    /// for MFT-sequential disk/EWF access during bulk streaming scans.
+    pub(crate) fn locality_sort_key(&self, source_id: &str, file_id: &str) -> (u64, u64) {
+        if let Some(map) = self.invocations.as_ref()
+            && let Ok(ImageLocator::Catalog(object_id)) = parse_image_locator(source_id, file_id)
+            && let Some(entry) = map.get(&object_id)
+        {
+            return (entry.filesystem_offset_sectors, entry.metadata_address);
+        }
+        let fallback = file_id
+            .rsplit(':')
+            .next()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(u64::MAX);
+        (u64::MAX, fallback)
     }
 }
 
@@ -1610,28 +1644,77 @@ fn preload_allocated_catalog_invocations(
             img_sectors.insert(obj_id, sector);
         }
     }
+
+    struct PendingSlack {
+        obj_id: i64,
+        stream_key: (i64, i64, i64, i64),
+        filesystem_offset_sectors: u64,
+        sector_size: u64,
+        metadata_address: u64,
+        attribute_type: Option<u32>,
+        attribute_id: Option<u32>,
+        size: u64,
+        stream_name: CachedStreamName,
+    }
+
     let mut map: HashMap<i64, CachedCatalogInvocation> = HashMap::new();
+    // Matches `LOAD_INVOCATION_SQL`'s `ORDER BY base.obj_id LIMIT 1` base-file lookup
+    // for `type=7` slack pseudo-files without running per-row correlated subqueries.
+    let mut base_size_by_stream: HashMap<(i64, i64, i64, i64), (i64, i64)> = HashMap::new();
+    let mut pending_slack: Vec<PendingSlack> = Vec::new();
+
     let mut stmt = connection.prepare(
-        "SELECT obj_id, fs_obj_id, data_source_obj_id, attr_type, attr_id, meta_addr, \
-                COALESCE(size,0), \
+        "SELECT obj_id, type, fs_obj_id, data_source_obj_id, attr_type, attr_id, meta_addr, \
+                COALESCE(size,0), COALESCE(has_layout,0), COALESCE(dir_type,0), \
+                COALESCE(meta_type,0), COALESCE(dir_flags,0), COALESCE(meta_flags,0), \
                 CASE WHEN instr(CAST(COALESCE(name,'') AS BLOB), X'3A') > 0 \
                      THEN CAST(name AS BLOB) ELSE NULL END \
          FROM tsk_files \
-         WHERE type=0 AND COALESCE(has_layout,0)=0 \
-           AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
-           AND (COALESCE(dir_flags,0) & 2)=0 AND (COALESCE(meta_flags,0) & 2)=0 \
-           AND fs_obj_id IS NOT NULL AND meta_addr>=0 AND COALESCE(size,0)>=0",
+         WHERE type IN (0, 7) AND fs_obj_id IS NOT NULL AND meta_addr>=0",
     )?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let obj_id: i64 = row.get(0)?;
-        let fs_obj_id: i64 = row.get(1)?;
-        let ds_obj_id: Option<i64> = row.get(2)?;
-        let attr_type: Option<i64> = row.get(3)?;
-        let attr_id: Option<i64> = row.get(4)?;
-        let meta_addr: i64 = row.get(5)?;
-        let size_raw: i64 = row.get(6)?;
-        let ads_blob: Option<Vec<u8>> = row.get(7)?;
+        let db_type: i64 = row.get(1)?;
+        let fs_obj_id: i64 = row.get(2)?;
+        let ds_obj_id: Option<i64> = row.get(3)?;
+        let attr_type: Option<i64> = row.get(4)?;
+        let attr_id: Option<i64> = row.get(5)?;
+        let meta_addr: i64 = row.get(6)?;
+        let size_raw: i64 = row.get(7)?;
+        let has_layout: i64 = row.get(8)?;
+        let dir_type: i64 = row.get(9)?;
+        let meta_type: i64 = row.get(10)?;
+        let dir_flags: i64 = row.get(11)?;
+        let meta_flags: i64 = row.get(12)?;
+        let ads_blob: Option<Vec<u8>> = row.get(13)?;
+
+        let stream_key = (
+            fs_obj_id,
+            meta_addr,
+            attr_type.unwrap_or(-1),
+            attr_id.unwrap_or(-1),
+        );
+        if db_type == 0 {
+            base_size_by_stream
+                .entry(stream_key)
+                .and_modify(|existing| {
+                    if obj_id < existing.0 {
+                        *existing = (obj_id, size_raw);
+                    }
+                })
+                .or_insert((obj_id, size_raw));
+        }
+
+        if has_layout != 0
+            || meta_type != 1
+            || dir_type == 3
+            || (dir_flags & 2) != 0
+            || (meta_flags & 2) != 0
+            || size_raw < 0
+        {
+            continue;
+        }
         let Some(&fs_offset) = fs_offsets.get(&fs_obj_id) else {
             continue;
         };
@@ -1656,17 +1739,19 @@ fn preload_allocated_catalog_invocations(
             }
             _ => (None, None),
         };
+        let is_slack = db_type == 7;
         let stream_name = match ads_blob {
             None => CachedStreamName::DefaultEmpty,
-            Some(raw) => match ntfs_stream_name_from_tsk_name(&raw, false) {
+            Some(raw) => match ntfs_stream_name_from_tsk_name(&raw, is_slack) {
                 Some(s) if s.is_empty() => CachedStreamName::DefaultEmpty,
                 Some(s) => CachedStreamName::Named(s.into_boxed_str()),
                 None => CachedStreamName::NonUtf8,
             },
         };
-        map.insert(
-            obj_id,
-            CachedCatalogInvocation {
+        if is_slack {
+            pending_slack.push(PendingSlack {
+                obj_id,
+                stream_key,
                 filesystem_offset_sectors: fs_offset / sector_size,
                 sector_size,
                 metadata_address,
@@ -1674,9 +1759,46 @@ fn preload_allocated_catalog_invocations(
                 attribute_id: parsed_attr_id,
                 size,
                 stream_name,
-            },
-        );
+            });
+        } else {
+            map.insert(
+                obj_id,
+                CachedCatalogInvocation {
+                    filesystem_offset_sectors: fs_offset / sector_size,
+                    sector_size,
+                    metadata_address,
+                    attribute_type: parsed_attr_type,
+                    attribute_id: parsed_attr_id,
+                    size,
+                    slack: false,
+                    output_prefix_bytes: 0,
+                    stream_name,
+                },
+            );
+        }
     }
+
+    for slack in pending_slack {
+        if let Some(&(_, base_size_raw)) = base_size_by_stream.get(&slack.stream_key)
+            && let Ok(base_size) = u64::try_from(base_size_raw)
+        {
+            map.insert(
+                slack.obj_id,
+                CachedCatalogInvocation {
+                    filesystem_offset_sectors: slack.filesystem_offset_sectors,
+                    sector_size: slack.sector_size,
+                    metadata_address: slack.metadata_address,
+                    attribute_type: slack.attribute_type,
+                    attribute_id: slack.attribute_id,
+                    size: slack.size,
+                    slack: true,
+                    output_prefix_bytes: base_size,
+                    stream_name: slack.stream_name,
+                },
+            );
+        }
+    }
+
     Ok(map)
 }
 
@@ -1957,9 +2079,22 @@ impl TskImageContentReader {
         locator: &ImageLocator,
         expected_size: u64,
     ) -> AppResult<TskInvocation> {
-        if let Some(cached) = session.and_then(|s| s.lookup_cached_invocation(locator, expected_size))
-        {
-            return Ok(cached);
+        if let Some(s) = session {
+            match s.lookup_cached_invocation(locator, expected_size) {
+                CachedInvocationLookup::Hit(cached) => return Ok(cached),
+                CachedInvocationLookup::SizeMismatch => {
+                    return Err(AppError::Conflict(
+                        "indexed file size no longer matches the image catalog".into(),
+                    ));
+                }
+                CachedInvocationLookup::NotReadable => {
+                    return Err(AppError::BadRequest(
+                        "image catalog file is not a readable allocated regular or slack file"
+                            .into(),
+                    ));
+                }
+                CachedInvocationLookup::Uncached => {}
+            }
         }
         let connection = self.catalog_pool.checkout(catalog_path)?;
         load_locator_invocation_with_connection(&connection, locator, expected_size)

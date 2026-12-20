@@ -58,6 +58,7 @@ martyrdom-outbox = { path = "../../crates/martyrdom-outbox" }
 martyrdom-picture-analyzer = { path = "../../techniques/picture-analyzer" }
 martyrdom-registry-view = { path = "../../crates/martyrdom-registry-view" }
 martyrdom-source-summary = { path = "../../crates/martyrdom-source-summary" }
+martyrdom-steganography = { path = "../../techniques/steganography" }
 martyrdom-windows-dpapi = { path = "../../crates/martyrdom-windows-dpapi" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

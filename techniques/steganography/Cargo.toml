@@ -5,6 +5,14 @@ edition = "2024"
 license = "GPL-3.0-only"
 publish = false
 
+[lib]
+name = "martyrdom_steganography"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-steganography"
+path = "src/main.rs"
+
 [dependencies]
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "tiff", "bmp", "webp"] }
 serde = { version = "1", features = ["derive"] }

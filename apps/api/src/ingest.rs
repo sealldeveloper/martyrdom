@@ -973,6 +973,20 @@ fn optional_technique_preflight(
     id: &str,
     start_config: impl FnOnce() -> AppResult<ProtocolStartConfig>,
 ) -> AppResult<Option<TechniqueCompletion>> {
+    if id == "org.martyrdom.audio.transcription" {
+        let configured = std::env::var_os("MARTYRDOM_WHISPER_MODEL")
+            .map(PathBuf::from)
+            .is_some_and(|model| model.is_absolute() && model.is_file());
+        if !configured {
+            return Ok(Some(TechniqueCompletion {
+                status: "skipped".into(),
+                phase: "missing-configuration".into(),
+                message: "Skipped: Offline audio transcription requires MARTYRDOM_WHISPER_MODEL pointing to a local whisper.cpp model; previous findings retained".into(),
+                error: None,
+            }));
+        }
+        return Ok(None);
+    }
     let reason = match id {
         "org.martyrdom.object.detection" => {
             "Object detection requires a configured local provider and model"
