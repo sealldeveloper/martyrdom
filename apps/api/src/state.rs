@@ -108,8 +108,7 @@ impl AppState {
             }
         }
         analytics.reconcile_artifact_runs(&durable_module_runs)?;
-        let pruned_dead_rows = analytics.prune_dead_artifact_runs(&active_run_ids)?;
-        let _ = analytics.compact_if_bloated(pruned_dead_rows)?;
+        let _ = analytics.prune_and_compact_startup(&active_run_ids)?;
         // One grouped analytics scan avoids reopening DuckDB and recounting
         // artifacts separately for every source in a multi-source case.
         let current_counts = if durable_sources.len() > 1 {

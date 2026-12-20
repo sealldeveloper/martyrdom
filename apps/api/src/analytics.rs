@@ -325,11 +325,12 @@ pub trait AnalyticsStore: Send + Sync {
         let _ = (case_id, source_id, module_run_id, keep_file_ids);
         Ok(0)
     }
-    /// Removes permanently dead (`is_current = FALSE`) artifact rows whose
-    /// `module_run_id` is not in `active_run_ids` (e.g. superseded, failed,
-    /// cancelled, or interrupted non-resumable runs). Safe to call after
+    /// Prunes permanently dead (`is_current = FALSE`) artifact rows whose
+    /// `module_run_id` is not in `active_run_ids` and compacts bloated
+    /// databases in a single filtered rebuild pass (avoiding slow ART-index
+    /// deletes across millions of dead rows). Safe to call after
     /// `reconcile_artifact_runs` on startup.
-    fn prune_dead_artifact_runs(
+    fn prune_and_compact_startup(
         &self,
         _active_run_ids: &std::collections::HashSet<String>,
     ) -> AppResult<u64> {
@@ -356,12 +357,6 @@ pub trait AnalyticsStore: Send + Sync {
         _module_run_id: &str,
     ) -> AppResult<u64> {
         Ok(0)
-    }
-    /// Physically compacts `analytics.duckdb` via `COPY FROM DATABASE` when
-    /// the on-disk file is substantially larger than its live rows (for
-    /// example after pruning millions of superseded artifact rows).
-    fn compact_if_bloated(&self, _pruned_rows: u64) -> AppResult<bool> {
-        Ok(false)
     }
     /// Rebuilds current-result pointers from durable successful module-run
     /// history. Used at startup for migrations and crash reconciliation.
@@ -850,11 +845,12 @@ impl DuckDbAnalyticsStore {
             .try_clone()?)
     }
 
-    pub(crate) fn compact_if_bloated_with_threshold(
+    pub(crate) fn prune_and_compact_startup_with_thresholds(
         &self,
+        active_run_ids: &std::collections::HashSet<String>,
         min_file_bytes: u64,
-        pruned_rows: u64,
-    ) -> AppResult<bool> {
+        bulk_prune_row_threshold: u64,
+    ) -> AppResult<(u64, bool)> {
         let _guard = self
             .writer
             .lock()
@@ -864,24 +860,39 @@ impl DuckDbAnalyticsStore {
         let _ = std::fs::remove_file(&compact_path);
         let _ = std::fs::remove_file(&compact_wal);
 
-        let Ok(meta) = std::fs::metadata(&self.path) else {
-            return Ok(false);
-        };
-        if meta.len() < min_file_bytes {
-            return Ok(false);
-        }
-
-        let (file_bytes, compact_bytes) = {
+        let (dead_rows, file_bytes, should_rebuild) = {
             let connection = self.connect()?;
-            let _ = connection.execute_batch("CHECKPOINT;");
-            let Ok(post_ckpt_meta) = std::fs::metadata(&self.path) else {
-                return Ok(false);
+            let dead_rows: u64 = if active_run_ids.is_empty() {
+                connection
+                    .query_row(
+                        "SELECT COUNT(*) FROM artifacts WHERE COALESCE(is_current, FALSE) = FALSE",
+                        [],
+                        |row| Ok(row.get::<_, i64>(0)?.max(0) as u64),
+                    )?
+            } else {
+                connection.execute_batch(
+                    "CREATE TEMP TABLE __martyrdom_active_runs (module_run_id VARCHAR)",
+                )?;
+                {
+                    let mut appender = connection.appender("__martyrdom_active_runs")?;
+                    for run_id in active_run_ids {
+                        appender.append_row(params![run_id])?;
+                    }
+                    appender.flush()?;
+                }
+                let count = connection.query_row(
+                    "SELECT COUNT(*) FROM artifacts \
+                     WHERE COALESCE(is_current, FALSE) = FALSE \
+                       AND (module_run_id IS NULL \
+                            OR module_run_id NOT IN (SELECT module_run_id FROM __martyrdom_active_runs))",
+                    [],
+                    |row| Ok(row.get::<_, i64>(0)?.max(0) as u64),
+                )?;
+                let _ = connection.execute_batch("DROP TABLE __martyrdom_active_runs");
+                count
             };
-            let file_bytes = post_ckpt_meta.len();
-            if file_bytes < min_file_bytes {
-                return Ok(false);
-            }
-            let live_rows: u64 = connection
+            let file_bytes = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+            let total_rows: u64 = connection
                 .query_row(
                     "SELECT (SELECT COUNT(*) FROM files) \
                           + (SELECT COUNT(*) FROM artifacts) \
@@ -890,42 +901,170 @@ impl DuckDbAnalyticsStore {
                     |row| Ok(row.get::<_, i64>(0)?.max(0) as u64),
                 )
                 .unwrap_or(0);
+            let live_rows = total_rows.saturating_sub(dead_rows);
             let expected_max_bytes = live_rows
                 .saturating_mul(2048)
                 .saturating_add(min_file_bytes / 2);
-            let should_compact = file_bytes > expected_max_bytes
-                || (pruned_rows > 100_000 && pruned_rows.saturating_mul(2) >= live_rows.max(1));
-            if !should_compact {
-                return Ok(false);
+            let should_rebuild = dead_rows >= bulk_prune_row_threshold
+                || (file_bytes >= min_file_bytes && file_bytes > expected_max_bytes);
+            if !should_rebuild {
+                if dead_rows == 0 {
+                    return Ok((0, false));
+                }
+                // Small dead-row count on an unbloated DB: quick in-place delete.
+                connection.execute_batch("BEGIN TRANSACTION")?;
+                let res = (|| -> AppResult<u64> {
+                    let deleted = if active_run_ids.is_empty() {
+                        connection.execute(
+                            "DELETE FROM artifacts WHERE COALESCE(is_current, FALSE) = FALSE",
+                            [],
+                        )?
+                    } else {
+                        connection.execute_batch(
+                            "CREATE TEMP TABLE __martyrdom_active_runs (module_run_id VARCHAR)",
+                        )?;
+                        {
+                            let mut appender = connection.appender("__martyrdom_active_runs")?;
+                            for run_id in active_run_ids {
+                                appender.append_row(params![run_id])?;
+                            }
+                            appender.flush()?;
+                        }
+                        let deleted = connection.execute(
+                            "DELETE FROM artifacts \
+                             WHERE COALESCE(is_current, FALSE) = FALSE \
+                               AND (module_run_id IS NULL \
+                                    OR module_run_id NOT IN (SELECT module_run_id FROM __martyrdom_active_runs))",
+                            [],
+                        )?;
+                        let _ = connection.execute_batch("DROP TABLE __martyrdom_active_runs");
+                        deleted
+                    };
+                    Ok(deleted as u64)
+                })();
+                return match res {
+                    Ok(deleted) => {
+                        connection.execute_batch("COMMIT")?;
+                        if deleted > 0 {
+                            let _ = connection.execute_batch("CHECKPOINT;");
+                            tracing::info!(
+                                pruned_rows = deleted,
+                                "pruned dead non-current artifact rows on startup"
+                            );
+                        }
+                        Ok((deleted, false))
+                    }
+                    Err(error) => {
+                        let _ = connection.execute_batch("ROLLBACK");
+                        Err(error)
+                    }
+                };
             }
+            (dead_rows, file_bytes, should_rebuild)
+        };
+        debug_assert!(should_rebuild);
+
+        // Filtered rebuild-compact path: initialize a fresh schema database at
+        // `compact_path`, stream all live tables + ONLY live/active `artifacts`
+        // rows into it via `INSERT INTO ... BY NAME`, and atomically swap.
+        // This avoids deleting millions of dead rows from the bloated source
+        // table's PRIMARY KEY ART index and reclaims disk space in one pass.
+        {
+            let compact_store = DuckDbAnalyticsStore::new(&compact_path);
+            if let Err(err) = compact_store.initialize() {
+                let _ = std::fs::remove_file(&compact_path);
+                let _ = std::fs::remove_file(&compact_wal);
+                tracing::warn!(
+                    error = %err,
+                    "could not initialize compacted analytics database; keeping existing database"
+                );
+                return Ok((0, false));
+            }
+            drop(compact_store);
+        }
+
+        let compact_bytes = {
+            let connection = self.connect()?;
             let src_db = self.cached_database(&connection)?.to_owned();
             let escaped_compact = compact_path.to_string_lossy().replace('\'', "''");
-            let copy_sql = format!(
-                "ATTACH '{escaped_compact}' AS __martyrdom_compact; \
-                 COPY FROM DATABASE \"{src_db}\" TO __martyrdom_compact; \
-                 CHECKPOINT __martyrdom_compact; \
-                 DETACH __martyrdom_compact;"
-            );
-            if let Err(err) = connection.execute_batch(&copy_sql) {
-                let _ = connection.execute_batch("DETACH IF EXISTS __martyrdom_compact;");
+            let rebuild_res = (|| -> AppResult<()> {
+                connection.execute_batch(&format!(
+                    "ATTACH '{escaped_compact}' AS __martyrdom_compact;"
+                ))?;
+                connection.execute_batch(&format!(
+                    "DELETE FROM __martyrdom_compact.analytics_migrations; \
+                     INSERT INTO __martyrdom_compact.analytics_migrations BY NAME \
+                         SELECT * FROM \"{src_db}\".main.analytics_migrations; \
+                     DELETE FROM __martyrdom_compact.analytics_meta; \
+                     INSERT INTO __martyrdom_compact.analytics_meta BY NAME \
+                         SELECT * FROM \"{src_db}\".main.analytics_meta; \
+                     INSERT INTO __martyrdom_compact.files BY NAME \
+                         SELECT * FROM \"{src_db}\".main.files; \
+                     INSERT INTO __martyrdom_compact.registry_hive_candidates BY NAME \
+                         SELECT * FROM \"{src_db}\".main.registry_hive_candidates; \
+                     INSERT INTO __martyrdom_compact.registry_hive_scope_revisions BY NAME \
+                         SELECT * FROM \"{src_db}\".main.registry_hive_scope_revisions; \
+                     INSERT INTO __martyrdom_compact.current_artifact_runs BY NAME \
+                         SELECT * FROM \"{src_db}\".main.current_artifact_runs; \
+                     INSERT INTO __martyrdom_compact.derived_relationships BY NAME \
+                         SELECT * FROM \"{src_db}\".main.derived_relationships; \
+                     INSERT INTO __martyrdom_compact.ingest_batches BY NAME \
+                         SELECT * FROM \"{src_db}\".main.ingest_batches;"
+                ))?;
+                if active_run_ids.is_empty() {
+                    connection.execute_batch(&format!(
+                        "INSERT INTO __martyrdom_compact.artifacts BY NAME \
+                         SELECT * FROM \"{src_db}\".main.artifacts \
+                         WHERE COALESCE(is_current, FALSE) = TRUE;"
+                    ))?;
+                } else {
+                    connection.execute_batch(
+                        "CREATE TEMP TABLE __martyrdom_active_runs (module_run_id VARCHAR)",
+                    )?;
+                    {
+                        let mut appender = connection.appender("__martyrdom_active_runs")?;
+                        for run_id in active_run_ids {
+                            appender.append_row(params![run_id])?;
+                        }
+                        appender.flush()?;
+                    }
+                    connection.execute_batch(&format!(
+                        "INSERT INTO __martyrdom_compact.artifacts BY NAME \
+                         SELECT * FROM \"{src_db}\".main.artifacts \
+                         WHERE COALESCE(is_current, FALSE) = TRUE \
+                            OR module_run_id IN (SELECT module_run_id FROM __martyrdom_active_runs); \
+                         DROP TABLE __martyrdom_active_runs;"
+                    ))?;
+                }
+                connection.execute_batch(
+                    "CHECKPOINT __martyrdom_compact; DETACH __martyrdom_compact;",
+                )?;
+                Ok(())
+            })();
+            if let Err(err) = rebuild_res {
+                let _ = connection.execute_batch(
+                    "DROP TABLE IF EXISTS __martyrdom_active_runs; \
+                     DETACH IF EXISTS __martyrdom_compact;",
+                );
                 let _ = std::fs::remove_file(&compact_path);
                 let _ = std::fs::remove_file(&compact_wal);
                 tracing::warn!(
                     error = %err,
                     file_bytes,
-                    "analytics database compaction skipped; keeping existing database"
+                    dead_rows,
+                    "analytics database rebuild-compaction skipped; keeping existing database"
                 );
-                return Ok(false);
+                return Ok((0, false));
             }
             let compact_bytes = std::fs::metadata(&compact_path)
                 .map(|m| m.len())
                 .unwrap_or(file_bytes);
-            if compact_bytes.saturating_mul(10) >= file_bytes.saturating_mul(9) {
+            if dead_rows == 0 && compact_bytes.saturating_mul(10) >= file_bytes.saturating_mul(9) {
                 let _ = std::fs::remove_file(&compact_path);
                 let _ = std::fs::remove_file(&compact_wal);
-                return Ok(false);
+                return Ok((0, false));
             }
-            (file_bytes, compact_bytes)
+            compact_bytes
         };
 
         // Close the anchor connection so DuckDB releases the database file handle
@@ -948,7 +1087,7 @@ impl DuckDbAnalyticsStore {
                 error = %err,
                 "could not move analytics database aside for compaction; keeping existing database"
             );
-            return Ok(false);
+            return Ok((0, false));
         }
         let _ = std::fs::remove_file(&wal_path);
         if let Err(err) = std::fs::rename(&compact_path, &self.path) {
@@ -959,7 +1098,7 @@ impl DuckDbAnalyticsStore {
                 error = %err,
                 "could not install compacted analytics database; restored original"
             );
-            return Ok(false);
+            return Ok((0, false));
         }
         let _ = std::fs::remove_file(&compact_wal);
 
@@ -971,12 +1110,13 @@ impl DuckDbAnalyticsStore {
         }
         let _ = std::fs::remove_file(&backup_path);
         tracing::info!(
+            pruned_rows = dead_rows,
             before_mb = file_bytes / (1024 * 1024),
             after_mb = compact_bytes / (1024 * 1024),
             saved_mb = file_bytes.saturating_sub(compact_bytes) / (1024 * 1024),
-            "compacted bloated analytics.duckdb"
+            "rebuilt and compacted analytics.duckdb"
         );
-        Ok(true)
+        Ok((dead_rows, true))
     }
 
     fn cached_database(&self, connection: &Connection) -> AppResult<&str> {
@@ -2215,70 +2355,16 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         }
     }
 
-    fn prune_dead_artifact_runs(
+    fn prune_and_compact_startup(
         &self,
         active_run_ids: &std::collections::HashSet<String>,
     ) -> AppResult<u64> {
-        let _guard = self
-            .writer
-            .lock()
-            .map_err(|_| AppError::Internal("analytics writer lock poisoned".into()))?;
-        let connection = self.connect()?;
-        let dead_candidates: i64 = connection.query_row(
-            "SELECT COUNT(*) FROM artifacts WHERE COALESCE(is_current, FALSE) = FALSE",
-            [],
-            |row| row.get(0),
+        let (pruned, _) = self.prune_and_compact_startup_with_thresholds(
+            active_run_ids,
+            512 * 1024 * 1024,
+            100_000,
         )?;
-        if dead_candidates <= 0 {
-            return Ok(0);
-        }
-        connection.execute_batch("BEGIN TRANSACTION")?;
-        let result = (|| -> AppResult<u64> {
-            let deleted = if active_run_ids.is_empty() {
-                connection.execute(
-                    "DELETE FROM artifacts WHERE COALESCE(is_current, FALSE) = FALSE",
-                    [],
-                )?
-            } else {
-                connection.execute_batch(
-                    "CREATE TEMP TABLE active_artifact_runs (module_run_id VARCHAR)",
-                )?;
-                {
-                    let mut appender = connection.appender("active_artifact_runs")?;
-                    for run_id in active_run_ids {
-                        appender.append_row(params![run_id])?;
-                    }
-                    appender.flush()?;
-                }
-                let deleted = connection.execute(
-                    "DELETE FROM artifacts \
-                     WHERE COALESCE(is_current, FALSE) = FALSE \
-                       AND (module_run_id IS NULL \
-                            OR module_run_id NOT IN (SELECT module_run_id FROM active_artifact_runs))",
-                    [],
-                )?;
-                let _ = connection.execute_batch("DROP TABLE active_artifact_runs");
-                deleted
-            };
-            Ok(deleted as u64)
-        })();
-        match result {
-            Ok(deleted) => {
-                connection.execute_batch("COMMIT")?;
-                if deleted > 0 {
-                    let _ = connection.execute_batch("CHECKPOINT;");
-                    tracing::info!(
-                        pruned_rows = deleted,
-                        "pruned dead non-current artifact rows on startup"
-                    );
-                }
-                Ok(deleted)
-            }
-            Err(error) => {
-                let _ = connection.execute_batch("ROLLBACK");
-                Err(error)
-            }
-        }
+        Ok(pruned)
     }
 
     fn prune_superseded_runs_for_techniques(
@@ -2351,10 +2437,6 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             params![case_id, source_id, module_run_id],
         )?;
         Ok(deleted as u64)
-    }
-
-    fn compact_if_bloated(&self, pruned_rows: u64) -> AppResult<bool> {
-        self.compact_if_bloated_with_threshold(512 * 1024 * 1024, pruned_rows)
     }
 
     fn reconcile_artifact_runs(&self, runs: &[ModuleRunRecord]) -> AppResult<()> {
@@ -12051,11 +12133,11 @@ mod tests {
             }
         };
 
-        // Write 1,500 incompressible rows across dead/superseded runs so the DB grows > 10 MB.
+        // Write 2,400 incompressible rows across dead/superseded runs so the DB grows > 15 MB.
         let mut seq = 10u64;
         for run_idx in 0..3u64 {
             let run_id = format!("01MA000000000000000000000{run_idx}");
-            let rows: Vec<_> = (0..500u64)
+            let rows: Vec<_> = (0..800u64)
                 .map(|i| {
                     mk_row(
                         &format!("DEAD_{run_idx}_{i}"),
@@ -12141,14 +12223,11 @@ mod tests {
 
         let mut active = std::collections::HashSet::new();
         active.insert(active_run.to_string());
-        let pruned = store.prune_dead_artifact_runs(&active).unwrap();
-        assert_eq!(pruned, 1500);
-
-        // Compact with a low test threshold so the test verifies real compaction + file shrink.
-        let compacted = store
-            .compact_if_bloated_with_threshold(128 * 1024, pruned)
+        let (pruned, compacted) = store
+            .prune_and_compact_startup_with_thresholds(&active, 128 * 1024, 500)
             .unwrap();
-        assert!(compacted, "expected bloated test DB ({before_bytes} bytes) to compact");
+        assert_eq!(pruned, 2400);
+        assert!(compacted, "expected bloated test DB ({before_bytes} bytes) to rebuild-compact");
         let after_bytes = std::fs::metadata(&db_path).unwrap().len();
         assert!(
             after_bytes < before_bytes / 2,
