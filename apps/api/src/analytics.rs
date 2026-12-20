@@ -662,7 +662,20 @@ fn append_registry_candidates(connection: &Connection, rows: &[FileRecord]) -> A
     Ok(())
 }
 
-#[derive(Debug)]
+#[derive(Clone, PartialEq, Eq)]
+struct AccountProjectionCacheKey {
+    case_id: String,
+    data_source_id: Option<String>,
+    watermark: u64,
+    live_runs: Vec<(String, String, String)>,
+    sources: Vec<(String, String)>,
+}
+
+struct AccountProjectionCacheEntry {
+    key: AccountProjectionCacheKey,
+    accounts: std::sync::Arc<Vec<windows::AccountAggregate>>,
+}
+
 pub struct DuckDbAnalyticsStore {
     path: PathBuf,
     writer: Mutex<()>,
@@ -670,9 +683,18 @@ pub struct DuckDbAnalyticsStore {
     // operation clones an independent connection and still drops it on error.
     anchor: Mutex<Option<Connection>>,
     live: Mutex<HashMap<(String, String, String), String>>,
+    account_cache: Mutex<Option<AccountProjectionCacheEntry>>,
     watermark: AtomicU64,
     generation: OnceLock<String>,
     current_database: OnceLock<String>,
+}
+
+impl std::fmt::Debug for DuckDbAnalyticsStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DuckDbAnalyticsStore")
+            .field("path", &self.path)
+            .finish()
+    }
 }
 
 impl DuckDbAnalyticsStore {
@@ -682,10 +704,61 @@ impl DuckDbAnalyticsStore {
             writer: Mutex::new(()),
             anchor: Mutex::new(None),
             live: Mutex::new(HashMap::new()),
+            account_cache: Mutex::new(None),
             watermark: AtomicU64::new(0),
             generation: OnceLock::new(),
             current_database: OnceLock::new(),
         }
+    }
+
+    fn projected_accounts_cached(
+        &self,
+        connection: &Connection,
+        case_id: &str,
+        sources: &[DataSourceRecord],
+        data_source_id: Option<&str>,
+    ) -> AppResult<std::sync::Arc<Vec<windows::AccountAggregate>>> {
+        let mut live_runs: Vec<(String, String, String)> = self
+            .live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|((c, _, _), _)| c == case_id)
+            .map(|((_, s, t), id)| (s.clone(), t.clone(), id.clone()))
+            .collect();
+        live_runs.sort();
+        let mut source_sig: Vec<(String, String)> = sources
+            .iter()
+            .filter(|s| s.case_id == case_id)
+            .map(|s| (s.id.clone(), s.name.clone()))
+            .collect();
+        source_sig.sort();
+        let key = AccountProjectionCacheKey {
+            case_id: case_id.to_owned(),
+            data_source_id: data_source_id.map(str::to_owned),
+            watermark: self.watermark(),
+            live_runs,
+            sources: source_sig,
+        };
+        if let Ok(guard) = self.account_cache.lock()
+            && let Some(entry) = guard.as_ref()
+            && entry.key == key
+        {
+            return Ok(std::sync::Arc::clone(&entry.accounts));
+        }
+        let accounts = std::sync::Arc::new(windows::project_accounts(
+            connection,
+            case_id,
+            sources,
+            data_source_id,
+        )?);
+        if let Ok(mut guard) = self.account_cache.lock() {
+            *guard = Some(AccountProjectionCacheEntry {
+                key,
+                accounts: std::sync::Arc::clone(&accounts),
+            });
+        }
+        Ok(accounts)
     }
 
     pub fn path(&self) -> &Path {
@@ -4136,7 +4209,13 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         query: &AccountProjectionQuery,
     ) -> AppResult<CursorPage<AccountRecordSummary>> {
         let connection = self.browse(case_id)?;
-        windows::search_accounts(&connection, case_id, sources, query, self.watermark())
+        let projected = self.projected_accounts_cached(
+            &connection,
+            case_id,
+            sources,
+            query.data_source_id.as_deref(),
+        )?;
+        windows::search_accounts_with_projection(&projected, case_id, query, self.watermark())
     }
 
     fn get_account(
@@ -4147,7 +4226,9 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         data_source_id: Option<&str>,
     ) -> AppResult<Option<AccountDetails>> {
         let connection = self.browse(case_id)?;
-        windows::get_account(&connection, case_id, sources, account_id, data_source_id)
+        let projected =
+            self.projected_accounts_cached(&connection, case_id, sources, data_source_id)?;
+        windows::get_account_with_projection(&projected, sources, account_id)
     }
 
     fn list_account_attributes(
@@ -4158,8 +4239,14 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         query: &AccountChildQuery,
     ) -> AppResult<Option<CursorPage<AccountAttribute>>> {
         let connection = self.browse(case_id)?;
-        windows::list_account_attributes(
+        let projected = self.projected_accounts_cached(
             &connection,
+            case_id,
+            sources,
+            query.data_source_id.as_deref(),
+        )?;
+        windows::list_account_attributes_with_projection(
+            &projected,
             case_id,
             sources,
             account_id,
@@ -4176,8 +4263,15 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         query: &AccountAssociationQuery,
     ) -> AppResult<Option<CursorPage<AssociatedObject>>> {
         let connection = self.browse(case_id)?;
-        windows::list_account_associations(
+        let projected = self.projected_accounts_cached(
             &connection,
+            case_id,
+            sources,
+            query.data_source_id.as_deref(),
+        )?;
+        windows::list_account_associations_with_projection(
+            &connection,
+            &projected,
             case_id,
             sources,
             account_id,
@@ -4194,8 +4288,15 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         query: &AccountCredentialQuery,
     ) -> AppResult<Option<CursorPage<AccountCredentialSummary>>> {
         let connection = self.browse(case_id)?;
-        windows::list_account_credentials(
+        let projected = self.projected_accounts_cached(
             &connection,
+            case_id,
+            sources,
+            query.data_source_id.as_deref(),
+        )?;
+        windows::list_account_credentials_with_projection(
+            &connection,
+            &projected,
             case_id,
             sources,
             account_id,
@@ -4213,8 +4314,11 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         data_source_id: Option<&str>,
     ) -> AppResult<Option<AccountCredential>> {
         let connection = self.browse(case_id)?;
-        windows::get_account_credential(
+        let projected =
+            self.projected_accounts_cached(&connection, case_id, sources, data_source_id)?;
+        windows::get_account_credential_with_projection(
             &connection,
+            &projected,
             case_id,
             sources,
             account_id,

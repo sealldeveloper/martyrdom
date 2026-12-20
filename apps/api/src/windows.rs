@@ -153,7 +153,7 @@ fn empty_json_object() -> &'static serde_json::Map<String, Value> {
 }
 
 #[derive(Clone)]
-struct AccountAggregate {
+pub(crate) struct AccountAggregate {
     summary: AccountRecordSummary,
     identifiers: Vec<AccountIdentifier>,
     created_at: Option<i64>,
@@ -178,6 +178,113 @@ struct ProjectionCursor {
     after_id: String,
 }
 
+pub(crate) fn list_account_associations_with_projection(
+    connection: &Connection,
+    projected: &[AccountAggregate],
+    case_id: &str,
+    sources: &[DataSourceRecord],
+    account_id: &str,
+    query: &AccountAssociationQuery,
+    watermark: u64,
+) -> AppResult<Option<CursorPage<AssociatedObject>>> {
+    let Some(account) = projected.iter().find(|value| value.summary.id == account_id) else {
+        return Ok(None);
+    };
+    list_account_associations_for_account(
+        connection,
+        account,
+        case_id,
+        sources,
+        account_id,
+        query,
+        watermark,
+    )
+}
+
+pub(crate) fn list_account_credentials_with_projection(
+    connection: &Connection,
+    projected: &[AccountAggregate],
+    case_id: &str,
+    sources: &[DataSourceRecord],
+    account_id: &str,
+    query: &AccountCredentialQuery,
+    watermark: u64,
+) -> AppResult<Option<CursorPage<AccountCredentialSummary>>> {
+    if let Some(source_id) = query.data_source_id.as_deref()
+        && !sources
+            .iter()
+            .any(|source| source.case_id == case_id && source.id == source_id)
+    {
+        return Err(AppError::NotFound("data source".into()));
+    }
+    let member_source_ids = sources
+        .iter()
+        .filter(|source| source.case_id == case_id)
+        .map(|source| source.id.clone())
+        .collect::<BTreeSet<_>>();
+    let Some(account) = projected.iter().find(|value| {
+        value.summary.id == account_id
+            && value
+                .evidence
+                .iter()
+                .any(|artifact| member_source_ids.contains(&artifact.data_source_id))
+    }) else {
+        return Ok(None);
+    };
+    list_account_credentials_for_account(
+        connection,
+        account,
+        case_id,
+        sources,
+        &member_source_ids,
+        account_id,
+        query,
+        watermark,
+    )
+}
+
+pub(crate) fn get_account_credential_with_projection(
+    connection: &Connection,
+    projected: &[AccountAggregate],
+    case_id: &str,
+    sources: &[DataSourceRecord],
+    account_id: &str,
+    credential_id: &str,
+    data_source_id: Option<&str>,
+) -> AppResult<Option<AccountCredential>> {
+    if let Some(source_id) = data_source_id
+        && !sources
+            .iter()
+            .any(|source| source.case_id == case_id && source.id == source_id)
+    {
+        return Err(AppError::NotFound("data source".into()));
+    }
+    let member_source_ids = sources
+        .iter()
+        .filter(|source| source.case_id == case_id)
+        .map(|source| source.id.clone())
+        .collect::<BTreeSet<_>>();
+    let Some(account) = projected.iter().find(|value| {
+        value.summary.id == account_id
+            && value
+                .evidence
+                .iter()
+                .any(|artifact| member_source_ids.contains(&artifact.data_source_id))
+    }) else {
+        return Ok(None);
+    };
+    get_account_credential_for_account(
+        connection,
+        account,
+        case_id,
+        sources,
+        &member_source_ids,
+        account_id,
+        credential_id,
+        data_source_id,
+    )
+}
+
 pub fn search_accounts(
     connection: &Connection,
     case_id: &str,
@@ -185,12 +292,22 @@ pub fn search_accounts(
     query: &AccountProjectionQuery,
     watermark: u64,
 ) -> AppResult<CursorPage<AccountRecordSummary>> {
-    let mut accounts = project_accounts(
+    let projected = project_accounts(
         connection,
         case_id,
         sources,
         query.data_source_id.as_deref(),
     )?;
+    search_accounts_with_projection(&projected, case_id, query, watermark)
+}
+
+pub(crate) fn search_accounts_with_projection(
+    projected: &[AccountAggregate],
+    case_id: &str,
+    query: &AccountProjectionQuery,
+    watermark: u64,
+) -> AppResult<CursorPage<AccountRecordSummary>> {
+    let mut accounts = projected.to_vec();
     let search = query.search.trim().to_ascii_lowercase();
     accounts.retain(|account| {
         let summary = &account.summary;
@@ -273,12 +390,19 @@ pub fn get_account(
     account_id: &str,
     data_source_id: Option<&str>,
 ) -> AppResult<Option<AccountDetails>> {
-    let account = project_accounts(connection, case_id, sources, data_source_id)?
-        .into_iter()
-        .find(|value| value.summary.id == account_id);
-    let Some(account) = account else {
+    let projected = project_accounts(connection, case_id, sources, data_source_id)?;
+    get_account_with_projection(&projected, sources, account_id)
+}
+
+pub(crate) fn get_account_with_projection(
+    projected: &[AccountAggregate],
+    sources: &[DataSourceRecord],
+    account_id: &str,
+) -> AppResult<Option<AccountDetails>> {
+    let Some(account) = projected.iter().find(|value| value.summary.id == account_id) else {
         return Ok(None);
     };
+    let account = account.clone();
     let source_names = source_names(sources);
     let fallback_host = account
         .summary
@@ -332,15 +456,31 @@ pub fn list_account_attributes(
     query: &AccountChildQuery,
     watermark: u64,
 ) -> AppResult<Option<CursorPage<AccountAttribute>>> {
-    let account = project_accounts(
+    let projected = project_accounts(
         connection,
         case_id,
         sources,
         query.data_source_id.as_deref(),
-    )?
-    .into_iter()
-    .find(|value| value.summary.id == account_id);
-    let Some(account) = account else {
+    )?;
+    list_account_attributes_with_projection(
+        &projected,
+        case_id,
+        sources,
+        account_id,
+        query,
+        watermark,
+    )
+}
+
+pub(crate) fn list_account_attributes_with_projection(
+    projected: &[AccountAggregate],
+    case_id: &str,
+    sources: &[DataSourceRecord],
+    account_id: &str,
+    query: &AccountChildQuery,
+    watermark: u64,
+) -> AppResult<Option<CursorPage<AccountAttribute>>> {
+    let Some(account) = projected.iter().find(|value| value.summary.id == account_id) else {
         return Ok(None);
     };
     let source_names = source_names(sources);
@@ -434,6 +574,26 @@ pub fn list_account_associations(
     let Some(account) = account else {
         return Ok(None);
     };
+    list_account_associations_for_account(
+        connection,
+        &account,
+        case_id,
+        sources,
+        account_id,
+        query,
+        watermark,
+    )
+}
+
+fn list_account_associations_for_account(
+    connection: &Connection,
+    account: &AccountAggregate,
+    case_id: &str,
+    sources: &[DataSourceRecord],
+    account_id: &str,
+    query: &AccountAssociationQuery,
+    watermark: u64,
+) -> AppResult<Option<CursorPage<AssociatedObject>>> {
     let source_names = source_names(sources);
     let sid = account
         .identifiers
@@ -598,6 +758,30 @@ pub fn list_account_credentials(
     let Some(account) = account else {
         return Ok(None);
     };
+    list_account_credentials_for_account(
+        connection,
+        &account,
+        case_id,
+        sources,
+        &member_source_ids,
+        account_id,
+        query,
+        watermark,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn list_account_credentials_for_account(
+    connection: &Connection,
+    account: &AccountAggregate,
+    case_id: &str,
+    sources: &[DataSourceRecord],
+    member_source_ids: &BTreeSet<String>,
+    account_id: &str,
+    query: &AccountCredentialQuery,
+    watermark: u64,
+) -> AppResult<Option<CursorPage<AccountCredentialSummary>>> {
+    let member_source_ids = member_source_ids.clone();
     let sid = account
         .identifiers
         .iter()
@@ -759,6 +943,30 @@ pub fn get_account_credential(
     let Some(account) = account else {
         return Ok(None);
     };
+    get_account_credential_for_account(
+        connection,
+        &account,
+        case_id,
+        sources,
+        &member_source_ids,
+        account_id,
+        credential_id,
+        data_source_id,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn get_account_credential_for_account(
+    connection: &Connection,
+    account: &AccountAggregate,
+    case_id: &str,
+    sources: &[DataSourceRecord],
+    member_source_ids: &BTreeSet<String>,
+    account_id: &str,
+    credential_id: &str,
+    data_source_id: Option<&str>,
+) -> AppResult<Option<AccountCredential>> {
+    let member_source_ids = member_source_ids.clone();
     let sid = account
         .identifiers
         .iter()
@@ -1001,7 +1209,7 @@ fn build_source_summary_inner(
     Ok(snapshot)
 }
 
-fn project_accounts(
+pub(crate) fn project_accounts(
     connection: &Connection,
     case_id: &str,
     sources: &[DataSourceRecord],
@@ -1220,6 +1428,13 @@ fn load_account_evidence(
     Ok(artifacts)
 }
 
+fn is_json_literal_safe(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'))
+}
+
 fn load_matching_association_artifacts(
     connection: &Connection,
     case_id: &str,
@@ -1228,6 +1443,38 @@ fn load_matching_association_artifacts(
     sid: Option<&str>,
     login: Option<&str>,
 ) -> AppResult<Vec<ProjectionArtifact>> {
+    let mut prefilter_clauses = Vec::new();
+    let mut prefilter_values = Vec::new();
+    if is_json_literal_safe(account_id) {
+        prefilter_clauses.push("contains(details_json,?)".to_owned());
+        prefilter_values.push(DuckValue::Text(account_id.into()));
+    } else {
+        prefilter_clauses.push(
+            "(contains(details_json,'\"account_id\"') OR contains(details_json,'\"group_id\"') OR contains(details_json,'\"id\"'))"
+                .to_owned(),
+        );
+    }
+    if let Some(sid) = sid {
+        if is_json_literal_safe(sid) {
+            prefilter_clauses.push("contains(details_json,?)".to_owned());
+            prefilter_values.push(DuckValue::Text(sid.into()));
+        } else {
+            prefilter_clauses.push(
+                "(contains(details_json,'\"sid\"') OR contains(details_json,'\"user_sid\"') OR contains(details_json,'\"target_user_sid\"') OR contains(details_json,'\"subject_user_sid\"'))"
+                    .to_owned(),
+            );
+        }
+    }
+    if login.is_some() {
+        // Pure ASCII JSON key pre-filter: skips 99.9%+ of non-account
+        // artifacts (file.type, MFT, USN, hashes, etc.) with zero false
+        // negatives even for Unicode or JSON-escaped login values.
+        prefilter_clauses.push(
+            "(contains(details_json,'\"username\"') OR contains(details_json,'\"target_user_name\"') OR contains(details_json,'\"subject_user_name\"') OR contains(details_json,'\"login_name\"'))"
+                .to_owned(),
+        );
+    }
+
     let mut clauses = vec![
         "json_extract_string(details_json,'$.attributes.account_id')=?".to_owned(),
         "json_extract_string(details_json,'$.attributes.group_id')=?".to_owned(),
@@ -1262,12 +1509,17 @@ fn load_matching_association_artifacts(
     // Deliberately do not restrict artifact_type: account-scoped evidence such
     // as os.account_credential and os.system_secret is an association, not an
     // account root, and joins safely through account_id or an exact SID.
+    // Wrap the JSON extractions inside `CASE WHEN (<SIMD substring prefilter>)`
+    // so DuckDB short-circuits and never parses JSON on unrelated artifacts.
     let mut sql = format!(
         "SELECT id,data_source_id,file_id,artifact_type,title,source,event_timestamp,details_json,parser_id,parser_version,provenance_json \
-         FROM artifacts WHERE case_id=? AND COALESCE(is_current,TRUE)=TRUE AND ({})",
+         FROM artifacts WHERE case_id=? AND COALESCE(is_current,TRUE)=TRUE \
+         AND CASE WHEN ({}) THEN ({}) ELSE FALSE END",
+        prefilter_clauses.join(" OR "),
         clauses.join(" OR ")
     );
     let mut values = vec![DuckValue::Text(case_id.into())];
+    values.extend(prefilter_values);
     values.extend(match_values);
     if let Some(source) = data_source_id {
         sql.push_str(" AND data_source_id=?");

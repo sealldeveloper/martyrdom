@@ -184,6 +184,75 @@ impl SourceExplorer {
         self.request()
     }
 
+    /// Jump directly to a preloaded folder page inside `source_id` with full
+    /// ancestor breadcrumbs and pagination history (used when opening a linked
+    /// source file from an artifact or registry hive).
+    pub fn open_at_location(
+        &mut self,
+        source_id: String,
+        breadcrumbs: Vec<(String, String)>,
+        history: Vec<(u64, Option<String>)>,
+        page: Page<FileRecord>,
+    ) -> bool {
+        if source_id.is_empty() || breadcrumbs.len() > MAX_DIRECTORY_DEPTH {
+            return false;
+        }
+        let parent_id = breadcrumbs.last().map(|(id, _)| id.as_str());
+        if page.items.len() > EXPLORER_PAGE_SIZE as usize
+            || page.page_size != EXPLORER_PAGE_SIZE
+            || page.items.iter().any(|item| {
+                item.data_source_id != source_id
+                    || item.parent_id.as_deref() != parent_id
+                    || (!item.case_id.is_empty() && item.case_id != self.case_id)
+            })
+        {
+            return false;
+        }
+        self.invalidate();
+        self.source_id = Some(source_id);
+        let crumbs = breadcrumbs
+            .into_iter()
+            .map(|(id, name)| {
+                let mut h = VecDeque::with_capacity(1);
+                h.push_back(CursorPosition {
+                    page: 1,
+                    cursor: None,
+                });
+                DirectoryCrumb {
+                    id,
+                    name,
+                    history: h,
+                }
+            })
+            .collect();
+        self.breadcrumbs = Arc::new(crumbs);
+        self.history.clear();
+        if history.is_empty() {
+            self.history.push_back(CursorPosition {
+                page: page.page.max(1),
+                cursor: None,
+            });
+        } else {
+            let skip = history.len().saturating_sub(MAX_CURSOR_HISTORY);
+            for (p, c) in history.into_iter().skip(skip) {
+                self.history.push_back(CursorPosition { page: p, cursor: c });
+            }
+        }
+        self.entries = page.items.into();
+        self.metadata = Some(PageMetadata {
+            total: page.total,
+            page: page.page,
+            page_size: page.page_size,
+            next_cursor: page.next_cursor,
+            previous_cursor: page.previous_cursor,
+            as_of_watermark: page.as_of_watermark,
+        });
+        self.loading = false;
+        self.error = None;
+        self.pending = None;
+        true
+    }
+
     /// Prepare a sidebar selection without replacing the current view on failure.
     pub(super) fn sidebar_target(
         &self,
@@ -653,5 +722,41 @@ mod tests {
         ));
         assert!(state.entries().is_empty());
         assert_eq!(state.error(), Some("invalid source explorer page"));
+    }
+
+    #[test]
+    fn open_at_location_loads_folder_breadcrumbs_page_and_fences_stale_requests() {
+        let mut state = SourceExplorer::new("case-a");
+        let stale = state.select_source("other").unwrap();
+        let target = file("target-file", "src-1", Some("dir-sub"), "file");
+        let sibling = file("sibling-file", "src-1", Some("dir-sub"), "file");
+        let ok = state.open_at_location(
+            "src-1".into(),
+            vec![
+                ("dir-root".into(), "Users".into()),
+                ("dir-sub".into(), "alice".into()),
+            ],
+            vec![(1, None), (2, Some("c2".into()))],
+            page(vec![sibling, target], 2, Some("c3")),
+        );
+        assert!(ok);
+        assert_eq!(state.source_id(), Some("src-1"));
+        assert_eq!(state.parent_id(), Some("dir-sub"));
+        let crumbs: Vec<_> = state.breadcrumbs().collect();
+        assert_eq!(crumbs, vec![("dir-root", "Users"), ("dir-sub", "alice")]);
+        assert_eq!(state.entries().len(), 2);
+        assert_eq!(state.entries()[1].id, "target-file");
+        assert_eq!(state.metadata().unwrap().page, 2);
+        assert!(state.can_previous_page());
+        assert!(state.can_next_page());
+        assert!(!state.is_loading());
+        // Stale in-flight request from before open_at_location must be ignored.
+        assert!(!state.apply_page(&stale, page(vec![], 1, None)));
+        assert_eq!(state.entries().len(), 2);
+        // Going up navigates cleanly to the parent crumb.
+        let up = state.go_up().unwrap();
+        assert_eq!(up.source_id, "src-1");
+        assert_eq!(up.parent_id.as_deref(), Some("dir-root"));
+        assert_eq!(up.query.page, Some(1));
     }
 }

@@ -58,7 +58,9 @@ impl ImageViewControls {
         }
         let (viewport, response) = ui.allocate_exact_size(size, egui::Sense::drag());
         let mut anchor = Vec2::ZERO;
-        if let Some(pointer) = response.hover_pos() {
+        if let Some(pointer) = response.hover_pos()
+            && !crate::autoscroll::is_active(ui.ctx())
+        {
             let dy = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
             if dy != 0.0 {
                 anchor = pointer - viewport.center();

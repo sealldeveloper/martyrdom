@@ -5133,6 +5133,9 @@ impl IngestService {
             aggregate.message = message;
             return aggregate;
         }
+        let canonical_output_root = output_root
+            .canonicalize()
+            .unwrap_or_else(|_| output_root.clone());
 
         technique.job.status = "running".into();
         technique.job.phase = "staging".into();
@@ -5203,12 +5206,6 @@ impl IngestService {
                     continue;
                 }
             };
-            if let Err(error) = set_read_only(&output_path) {
-                warnings = warnings.saturating_add(1);
-                let _ = fs::remove_file(&output_path);
-                tracing::warn!(candidate = %candidate.id, error = %error, "recovered deleted stream could not be made read-only");
-                continue;
-            }
             let input = StagedInput {
                 input_id: format!("{}:batch-000000:{index}", technique.run.id),
                 worker_run_id: format!("{}:batch-000000", technique.run.id),
@@ -5244,13 +5241,19 @@ impl IngestService {
                 }
             };
             let canonical = match output_path.canonicalize() {
-                Ok(canonical) if canonical.starts_with(&output_root) => canonical,
+                Ok(canonical) if canonical.starts_with(&canonical_output_root) => canonical,
                 _ => {
                     warnings = warnings.saturating_add(1);
                     let _ = fs::remove_file(&output_path);
                     continue;
                 }
             };
+            if let Err(error) = set_read_only(&output_path) {
+                warnings = warnings.saturating_add(1);
+                let _ = fs::remove_file(&output_path);
+                tracing::warn!(candidate = %candidate.id, error = %error, "recovered deleted stream could not be made read-only");
+                continue;
+            }
             let identity = stable_derived_identity(&[
                 &technique.run.id,
                 &source.id,
@@ -16980,7 +16983,8 @@ impl IngestService {
             }
             let child_directory = store_root.join(&item.child_file_id);
             create_private_directory(&child_directory)?;
-            let final_path = child_directory.join(safe_basename(Path::new(&item.name))?);
+            let disk_name = sanitize_derived_disk_basename(safe_basename(Path::new(&item.name))?);
+            let final_path = child_directory.join(disk_name);
             let logical_path = format!("$Derived/{}/{}", item.child_file_id, item.name);
             let mut ancestry_hashes = item.input.ancestry_hashes.clone();
             if let Some(parent_hash) = item.input.content_sha256.as_ref()
@@ -19043,9 +19047,13 @@ fn validate_derived_file_frame(
             "derived_file path must be absolute".into(),
         ));
     }
-    let raw_relative = claimed.strip_prefix(output_root).map_err(|_| {
-        AppError::BadRequest("derived_file path is outside its controlled output root".into())
-    })?;
+    let canonical_root = output_root.canonicalize()?;
+    let raw_relative = claimed
+        .strip_prefix(output_root)
+        .or_else(|_| claimed.strip_prefix(&canonical_root))
+        .map_err(|_| {
+            AppError::BadRequest("derived_file path is outside its controlled output root".into())
+        })?;
     validate_safe_relative_path(raw_relative, "derived_file path")?;
     let metadata = fs::symlink_metadata(&claimed).map_err(|error| {
         AppError::BadRequest(format!("derived_file path is unavailable: {error}"))
@@ -19057,7 +19065,7 @@ fn validate_derived_file_frame(
     }
     reject_symlink_components(output_root, raw_relative)?;
     let canonical = claimed.canonicalize()?;
-    if !canonical.starts_with(output_root) || canonical == output_root {
+    if !canonical.starts_with(&canonical_root) || canonical == canonical_root {
         return Err(AppError::BadRequest(
             "derived_file canonical path escaped its controlled root".into(),
         ));
@@ -20970,6 +20978,28 @@ fn safe_basename(path: &Path) -> AppResult<PathBuf> {
         ));
     }
     Ok(PathBuf::from(name))
+}
+
+fn sanitize_derived_disk_basename(name: PathBuf) -> PathBuf {
+    let raw = name.to_string_lossy();
+    let mut sanitized: String = raw
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    while sanitized.ends_with(['.', ' ']) {
+        sanitized.pop();
+    }
+    if sanitized.is_empty() || matches!(sanitized.as_str(), "." | "..") {
+        PathBuf::from("derived.bin")
+    } else {
+        PathBuf::from(sanitized)
+    }
 }
 
 fn set_read_only(path: &Path) -> AppResult<()> {

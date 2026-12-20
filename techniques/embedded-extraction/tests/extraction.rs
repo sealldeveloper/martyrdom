@@ -66,11 +66,18 @@ fn extracts_zip_members_to_fresh_controlled_flat_paths() {
         assert!(derived.path.starts_with(&output));
         assert!(derived.path.is_file());
         assert!(!derived.relative_path.contains(".."));
+        assert!(
+            !derived.name.contains(['/', '\\']) && !derived.name.chars().any(char::is_control),
+            "derived.name must be a clean basename without separators or control chars: {:?}",
+            derived.name
+        );
         assert_eq!(
             hex::encode(Sha256::digest(fs::read(&derived.path).unwrap())),
             derived.sha256
         );
     }
+    assert_eq!(sink.derived_files[0].name, "a.txt");
+    assert_eq!(sink.derived_files[1].name, "b.txt");
     assert_eq!(sink.artifacts[0].artifact_type, "file.embedded");
     assert_eq!(
         sink.artifacts[0].provenance.source,

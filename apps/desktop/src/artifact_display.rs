@@ -5738,7 +5738,7 @@ pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> b
                         )
                         .frame(false),
                     )
-                    .on_hover_text("Open source file in Files")
+                    .on_hover_text("Open source file in Source explorer")
                     .clicked();
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.add(egui::Label::new(source.as_ref()).wrap().selectable(true))

@@ -250,7 +250,11 @@ impl PluginError {
     pub fn recoverable(&self) -> bool {
         matches!(
             self,
-            Self::Cancelled | Self::UnsupportedInput(_) | Self::Io(_)
+            Self::Cancelled
+                | Self::UnsupportedInput(_)
+                | Self::Malformed(_)
+                | Self::Limit(_)
+                | Self::Io(_)
         )
     }
 }

@@ -66,3 +66,34 @@ fn invalid_protocol_is_rejected_and_valid_run_still_emits_one_artifact() {
     ]);
     assert_eq!(frames.iter().filter(|v| v["type"] == "artifact").count(), 1);
 }
+
+#[test]
+fn malformed_archive_is_recoverable_and_does_not_abort_subsequent_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    // Minimal synthetic multi-disk ZIP EOCD (disk = 1 != 0) triggers Malformed.
+    let mut split_zip = vec![0u8; 22];
+    split_zip[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+    split_zip[4..6].copy_from_slice(&1u16.to_le_bytes());
+    let bad_path = dir.path().join("split.zip");
+    std::fs::write(&bad_path, &split_zip).unwrap();
+
+    let frames = run(&[
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"r","config":{}}),
+        json!({"type":"input","input_id":"bad","staged_path":bad_path,"metadata":{}}),
+        json!({"type":"input","input_id":"good","staged_path":fixture("plain.zip"),"metadata":{}}),
+        json!({"type":"finish"}),
+    ]);
+    let err = frames
+        .iter()
+        .find(|v| v["type"] == "error" && v["input_id"] == "bad")
+        .expect("recoverable error frame for split zip");
+    assert_eq!(err["code"], "MALFORMED_ARCHIVE");
+    assert_eq!(err["recoverable"], true);
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|v| v["type"] == "artifact" && v["input_id"] == "good")
+            .count(),
+        1
+    );
+}

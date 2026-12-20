@@ -1719,6 +1719,7 @@ fn overview(ui: &mut egui::Ui, details: &AccountDetails) {
             );
             field(ui, "Realm ID", &summary.realm.id);
             ui.separator();
+            const MAX_OVERVIEW_ITEMS: usize = 50;
             ui.strong(format!(
                 "Host and data-source instances ({})",
                 details.instances.len()
@@ -1726,26 +1727,40 @@ fn overview(ui: &mut egui::Ui, details: &AccountDetails) {
             if details.instances.is_empty() {
                 ui.label("No host-specific instances were recorded.");
             }
-            for instance in &details.instances {
-                ui.collapsing(
-                    format!(
-                        "{} · {} · {:?}",
-                        instance.host.name, instance.data_source.name, instance.instance_type
-                    ),
-                    |ui| {
-                        field(ui, "Host ID", &instance.host.id);
-                        field(ui, "Data source ID", &instance.data_source.id);
-                        provenance_ui(ui, &instance.provenance);
-                    },
-                );
+            for (index, instance) in details.instances.iter().take(MAX_OVERVIEW_ITEMS).enumerate() {
+                egui::CollapsingHeader::new(format!(
+                    "{} · {} · {:?}",
+                    instance.host.name, instance.data_source.name, instance.instance_type
+                ))
+                .id_salt(("account-instance", &instance.id, index))
+                .show(ui, |ui| {
+                    field(ui, "Host ID", &instance.host.id);
+                    field(ui, "Data source ID", &instance.data_source.id);
+                    provenance_ui(ui, &instance.provenance);
+                });
+            }
+            if details.instances.len() > MAX_OVERVIEW_ITEMS {
+                ui.weak(format!(
+                    "Showing first {MAX_OVERVIEW_ITEMS} of {} instances.",
+                    details.instances.len()
+                ));
             }
             ui.separator();
             ui.strong(format!("Account provenance ({})", details.provenance.len()));
-            for (index, provenance) in details.provenance.iter().enumerate() {
-                ui.collapsing(
-                    format!("Source {} · {}", index + 1, provenance.source_name),
-                    |ui| provenance_fields(ui, provenance),
-                );
+            for (index, provenance) in details.provenance.iter().take(MAX_OVERVIEW_ITEMS).enumerate() {
+                egui::CollapsingHeader::new(format!(
+                    "Source {} · {}",
+                    index + 1,
+                    provenance.source_name
+                ))
+                .id_salt(("account-provenance", index))
+                .show(ui, |ui| provenance_fields(ui, provenance));
+            }
+            if details.provenance.len() > MAX_OVERVIEW_ITEMS {
+                ui.weak(format!(
+                    "Showing first {MAX_OVERVIEW_ITEMS} of {} provenance records.",
+                    details.provenance.len()
+                ));
             }
         });
 }
@@ -1897,7 +1912,7 @@ fn credential_secret_eye_button(
     enabled: bool,
 ) -> egui::Response {
     let action_word = if revealed { "Hide" } else { "Reveal" };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(24., 24.), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(24., 20.), egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::Role::Button,
@@ -1946,7 +1961,7 @@ fn credential_secret_copy_button(
     enabled: bool,
 ) -> egui::Response {
     let action_word = if copied { "Copied" } else { "Copy" };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(24., 24.), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(24., 20.), egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::Role::Button,
@@ -2023,7 +2038,17 @@ fn credential_secret_field_ui(
                 );
             },
         );
-        let value_width = (ui.available_width() - 58.).max(30.);
+        let eye =
+            credential_secret_eye_button(ui, &descriptor.name, revealed.is_some(), eye_enabled);
+        if eye_enabled && eye.clicked() {
+            action = Some(CredentialFieldClick::ToggleReveal);
+        }
+        let copy =
+            credential_secret_copy_button(ui, &descriptor.name, recently_copied, eye_enabled);
+        if eye_enabled && copy.clicked() {
+            action = Some(CredentialFieldClick::Copy);
+        }
+        let value_width = ui.available_width().max(30.);
         ui.allocate_ui_with_layout(
             egui::vec2(value_width, 0.),
             egui::Layout::top_down(egui::Align::Min),
@@ -2037,21 +2062,11 @@ fn credential_secret_field_ui(
                 if pending {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.weak("Fetching…");
+                        ui.weak("Fetching...");
                     });
                 }
             },
         );
-        let eye =
-            credential_secret_eye_button(ui, &descriptor.name, revealed.is_some(), eye_enabled);
-        if eye_enabled && eye.clicked() {
-            action = Some(CredentialFieldClick::ToggleReveal);
-        }
-        let copy =
-            credential_secret_copy_button(ui, &descriptor.name, recently_copied, eye_enabled);
-        if eye_enabled && copy.clicked() {
-            action = Some(CredentialFieldClick::Copy);
-        }
     });
     action
 }
@@ -3075,5 +3090,62 @@ mod tests {
             Some("CLIPBOARD-ONLY")
         );
         assert!(!view.selected_credential_revealed());
+    }
+
+    #[test]
+    fn credential_secret_controls_render_left_of_masked_value() {
+        let descriptor = CredentialSecretDescriptor {
+            name: "nt_hash".into(),
+            kind: CredentialSecretKind::NtHash,
+        };
+        for width in [520.0_f32, 280.0_f32] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 200.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = credential_secret_field_ui(ui, &descriptor, None, false, true, false);
+                });
+            });
+            output.textures_delta.clear();
+            let mut mask_x = None;
+            for shape in &output.shapes {
+                if let egui::epaint::Shape::Text(text) = &shape.shape {
+                    if text.galley.text().contains(MASKED_CREDENTIAL_VALUE) {
+                        mask_x = Some(text.pos.x);
+                    }
+                }
+            }
+            let mut eye_x = None;
+            let mut copy_x = None;
+            let tree = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .expect("accesskit update present");
+            for (_, node) in &tree.nodes {
+                let Some(bounds) = node.bounds() else {
+                    continue;
+                };
+                if node.label() == Some("Reveal nt_hash") {
+                    eye_x = Some(bounds.x0 as f32);
+                } else if node.label() == Some("Copy nt_hash") {
+                    copy_x = Some(bounds.x0 as f32);
+                }
+            }
+            let mask_x = mask_x.expect("masked value text rendered");
+            let eye_x = eye_x.expect("Reveal button rendered");
+            let copy_x = copy_x.expect("Copy button rendered");
+            assert!(
+                eye_x < copy_x && copy_x < mask_x,
+                "expected Reveal ({eye_x}) < Copy ({copy_x}) < masked value ({mask_x}) at width={width}"
+            );
+        }
     }
 }

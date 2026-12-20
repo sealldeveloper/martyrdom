@@ -9,6 +9,7 @@ mod artifact_facets;
 mod artifact_inspector;
 mod artifact_reader;
 mod autorun_preview;
+mod autoscroll;
 mod bmp_preflight;
 mod case_preferences;
 mod deleted_files_view;
@@ -1475,6 +1476,84 @@ enum Command {
     Mail(u64, Box<ArtifactRecord>),
     InlineFile(u64, String, String, String),
     SourceFile(u64, String, String, String),
+    LocateSourceFile(u64, Box<FileRecord>),
+}
+
+#[derive(Debug, Clone)]
+struct ExplorerFileLocation {
+    file: FileRecord,
+    breadcrumbs: Vec<(String, String)>,
+    history: Vec<(u64, Option<String>)>,
+    page: Page<FileRecord>,
+}
+
+fn resolve_explorer_location(
+    core: &NativeCore,
+    file: FileRecord,
+) -> Result<ExplorerFileLocation> {
+    let mut breadcrumbs = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(file.id.clone());
+    let mut cursor_parent = file.parent_id.clone();
+    while let Some(parent_id) = cursor_parent {
+        if breadcrumbs.len() >= explorer::MAX_DIRECTORY_DEPTH || !seen.insert(parent_id.clone()) {
+            break;
+        }
+        match core.get_file(&file.case_id, &parent_id) {
+            Ok(dir) if dir.data_source_id == file.data_source_id => {
+                breadcrumbs.push((dir.id.clone(), dir.name.clone()));
+                cursor_parent = dir.parent_id;
+            }
+            _ => break,
+        }
+    }
+    breadcrumbs.reverse();
+
+    let parent_id = breadcrumbs.last().map(|(id, _)| id.as_str());
+    const MAX_LOCATE_PAGES: u64 = 400;
+    let mut history: Vec<(u64, Option<String>)> = Vec::new();
+    let mut next_cursor: Option<String> = None;
+    let mut first_page: Option<Page<FileRecord>> = None;
+
+    for page_num in 1..=MAX_LOCATE_PAGES {
+        let query = martyrdom_api::models::FileHierarchyQuery {
+            data_source_id: Some(file.data_source_id.clone()),
+            page: Some(page_num),
+            page_size: Some(explorer::EXPLORER_PAGE_SIZE),
+            limit: None,
+            cursor: next_cursor.clone(),
+        };
+        let page = if let Some(pid) = parent_id {
+            core.file_children(&file.case_id, &file.data_source_id, pid, query)
+        } else {
+            core.source_file_roots(&file.case_id, &file.data_source_id, query)
+        }
+        .map_err(|e| e.to_string())?;
+        history.push((page_num, next_cursor.clone()));
+        let found = page.items.iter().any(|entry| entry.id == file.id);
+        if found {
+            return Ok(ExplorerFileLocation {
+                file,
+                breadcrumbs,
+                history,
+                page,
+            });
+        }
+        next_cursor = page.next_cursor.clone();
+        if first_page.is_none() {
+            first_page = Some(page);
+        }
+        if next_cursor.is_none() {
+            break;
+        }
+    }
+    let page = first_page.ok_or_else(|| "Folder listing returned no pages".to_owned())?;
+    Ok(ExplorerFileLocation {
+        file,
+        breadcrumbs,
+        history: vec![(1, None)],
+        page,
+    })
 }
 
 enum Event {
@@ -1631,7 +1710,8 @@ enum Event {
     EditorOpened(String, Result<()>),
     Mail(u64, String, Result<artifact_reader::Preview>),
     InlineFile(u64, Result<FileRecord>),
-    SourceFile(u64, String, Result<FileRecord>),
+    SourceFile(u64, String, Result<ExplorerFileLocation>),
+    LocatedSourceFile(u64, Result<ExplorerFileLocation>),
     Preview {
         request: PreviewRequest,
         result: Result<PreparedPreview>,
@@ -2189,6 +2269,66 @@ fn run_core(
                 send_event(&replies, &repaint, result);
             }
         });
+    let (accounts_tx, accounts_rx) = std::sync::mpsc::sync_channel::<OsAccountsRequest>(16);
+    let accounts_core = core.clone();
+    let accounts_replies = tx.clone();
+    let accounts_repaint = ctx.clone();
+    let _accounts_worker = std::thread::Builder::new()
+        .name("martyrdom-accounts".into())
+        .spawn(move || {
+            for request in accounts_rx {
+                let result = match &request.operation {
+                    AccountOperation::Search(query) => accounts_core
+                        .search_accounts(
+                            &request.case_id,
+                            request.source_id.as_deref(),
+                            query.clone(),
+                        )
+                        .map(OsAccountsResponse::Accounts),
+                    AccountOperation::Detail { account_id } => accounts_core
+                        .get_account(&request.case_id, request.source_id.as_deref(), account_id)
+                        .map(OsAccountsResponse::Detail),
+                    AccountOperation::Attributes(query) => accounts_core
+                        .list_account_attributes(
+                            &request.case_id,
+                            request.source_id.as_deref(),
+                            query.clone(),
+                        )
+                        .map(OsAccountsResponse::Attributes),
+                    AccountOperation::Associations(query) => accounts_core
+                        .list_account_associations(
+                            &request.case_id,
+                            request.source_id.as_deref(),
+                            query.clone(),
+                        )
+                        .map(OsAccountsResponse::Associations),
+                    AccountOperation::Credentials(query) => accounts_core
+                        .list_account_credentials(
+                            &request.case_id,
+                            request.source_id.as_deref(),
+                            query.clone(),
+                        )
+                        .map(OsAccountsResponse::Credentials),
+                    AccountOperation::RevealCredential {
+                        account_id,
+                        credential_id,
+                    } => accounts_core
+                        .get_account_credential(
+                            &request.case_id,
+                            request.source_id.as_deref(),
+                            account_id,
+                            credential_id,
+                        )
+                        .map(OsAccountsResponse::RevealedCredential),
+                }
+                .map_err(|error| error.to_string());
+                send_event(
+                    &accounts_replies,
+                    &accounts_repaint,
+                    Event::OsAccounts { request, result },
+                );
+            }
+        });
     for command in rx {
         let event = match command {
             Command::ListCases => Event::Cases(core.list_cases().map_err(|e| e.to_string())),
@@ -2503,53 +2643,22 @@ fn run_core(
                 request,
             },
             Command::OsAccounts(request) => {
-                let result = match &request.operation {
-                    AccountOperation::Search(query) => core
-                        .search_accounts(
-                            &request.case_id,
-                            request.source_id.as_deref(),
-                            query.clone(),
-                        )
-                        .map(OsAccountsResponse::Accounts),
-                    AccountOperation::Detail { account_id } => core
-                        .get_account(&request.case_id, request.source_id.as_deref(), account_id)
-                        .map(OsAccountsResponse::Detail),
-                    AccountOperation::Attributes(query) => core
-                        .list_account_attributes(
-                            &request.case_id,
-                            request.source_id.as_deref(),
-                            query.clone(),
-                        )
-                        .map(OsAccountsResponse::Attributes),
-                    AccountOperation::Associations(query) => core
-                        .list_account_associations(
-                            &request.case_id,
-                            request.source_id.as_deref(),
-                            query.clone(),
-                        )
-                        .map(OsAccountsResponse::Associations),
-                    AccountOperation::Credentials(query) => core
-                        .list_account_credentials(
-                            &request.case_id,
-                            request.source_id.as_deref(),
-                            query.clone(),
-                        )
-                        .map(OsAccountsResponse::Credentials),
-                    AccountOperation::RevealCredential {
-                        account_id,
-                        credential_id,
-                    } => core
-                        .get_account_credential(
-                            &request.case_id,
-                            request.source_id.as_deref(),
-                            account_id,
-                            credential_id,
-                        )
-                        .map(OsAccountsResponse::RevealedCredential),
-                };
-                Event::OsAccounts {
-                    request,
-                    result: result.map_err(|error| error.to_string()),
+                use std::sync::mpsc::TrySendError;
+                match accounts_tx.try_send(request) {
+                    Ok(()) => continue,
+                    Err(TrySendError::Full(request)) => Event::OsAccounts {
+                        request,
+                        result: Err(
+                            "OS Accounts query queue is busy; retry after current query finishes."
+                                .into(),
+                        ),
+                    },
+                    Err(TrySendError::Disconnected(request)) => Event::OsAccounts {
+                        request,
+                        result: Err(
+                            "OS Accounts worker is unavailable; restart the desktop.".into(),
+                        ),
+                    },
                 }
             }
             Command::Structured(..)
@@ -2652,7 +2761,12 @@ fn run_core(
                 g,
                 id.clone(),
                 core.artifact_source_file(&case, &source, &id)
-                    .map_err(|e| e.to_string()),
+                    .map_err(|e| e.to_string())
+                    .and_then(|file| resolve_explorer_location(&core, file)),
+            ),
+            Command::LocateSourceFile(g, file) => Event::LocatedSourceFile(
+                g,
+                resolve_explorer_location(&core, *file),
             ),
             Command::Favicon(ticket) => {
                 let Some(request) = ticket.upgrade() else {
@@ -3227,6 +3341,7 @@ struct Desktop {
     memory_options: memory_view::MemoryOptions,
     core_handle: Arc<Mutex<Option<NativeCore>>>,
     abi_session: abi_session_view::Integration,
+    autoscroll: autoscroll::MiddleMouseAutoscroll,
     custom_techniques: bool,
     selected_techniques: Vec<String>,
     last_poll: Instant,
@@ -3561,6 +3676,7 @@ impl Desktop {
             memory_explorer: Default::default(),
             core_handle,
             abi_session: Default::default(),
+            autoscroll: Default::default(),
             custom_techniques: false,
             selected_techniques: vec![],
             last_poll: Instant::now(),
@@ -4803,22 +4919,9 @@ impl Desktop {
                     if self.registry_scope_valid(&file.case_id, Some(&file.data_source_id)) =>
                 {
                     self.registry_view.clear();
-                    self.invalidate_content();
-                    self.invalidate_hex_search();
-                    self.pending_deleted_file = None;
-                    self.pending_file = None;
                     self.file_request_id = self.file_request_id.wrapping_add(1);
-                    self.files_loading = false;
-                    self.file_history.clear();
-                    self.file_next = None;
-                    self.file_cursor = None;
-                    self.file_page = 1;
-                    self.file_total = 1;
-                    self.selected_file = Some(file.id.clone());
-                    self.inspector_tab = file_tab(&file);
-                    self.files = vec![file];
-                    self.registry_file_only = true;
-                    self.tab = ResultsTab::Files;
+                    let g = self.file_request_id;
+                    self.dispatch(Command::LocateSourceFile(g, Box::new(file)));
                 }
                 Some(Err(error)) => self.error = Some(error),
                 _ => {}
@@ -6536,16 +6639,44 @@ impl Desktop {
                     if self.reader.key.as_ref()==Some(&(g,id)) && g==self.artifact_request_id { self.reader.result=Some(result); }
                 }
                 Event::InlineFile(request, result) => self.receive_inline_file(request, result),
-                Event::SourceFile(g,id,result) => {
-                    if g==self.artifact_request_id && self.tab==ResultsTab::Artifacts && self.selected_artifact.as_ref()==Some(&id) {
+                Event::SourceFile(g, id, result) => {
+                    if g == self.artifact_request_id
+                        && self.tab == ResultsTab::Artifacts
+                        && self.selected_artifact.as_ref() == Some(&id)
+                    {
                         match result {
-                            Ok(file) if self.registry_scope_valid(&file.case_id,Some(&file.data_source_id)) && self.artifacts.iter().any(|r| r.id == id && r.file_id.as_ref() == Some(&file.id) && artifact_allows_source_navigation(r)) => {
-                                self.invalidate_content();self.invalidate_hex_search();self.pending_deleted_file=None;self.pending_file=None;
-                                self.file_request_id=self.file_request_id.wrapping_add(1);self.files_loading=false;self.file_history.clear();self.file_next=None;self.file_cursor=None;self.file_page=1;self.file_total=1;
-                                self.selected_file=Some(file.id.clone());self.files=vec![file];self.registry_file_only=true;self.inspector_tab=InspectorTab::Text;self.tab=ResultsTab::Files;
-                                self.request_content(0);
+                            Ok(location)
+                                if self.registry_scope_valid(
+                                    &location.file.case_id,
+                                    Some(&location.file.data_source_id),
+                                ) && self.artifacts.iter().any(|r| {
+                                    r.id == id
+                                        && r.file_id.as_ref() == Some(&location.file.id)
+                                        && artifact_allows_source_navigation(r)
+                                }) =>
+                            {
+                                let preferred = file_tab(&location.file);
+                                self.open_file_in_explorer(location, preferred);
                             }
-                            Err(e)=>self.error=Some(e),_=>{}
+                            Err(e) => self.error = Some(e),
+                            _ => {}
+                        }
+                    }
+                }
+                Event::LocatedSourceFile(g, result) => {
+                    if g == self.file_request_id {
+                        match result {
+                            Ok(location)
+                                if self.registry_scope_valid(
+                                    &location.file.case_id,
+                                    Some(&location.file.data_source_id),
+                                ) =>
+                            {
+                                let preferred = file_tab(&location.file);
+                                self.open_file_in_explorer(location, preferred);
+                            }
+                            Err(e) => self.error = Some(e),
+                            _ => {}
                         }
                     }
                 }
@@ -7197,6 +7328,47 @@ impl Desktop {
     }
 
     // The tab strip and Case Explorer must retire the same in-flight work.
+    fn open_file_in_explorer(
+        &mut self,
+        location: ExplorerFileLocation,
+        preferred_tab: InspectorTab,
+    ) {
+        self.compact_explorer = false;
+        self.invalidate_content();
+        self.invalidate_hex_search();
+        self.invalidate_preview();
+        self.pending_deleted_file = None;
+        self.pending_file = None;
+        if self.registry_file_only {
+            self.registry_file_only = false;
+            self.refresh_files(None);
+        }
+        if self
+            .source_filter
+            .as_deref()
+            .is_some_and(|scope| scope != location.file.data_source_id)
+        {
+            self.source_filter = Some(location.file.data_source_id.clone());
+        }
+        let file_id = location.file.id.clone();
+        let opened = self.explorer.open_at_location(
+            location.file.data_source_id,
+            location.breadcrumbs,
+            location.history,
+            location.page,
+        );
+        if opened {
+            self.selected_file = Some(file_id);
+            self.inspector_tab = preferred_tab;
+            self.tab = ResultsTab::Explorer;
+            if matches!(self.inspector_tab, InspectorTab::Text | InspectorTab::Hex) {
+                self.request_content(0);
+            }
+        } else {
+            self.error = Some("Could not open source file in Source explorer".into());
+        }
+    }
+
     fn explorer_tab(&mut self, target: ResultsTab) {
         self.compact_explorer = false;
         if target == self.tab {
@@ -16292,6 +16464,10 @@ fn live_poll_repaints_keep_the_original_deadline() {
 }
 
 impl eframe::App for Desktop {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.autoscroll.on_raw_input(ctx, raw_input);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // Fence a reveal reply before draining worker events. This catches
@@ -16691,6 +16867,7 @@ impl eframe::App for Desktop {
         if preference_status == PreferenceSaveStatus::PendingWrite {
             ctx.request_repaint_after(Duration::from_millis(800));
         }
+        self.autoscroll.paint_overlay(&ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

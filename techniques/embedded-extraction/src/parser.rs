@@ -438,14 +438,18 @@ impl Extractor<'_> {
         }
         result?;
         let sha256 = hex::encode(hasher.finalize());
-        let derived = output_path.map(|path| DerivedFile {
-            path,
-            relative_path: output_relative.expect("relative path accompanies output path"),
-            name: member_path.into(),
-            relationship: "archive_member".into(),
-            parent_container: container.into(),
-            size,
-            sha256: sha256.clone(),
+        let derived = output_path.map(|path| {
+            let relative_path = output_relative.expect("relative path accompanies output path");
+            let name = derived_basename(member_path, &relative_path);
+            DerivedFile {
+                path,
+                relative_path,
+                name,
+                relationship: "archive_member".into(),
+                parent_container: container.into(),
+                size,
+                sha256: sha256.clone(),
+            }
         });
         Ok(ConsumedMember {
             size,
@@ -706,6 +710,33 @@ fn gzip_fallback_name(container: &str) -> String {
     } else {
         "gzip-member.bin".into()
     }
+}
+
+fn derived_basename(member_path: &str, relative_path: &str) -> String {
+    let raw = member_path
+        .rsplit(['/', '\\'])
+        .find(|segment| !segment.is_empty())
+        .unwrap_or(member_path);
+    let mut cleaned: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | '\0') && !c.is_control())
+        .collect();
+    if cleaned.len() > 255 {
+        let mut end = 255;
+        while !cleaned.is_char_boundary(end) {
+            end -= 1;
+        }
+        cleaned.truncate(end);
+    }
+    let trimmed = cleaned.trim();
+    if !trimmed.is_empty() && !matches!(trimmed, "." | "..") {
+        return trimmed.to_owned();
+    }
+    relative_path
+        .rsplit(['/', '\\'])
+        .find(|segment| !segment.is_empty())
+        .unwrap_or("member.bin")
+        .to_owned()
 }
 
 fn looks_like_container_name(path: &str) -> bool {
