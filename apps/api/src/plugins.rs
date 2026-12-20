@@ -1077,6 +1077,12 @@ fn trusted_catalog_policy(
             "cloud-sync",
             "martyrdom-cloud-sync",
         ),
+        "org.martyrdom.vm.extractor" => (
+            "Inventories virtual-machine configurations, disk references and bounded VMware snapshot metadata without opening guest filesystems.",
+            false,
+            "vm-extractor",
+            "martyrdom-vm-extractor",
+        ),
         "org.martyrdom.recent-activity" => (
             "Identifies operating systems and extracts supported recent-activity evidence from Windows, Linux, and macOS sources.",
             true,
@@ -3061,6 +3067,38 @@ mod tests {
                 .unwrap(),
             "electron-chat-secrets"
         );
+    }
+
+    #[test]
+    fn vm_catalog_policy_requires_exact_package_and_binary_identity() {
+        let root = tempdir().unwrap();
+        write_manifest(
+            root.path(),
+            "vm-extractor",
+            "org.martyrdom.vm.extractor",
+            "martyrdom-vm-extractor",
+        );
+        write_manifest(
+            root.path(),
+            "vm-lookalike",
+            "org.martyrdom.vm.extractor.lookalike",
+            "martyrdom-vm-extractor",
+        );
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let summaries = catalog.summaries();
+        let vm = summaries
+            .iter()
+            .find(|summary| summary.id == "org.martyrdom.vm.extractor")
+            .unwrap();
+        assert_eq!(vm.category, "Virtual Machines");
+        assert!(!vm.enabled_by_default);
+        assert!(vm.description.contains("snapshot metadata"));
+        let lookalike = summaries
+            .iter()
+            .find(|summary| summary.id == "org.martyrdom.vm.extractor.lookalike")
+            .unwrap();
+        assert!(!lookalike.enabled_by_default);
+        assert!(lookalike.description.contains("Explicit selection is required"));
     }
 
     #[test]
