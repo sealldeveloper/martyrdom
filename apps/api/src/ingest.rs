@@ -4657,6 +4657,65 @@ impl IngestService {
         technique: &mut ScheduledTechnique,
     ) -> TechniqueOutcome {
         let mut aggregate = TechniqueOutcome::default();
+        let Some(executable) = self.resolve_technique_executable(&technique.definition) else {
+            let program = technique
+                .definition
+                .manifest
+                .executable
+                .first()
+                .cloned()
+                .unwrap_or_default();
+            let message = format!(
+                "Technique executable '{program}' is not installed; configure MARTYRDOM_TECHNIQUE_BIN_DIR or build the bundled technique release binary"
+            );
+            self.remove_technique_stage_root(source, technique);
+            self.finish_technique(technique, "skipped", "runner-unavailable", &message, None);
+            aggregate.warnings = 1;
+            aggregate.message = message;
+            return aggregate;
+        };
+
+        // Probe PhotoRec backend availability BEFORE staging gigabytes of unallocated
+        // ranges to disk. Matches `martyrdom-photorec-carver`'s exact lookup order:
+        // configured `backendExecutable`, beside-worker `photorec`/`photorec_win.exe`
+        // (or `photorec/` subdir), or Unix `/usr/bin/photorec` / `/usr/local/bin/photorec`.
+        let photorec_configured = self
+            .technique_start_config(technique, None)
+            .ok()
+            .and_then(|cfg| {
+                cfg.values
+                    .get("backendExecutable")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| !s.trim().is_empty())
+            })
+            .unwrap_or(false);
+        let photorec_local = executable.parent().is_some_and(|dir| {
+            let names = if cfg!(windows) {
+                ["photorec_win.exe", "photorec.exe"]
+            } else {
+                ["photorec", "photorec_win.exe"]
+            };
+            names.iter().any(|name| {
+                dir.join(name).is_file() || dir.join("photorec").join(name).is_file()
+            })
+        });
+        let photorec_system = cfg!(unix)
+            && (Path::new("/usr/bin/photorec").is_file()
+                || Path::new("/usr/local/bin/photorec").is_file());
+        if !photorec_configured && !photorec_local && !photorec_system {
+            let message = "Skipped: PhotoRec native executable was not found; configure backendExecutable or install PhotoRec; previous findings retained".to_owned();
+            self.remove_technique_stage_root(source, technique);
+            self.finish_technique(
+                technique,
+                "skipped",
+                "backend-unavailable",
+                &message,
+                None,
+            );
+            aggregate.message = message;
+            return aggregate;
+        }
+
         let ranges = match self
             .image_content
             .contiguous_unallocated_ranges(&source.case_id, source)
@@ -4693,24 +4752,6 @@ impl IngestService {
             aggregate.message = message;
             return aggregate;
         }
-
-        let Some(executable) = self.resolve_technique_executable(&technique.definition) else {
-            let program = technique
-                .definition
-                .manifest
-                .executable
-                .first()
-                .cloned()
-                .unwrap_or_default();
-            let message = format!(
-                "Technique executable '{program}' is not installed; configure MARTYRDOM_TECHNIQUE_BIN_DIR or build the bundled technique release binary"
-            );
-            self.remove_technique_stage_root(source, technique);
-            self.finish_technique(technique, "skipped", "runner-unavailable", &message, None);
-            aggregate.warnings = 1;
-            aggregate.message = message;
-            return aggregate;
-        };
 
         let enumerated = ranges.len() as u64;
         let byte_limit =
