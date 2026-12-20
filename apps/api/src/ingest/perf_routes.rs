@@ -662,7 +662,7 @@ impl AsyncArtifactSink {
         coalesce_rows: usize,
         coalesce_age: Duration,
     ) -> Self {
-        let (sender, receiver) = mpsc::sync_channel::<SinkMessage>(256);
+        let (sender, receiver) = mpsc::sync_channel::<SinkMessage>(64);
         let handle = thread::Builder::new()
             .name("async-duckdb-sink".into())
             .spawn(move || -> AppResult<HashMap<String, String>> {
@@ -2595,6 +2595,20 @@ impl IngestService {
                     t.run.status = "complete".into();
                     t.run.completed_at = Some(completed_at.clone());
                     self.persist_technique(t);
+                }
+                let cleanup_pairs: Vec<(String, String)> = healthy
+                    .iter()
+                    .map(|(_, tid, _, run_id)| (tid.clone(), run_id.clone()))
+                    .collect();
+                if let Err(err) = self.analytics.prune_superseded_runs_for_techniques(
+                    &source.case_id,
+                    &source.id,
+                    &cleanup_pairs,
+                ) {
+                    tracing::warn!(
+                        error = %err,
+                        "could not prune superseded artifact rows after bulk promotion"
+                    );
                 }
             }
             Err(err) => {

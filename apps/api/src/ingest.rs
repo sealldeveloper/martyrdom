@@ -17360,6 +17360,19 @@ impl IngestService {
         technique.run.completed_at = technique.job.completed_at.clone();
         let _ = self.control.clear_completed_inputs(&technique.run.id);
         self.persist_technique(technique);
+        if technique.run.status == "complete" {
+            let _ = self.analytics.prune_superseded_runs_for_techniques(
+                &technique.run.case_id,
+                &technique.run.data_source_id,
+                &[(technique.run.technique_id.clone(), technique.run.id.clone())],
+            );
+        } else if matches!(technique.run.status.as_str(), "failed" | "cancelled") {
+            let _ = self.analytics.prune_failed_run_artifacts(
+                &technique.run.case_id,
+                &technique.run.data_source_id,
+                &technique.run.id,
+            );
+        }
     }
 
     fn flush_file_batch(

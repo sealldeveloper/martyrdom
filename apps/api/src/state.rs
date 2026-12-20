@@ -85,6 +85,20 @@ impl AppState {
             }
         }
         sqlite_control.interrupt_non_resumable_orphaned_jobs(&keep_parent_ids)?;
+        let active_run_ids: HashSet<String> = resumable_jobs
+            .iter()
+            .flat_map(|item| item.runs.iter())
+            .filter(|run| {
+                !matches!(
+                    run.status.as_str(),
+                    "complete" | "failed" | "skipped" | "cancelled"
+                )
+            })
+            .map(|run| run.id.clone())
+            .collect();
+        // Reclaim orphaned technique staging directories before DuckDB
+        // pruning/compaction so low-space volumes have headroom for compaction.
+        cleanup_orphaned_technique_staging(&config.data_dir, &active_run_ids);
         let mut durable_module_runs = Vec::new();
         let mut durable_sources = Vec::new();
         for case in control.list_cases()? {
@@ -94,6 +108,8 @@ impl AppState {
             }
         }
         analytics.reconcile_artifact_runs(&durable_module_runs)?;
+        let pruned_dead_rows = analytics.prune_dead_artifact_runs(&active_run_ids)?;
+        let _ = analytics.compact_if_bloated(pruned_dead_rows)?;
         // One grouped analytics scan avoids reopening DuckDB and recounting
         // artifacts separately for every source in a multi-source case.
         let current_counts = if durable_sources.len() > 1 {
@@ -551,4 +567,109 @@ fn reconcile_file_batch_outbox(
         }
     }
     Ok(())
+}
+
+fn is_ulid_like(name: &str) -> bool {
+    name.len() == 26 && name.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// Removes orphaned ephemeral staging directories left inside
+/// `<data_dir>/cases/*/sources/*/techniques/` by previous crashed or killed
+/// sessions. Never touches `derived/` or non-staging files.
+fn cleanup_orphaned_technique_staging(
+    data_dir: &Path,
+    active_run_ids: &HashSet<String>,
+) -> usize {
+    let cases_dir = data_dir.join("cases");
+    let Ok(case_entries) = std::fs::read_dir(&cases_dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for case_entry in case_entries.flatten() {
+        let sources_dir = case_entry.path().join("sources");
+        let Ok(source_entries) = std::fs::read_dir(&sources_dir) else {
+            continue;
+        };
+        for source_entry in source_entries.flatten() {
+            let techniques_dir = source_entry.path().join("techniques");
+            let Ok(stage_entries) = std::fs::read_dir(&techniques_dir) else {
+                continue;
+            };
+            for stage_entry in stage_entries.flatten() {
+                let Ok(file_type) = stage_entry.file_type() else {
+                    continue;
+                };
+                if !file_type.is_dir() || file_type.is_symlink() {
+                    continue;
+                }
+                let name = stage_entry.file_name();
+                let Some(name_str) = name.to_str() else {
+                    continue;
+                };
+                let should_remove = name_str.starts_with("shared-stream-")
+                    || name_str == "favicon-preview"
+                    || (is_ulid_like(name_str) && !active_run_ids.contains(name_str));
+                if !should_remove {
+                    continue;
+                }
+                match std::fs::remove_dir_all(stage_entry.path()) {
+                    Ok(()) => removed += 1,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            path = %stage_entry.path().display(),
+                            error = %err,
+                            "could not remove orphaned technique staging directory"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if removed > 0 {
+        tracing::info!(
+            removed_dirs = removed,
+            "cleaned orphaned technique staging directories on startup"
+        );
+    }
+    removed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_orphaned_technique_staging_preserves_active_and_derived() {
+        let dir = tempfile::tempdir().unwrap();
+        let source_root = dir.path().join("cases/CASE1/sources/SRC1");
+        let derived = source_root.join("derived/file1");
+        let tech_root = source_root.join("techniques");
+        let active_run = "01MA9NJHKFCMV4SWXTSVFRQMS7";
+        let dead_run = "01MA5G8HYB1RG6HNXG2MRST7D4";
+        let shared = tech_root.join("shared-stream-01MA8VTMZC0S6M48VGP042ZAYX");
+        let favicon = tech_root.join("favicon-preview/abc123");
+        let custom_keep = tech_root.join("custom-non-ulid");
+
+        std::fs::create_dir_all(&derived).unwrap();
+        std::fs::write(derived.join("extracted.bin"), b"keep").unwrap();
+        std::fs::create_dir_all(tech_root.join(active_run)).unwrap();
+        std::fs::create_dir_all(tech_root.join(dead_run)).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("chunk.bin"), b"stale").unwrap();
+        std::fs::create_dir_all(&favicon).unwrap();
+        std::fs::create_dir_all(&custom_keep).unwrap();
+
+        let mut active = HashSet::new();
+        active.insert(active_run.to_string());
+
+        let removed = cleanup_orphaned_technique_staging(dir.path(), &active);
+        assert_eq!(removed, 3);
+        assert!(derived.join("extracted.bin").exists());
+        assert!(tech_root.join(active_run).exists());
+        assert!(custom_keep.exists());
+        assert!(!tech_root.join(dead_run).exists());
+        assert!(!shared.exists());
+        assert!(!tech_root.join("favicon-preview").exists());
+    }
 }

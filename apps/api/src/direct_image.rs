@@ -35,9 +35,9 @@ use crate::error::{AppError, AppResult};
 const EVF_SIGNATURE: [u8; 8] = [0x45, 0x56, 0x46, 0x09, 0x0d, 0x0a, 0xff, 0x00];
 const EWF_HEADER_LEN: u64 = 13;
 const EWF_SECTION_HEADER_LEN: u64 = 76;
-const MAX_CACHED_IMAGES: usize = 4;
+const MAX_CACHED_IMAGES: usize = 2;
 const CHUNK_CACHE_SHARDS: usize = 16;
-const CHUNK_CACHE_ENTRIES_PER_SHARD: usize = 1024; // 16 * 1024 * 32 KiB = 512 MiB max per E01 image
+const CHUNK_CACHE_ENTRIES_PER_SHARD: usize = 512; // 16 * 512 * 32 KiB = 256 MiB max per E01 image
 const STREAM_BUF_BYTES: usize = 256 * 1024;
 
 const NTFS_ATTR_ATTRIBUTE_LIST: u32 = 0x20;

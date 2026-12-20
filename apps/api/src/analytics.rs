@@ -325,6 +325,44 @@ pub trait AnalyticsStore: Send + Sync {
         let _ = (case_id, source_id, module_run_id, keep_file_ids);
         Ok(0)
     }
+    /// Removes permanently dead (`is_current = FALSE`) artifact rows whose
+    /// `module_run_id` is not in `active_run_ids` (e.g. superseded, failed,
+    /// cancelled, or interrupted non-resumable runs). Safe to call after
+    /// `reconcile_artifact_runs` on startup.
+    fn prune_dead_artifact_runs(
+        &self,
+        _active_run_ids: &std::collections::HashSet<String>,
+    ) -> AppResult<u64> {
+        Ok(0)
+    }
+    /// Removes older superseded (`is_current = FALSE`) artifact rows for
+    /// techniques whose newly promoted runs have already been durably marked
+    /// `complete` in the control store.
+    fn prune_superseded_runs_for_techniques(
+        &self,
+        _case_id: &str,
+        _source_id: &str,
+        _promoted_runs: &[(String, String)],
+    ) -> AppResult<u64> {
+        Ok(0)
+    }
+    /// Removes uncommitted (`is_current = FALSE`) artifact rows left behind by
+    /// a failed or cancelled module run after the control store has recorded
+    /// its terminal status.
+    fn prune_failed_run_artifacts(
+        &self,
+        _case_id: &str,
+        _source_id: &str,
+        _module_run_id: &str,
+    ) -> AppResult<u64> {
+        Ok(0)
+    }
+    /// Physically compacts `analytics.duckdb` via `COPY FROM DATABASE` when
+    /// the on-disk file is substantially larger than its live rows (for
+    /// example after pruning millions of superseded artifact rows).
+    fn compact_if_bloated(&self, _pruned_rows: u64) -> AppResult<bool> {
+        Ok(false)
+    }
     /// Rebuilds current-result pointers from durable successful module-run
     /// history. Used at startup for migrations and crash reconciliation.
     fn reconcile_artifact_runs(&self, runs: &[ModuleRunRecord]) -> AppResult<()>;
@@ -712,6 +750,59 @@ impl DuckDbAnalyticsStore {
         Ok(generation)
     }
 
+    fn build_duckdb_config(&self, memory_limit_override: Option<&str>) -> duckdb::Result<duckdb::Config> {
+        let memory_limit = memory_limit_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("1536MB");
+        let default_threads = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 8) as i64)
+            .unwrap_or(4);
+        let threads = std::env::var("MARTYRDOM_DUCKDB_THREADS")
+            .ok()
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .filter(|&n| (1..=64).contains(&n))
+            .unwrap_or(default_threads);
+        // Cap DuckDB's buffer pool and thread arenas so large databases never
+        // exhaust host virtual commit (DuckDB defaults to 80% of RAM and one
+        // thread per logical CPU). Keep checkpoint_threshold at 128MB (8x the
+        // 16MB default) to avoid checkpoint thrash while bounding WAL growth.
+        let mut config = duckdb::Config::default()
+            .max_memory(memory_limit)?
+            .threads(threads)?
+            .with("preserve_insertion_order", "false")?
+            .with("checkpoint_threshold", "128MB")?;
+        if let Some(parent) = self.path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let temp_dir = parent.join("duckdb-temp");
+            if std::fs::create_dir_all(&temp_dir).is_ok()
+                && let Some(temp_str) = temp_dir.to_str()
+            {
+                config = config.with("temp_directory", temp_str)?;
+            }
+        }
+        Ok(config)
+    }
+
+    fn backup_path(&self) -> PathBuf {
+        let mut os = self.path.as_os_str().to_os_string();
+        os.push(".bak");
+        PathBuf::from(os)
+    }
+
+    fn compact_tmp_path(&self) -> PathBuf {
+        let mut os = self.path.as_os_str().to_os_string();
+        os.push(".compact.tmp");
+        PathBuf::from(os)
+    }
+
+    fn wal_path_for(path: &Path) -> PathBuf {
+        let mut os = path.as_os_str().to_os_string();
+        os.push(".wal");
+        PathBuf::from(os)
+    }
+
     fn connect(&self) -> AppResult<Connection> {
         let mut anchor = self
             .anchor
@@ -721,11 +812,33 @@ impl DuckDbAnalyticsStore {
             if let Some(parent) = self.path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let conn = Connection::open(&self.path)?;
-            // Raise DuckDB WAL auto-checkpoint threshold from the tiny 16 MB default
-            // so bulk streaming ingestion does not stall on full-database checkpoints
-            // every ~15k artifact rows.
-            let _ = conn.execute_batch("SET checkpoint_threshold='512MB';");
+            // Recover from an interrupted compaction swap where the original
+            // file was moved to `.bak` right before moving the compacted file in.
+            let backup = self.backup_path();
+            if !self.path.exists() && backup.exists() {
+                tracing::warn!(
+                    backup = %backup.display(),
+                    target = %self.path.display(),
+                    "restoring analytics database from interrupted compaction backup"
+                );
+                std::fs::rename(&backup, &self.path)?;
+            }
+            let env_limit = std::env::var("MARTYRDOM_DUCKDB_MEMORY_LIMIT").ok();
+            let conn = match self
+                .build_duckdb_config(env_limit.as_deref())
+                .and_then(|cfg| Connection::open_with_flags(&self.path, cfg))
+            {
+                Ok(conn) => conn,
+                Err(err) if env_limit.is_some() => {
+                    tracing::warn!(
+                        error = %err,
+                        "invalid MARTYRDOM_DUCKDB_MEMORY_LIMIT; falling back to default DuckDB config"
+                    );
+                    let cfg = self.build_duckdb_config(None)?;
+                    Connection::open_with_flags(&self.path, cfg)?
+                }
+                Err(err) => return Err(err.into()),
+            };
             *anchor = Some(conn);
         }
         // try_clone opens a separate DuckDB connection to the already-open
@@ -735,6 +848,135 @@ impl DuckDbAnalyticsStore {
             .as_ref()
             .expect("anchor initialized above")
             .try_clone()?)
+    }
+
+    pub(crate) fn compact_if_bloated_with_threshold(
+        &self,
+        min_file_bytes: u64,
+        pruned_rows: u64,
+    ) -> AppResult<bool> {
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| AppError::Internal("analytics writer lock poisoned".into()))?;
+        let compact_path = self.compact_tmp_path();
+        let compact_wal = Self::wal_path_for(&compact_path);
+        let _ = std::fs::remove_file(&compact_path);
+        let _ = std::fs::remove_file(&compact_wal);
+
+        let Ok(meta) = std::fs::metadata(&self.path) else {
+            return Ok(false);
+        };
+        if meta.len() < min_file_bytes {
+            return Ok(false);
+        }
+
+        let (file_bytes, compact_bytes) = {
+            let connection = self.connect()?;
+            let _ = connection.execute_batch("CHECKPOINT;");
+            let Ok(post_ckpt_meta) = std::fs::metadata(&self.path) else {
+                return Ok(false);
+            };
+            let file_bytes = post_ckpt_meta.len();
+            if file_bytes < min_file_bytes {
+                return Ok(false);
+            }
+            let live_rows: u64 = connection
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM files) \
+                          + (SELECT COUNT(*) FROM artifacts) \
+                          + (SELECT COUNT(*) FROM derived_relationships)",
+                    [],
+                    |row| Ok(row.get::<_, i64>(0)?.max(0) as u64),
+                )
+                .unwrap_or(0);
+            let expected_max_bytes = live_rows
+                .saturating_mul(2048)
+                .saturating_add(min_file_bytes / 2);
+            let should_compact = file_bytes > expected_max_bytes
+                || (pruned_rows > 100_000 && pruned_rows.saturating_mul(2) >= live_rows.max(1));
+            if !should_compact {
+                return Ok(false);
+            }
+            let src_db = self.cached_database(&connection)?.to_owned();
+            let escaped_compact = compact_path.to_string_lossy().replace('\'', "''");
+            let copy_sql = format!(
+                "ATTACH '{escaped_compact}' AS __martyrdom_compact; \
+                 COPY FROM DATABASE \"{src_db}\" TO __martyrdom_compact; \
+                 CHECKPOINT __martyrdom_compact; \
+                 DETACH __martyrdom_compact;"
+            );
+            if let Err(err) = connection.execute_batch(&copy_sql) {
+                let _ = connection.execute_batch("DETACH IF EXISTS __martyrdom_compact;");
+                let _ = std::fs::remove_file(&compact_path);
+                let _ = std::fs::remove_file(&compact_wal);
+                tracing::warn!(
+                    error = %err,
+                    file_bytes,
+                    "analytics database compaction skipped; keeping existing database"
+                );
+                return Ok(false);
+            }
+            let compact_bytes = std::fs::metadata(&compact_path)
+                .map(|m| m.len())
+                .unwrap_or(file_bytes);
+            if compact_bytes.saturating_mul(10) >= file_bytes.saturating_mul(9) {
+                let _ = std::fs::remove_file(&compact_path);
+                let _ = std::fs::remove_file(&compact_wal);
+                return Ok(false);
+            }
+            (file_bytes, compact_bytes)
+        };
+
+        // Close the anchor connection so DuckDB releases the database file handle
+        // before swapping on Windows.
+        {
+            let mut anchor = self
+                .anchor
+                .lock()
+                .map_err(|_| AppError::Internal("analytics connection lock poisoned".into()))?;
+            *anchor = None;
+        }
+
+        let backup_path = self.backup_path();
+        let wal_path = Self::wal_path_for(&self.path);
+        let _ = std::fs::remove_file(&backup_path);
+        if let Err(err) = std::fs::rename(&self.path, &backup_path) {
+            let _ = std::fs::remove_file(&compact_path);
+            let _ = std::fs::remove_file(&compact_wal);
+            tracing::warn!(
+                error = %err,
+                "could not move analytics database aside for compaction; keeping existing database"
+            );
+            return Ok(false);
+        }
+        let _ = std::fs::remove_file(&wal_path);
+        if let Err(err) = std::fs::rename(&compact_path, &self.path) {
+            let _ = std::fs::rename(&backup_path, &self.path);
+            let _ = std::fs::remove_file(&compact_path);
+            let _ = std::fs::remove_file(&compact_wal);
+            tracing::warn!(
+                error = %err,
+                "could not install compacted analytics database; restored original"
+            );
+            return Ok(false);
+        }
+        let _ = std::fs::remove_file(&compact_wal);
+
+        // Verify the compacted database reopens cleanly before deleting backup.
+        if let Err(err) = self.connect() {
+            let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::rename(&backup_path, &self.path);
+            return Err(err);
+        }
+        let _ = std::fs::remove_file(&backup_path);
+        tracing::info!(
+            before_mb = file_bytes / (1024 * 1024),
+            after_mb = compact_bytes / (1024 * 1024),
+            saved_mb = file_bytes.saturating_sub(compact_bytes) / (1024 * 1024),
+            "compacted bloated analytics.duckdb"
+        );
+        Ok(true)
     }
 
     fn cached_database(&self, connection: &Connection) -> AppResult<&str> {
@@ -1971,6 +2213,148 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                 Err(error)
             }
         }
+    }
+
+    fn prune_dead_artifact_runs(
+        &self,
+        active_run_ids: &std::collections::HashSet<String>,
+    ) -> AppResult<u64> {
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| AppError::Internal("analytics writer lock poisoned".into()))?;
+        let connection = self.connect()?;
+        let dead_candidates: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM artifacts WHERE COALESCE(is_current, FALSE) = FALSE",
+            [],
+            |row| row.get(0),
+        )?;
+        if dead_candidates <= 0 {
+            return Ok(0);
+        }
+        connection.execute_batch("BEGIN TRANSACTION")?;
+        let result = (|| -> AppResult<u64> {
+            let deleted = if active_run_ids.is_empty() {
+                connection.execute(
+                    "DELETE FROM artifacts WHERE COALESCE(is_current, FALSE) = FALSE",
+                    [],
+                )?
+            } else {
+                connection.execute_batch(
+                    "CREATE TEMP TABLE active_artifact_runs (module_run_id VARCHAR)",
+                )?;
+                {
+                    let mut appender = connection.appender("active_artifact_runs")?;
+                    for run_id in active_run_ids {
+                        appender.append_row(params![run_id])?;
+                    }
+                    appender.flush()?;
+                }
+                let deleted = connection.execute(
+                    "DELETE FROM artifacts \
+                     WHERE COALESCE(is_current, FALSE) = FALSE \
+                       AND (module_run_id IS NULL \
+                            OR module_run_id NOT IN (SELECT module_run_id FROM active_artifact_runs))",
+                    [],
+                )?;
+                let _ = connection.execute_batch("DROP TABLE active_artifact_runs");
+                deleted
+            };
+            Ok(deleted as u64)
+        })();
+        match result {
+            Ok(deleted) => {
+                connection.execute_batch("COMMIT")?;
+                if deleted > 0 {
+                    let _ = connection.execute_batch("CHECKPOINT;");
+                    tracing::info!(
+                        pruned_rows = deleted,
+                        "pruned dead non-current artifact rows on startup"
+                    );
+                }
+                Ok(deleted)
+            }
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
+    }
+
+    fn prune_superseded_runs_for_techniques(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        promoted_runs: &[(String, String)],
+    ) -> AppResult<u64> {
+        if promoted_runs.is_empty() {
+            return Ok(0);
+        }
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| AppError::Internal("analytics writer lock poisoned".into()))?;
+        let connection = self.connect()?;
+        connection.execute_batch("BEGIN TRANSACTION")?;
+        let result = (|| -> AppResult<u64> {
+            connection.execute_batch(
+                "CREATE TEMP TABLE promoted_cleanup_runs (technique_id VARCHAR, module_run_id VARCHAR)",
+            )?;
+            {
+                let mut appender = connection.appender("promoted_cleanup_runs")?;
+                for (technique_id, module_run_id) in promoted_runs {
+                    appender.append_row(params![technique_id, module_run_id])?;
+                }
+                appender.flush()?;
+            }
+            let deleted = connection.execute(
+                "DELETE FROM artifacts \
+                 WHERE case_id = ? AND data_source_id = ? \
+                   AND COALESCE(is_current, FALSE) = FALSE \
+                   AND EXISTS ( \
+                       SELECT 1 FROM promoted_cleanup_runs p \
+                       WHERE p.technique_id = COALESCE(artifacts.technique_id, artifacts.parser_id) \
+                         AND (artifacts.module_run_id IS NULL OR artifacts.module_run_id < p.module_run_id) \
+                   )",
+                params![case_id, source_id],
+            )?;
+            let _ = connection.execute_batch("DROP TABLE promoted_cleanup_runs");
+            Ok(deleted as u64)
+        })();
+        match result {
+            Ok(deleted) => {
+                connection.execute_batch("COMMIT")?;
+                Ok(deleted)
+            }
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
+    }
+
+    fn prune_failed_run_artifacts(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        module_run_id: &str,
+    ) -> AppResult<u64> {
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| AppError::Internal("analytics writer lock poisoned".into()))?;
+        let connection = self.connect()?;
+        let deleted = connection.execute(
+            "DELETE FROM artifacts \
+             WHERE case_id = ? AND data_source_id = ? AND module_run_id = ? \
+               AND COALESCE(is_current, FALSE) = FALSE",
+            params![case_id, source_id, module_run_id],
+        )?;
+        Ok(deleted as u64)
+    }
+
+    fn compact_if_bloated(&self, pruned_rows: u64) -> AppResult<bool> {
+        self.compact_if_bloated_with_threshold(512 * 1024 * 1024, pruned_rows)
     }
 
     fn reconcile_artifact_runs(&self, runs: &[ModuleRunRecord]) -> AppResult<()> {
@@ -11563,5 +11947,267 @@ mod tests {
         assert_eq!(replay_commits[0].rows, 0);
         assert!(!replay_commits[1].duplicate);
         assert_eq!(replay_commits[1].rows, 1);
+    }
+
+    #[test]
+    fn duckdb_config_prune_and_compaction_preserve_live_data_and_shrink_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("analytics.duckdb");
+        let store = DuckDbAnalyticsStore::new(&db_path);
+        store.initialize().unwrap();
+
+        // Verify DuckDB config settings are applied on connect.
+        {
+            let conn = store.connect().unwrap();
+            let preserve_order: String = conn
+                .query_row(
+                    "SELECT value FROM duckdb_settings() WHERE name = 'preserve_insertion_order'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(preserve_order.to_ascii_lowercase(), "false");
+            let temp_dir: String = conn
+                .query_row(
+                    "SELECT value FROM duckdb_settings() WHERE name = 'temp_directory'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(temp_dir.contains("duckdb-temp"), "temp_directory={temp_dir}");
+        }
+
+        // Seed a file row + several superseded/dead artifact runs + one live run + one resuming run.
+        store
+            .append_file_batch(&FileBatch {
+                case_id: "CASE1".into(),
+                source_id: "SRC1".into(),
+                batch_sequence: 1,
+                rows: vec![FileRecord {
+                    id: "F1".into(),
+                    case_id: "CASE1".into(),
+                    data_source_id: "SRC1".into(),
+                    parent_id: None,
+                    name: "sample.bin".into(),
+                    path: "/sample.bin".into(),
+                    extension: "bin".into(),
+                    mime_type: "application/octet-stream".into(),
+                    acquisition_mime_type: "application/octet-stream".into(),
+                    size: Some(128),
+                    modified_at: None,
+                    created_at: None,
+                    accessed_at: None,
+                    hash: None,
+                    kind: "file".into(),
+                    allocation: "allocated".into(),
+                    artifact_count: 0,
+                    tags: vec![],
+                    owner: None,
+                    permissions: None,
+                    preview_text: None,
+                    detected_mime_type: None,
+                    detected_mime_confidence: None,
+                    detected_mime_parser: None,
+                    detected_mime_version: None,
+                    content_path: None,
+                    derivation_depth: 0,
+                    content_sha256: None,
+                    ancestry_hashes: vec![],
+                }],
+            })
+            .unwrap();
+
+        let make_blob = |seed: u64| -> String {
+            let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1);
+            let mut out = String::with_capacity(4096);
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            for _ in 0..256 {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                for shift in (0..64).step_by(4) {
+                    out.push(HEX[((s >> shift) & 0xf) as usize] as char);
+                }
+            }
+            out
+        };
+        let mk_row = |id: &str, tech: &str, seed: u64| {
+            let blob = make_blob(seed);
+            ArtifactRecord {
+                id: id.into(),
+                case_id: "CASE1".into(),
+                data_source_id: "SRC1".into(),
+                file_id: Some("F1".into()),
+                artifact_type: "test.item".into(),
+                title: id.into(),
+                value: blob.clone(),
+                source: "/sample.bin".into(),
+                timestamp: None,
+                domain: None,
+                details: serde_json::json!({"blob": blob}),
+                parser_id: tech.into(),
+                parser_version: "1.0.0".into(),
+                provenance: serde_json::json!({}),
+            }
+        };
+
+        // Write 1,500 incompressible rows across dead/superseded runs so the DB grows > 10 MB.
+        let mut seq = 10u64;
+        for run_idx in 0..3u64 {
+            let run_id = format!("01MA000000000000000000000{run_idx}");
+            let rows: Vec<_> = (0..500u64)
+                .map(|i| {
+                    mk_row(
+                        &format!("DEAD_{run_idx}_{i}"),
+                        "org.martyrdom.alpha",
+                        run_idx * 10_000 + i,
+                    )
+                })
+                .collect();
+            store
+                .append_mixed_artifact_batches(&[ArtifactBatch {
+                    case_id: "CASE1".into(),
+                    source_id: "SRC1".into(),
+                    rows,
+                    batch_sequence: seq,
+                    module_run_id: Some(run_id.clone()),
+                    technique_id: Some("org.martyrdom.alpha".into()),
+                }])
+                .unwrap();
+            seq += 1;
+            store
+                .promote_artifact_runs_bulk(
+                    "CASE1",
+                    "SRC1",
+                    &[("org.martyrdom.alpha".into(), "1.0.0".into(), run_id)],
+                )
+                .unwrap();
+        }
+        // Final current run with 2 small rows.
+        let live_run = "01MA0000000000000000000009";
+        store
+            .append_mixed_artifact_batches(&[ArtifactBatch {
+                case_id: "CASE1".into(),
+                source_id: "SRC1".into(),
+                rows: vec![
+                    mk_row("LIVE_1", "org.martyrdom.alpha", 900_001),
+                    mk_row("LIVE_2", "org.martyrdom.alpha", 900_002),
+                ],
+                batch_sequence: seq,
+                module_run_id: Some(live_run.into()),
+                technique_id: Some("org.martyrdom.alpha".into()),
+            }])
+            .unwrap();
+        seq += 1;
+        store
+            .promote_artifact_runs_bulk(
+                "CASE1",
+                "SRC1",
+                &[("org.martyrdom.alpha".into(), "1.0.0".into(), live_run.into())],
+            )
+            .unwrap();
+        // Resuming in-flight run (must survive prune_dead_artifact_runs!).
+        let active_run = "01MA0000000000000000000010";
+        store
+            .append_mixed_artifact_batches(&[ArtifactBatch {
+                case_id: "CASE1".into(),
+                source_id: "SRC1".into(),
+                rows: vec![mk_row("RESUMING_1", "org.martyrdom.beta", 900_003)],
+                batch_sequence: seq,
+                module_run_id: Some(active_run.into()),
+                technique_id: Some("org.martyrdom.beta".into()),
+            }])
+            .unwrap();
+        seq += 1;
+        // Failed run (removed by prune_failed_run_artifacts).
+        let failed_run = "01MA0000000000000000000011";
+        store
+            .append_mixed_artifact_batches(&[ArtifactBatch {
+                case_id: "CASE1".into(),
+                source_id: "SRC1".into(),
+                rows: vec![mk_row("FAILED_1", "org.martyrdom.gamma", 900_004)],
+                batch_sequence: seq,
+                module_run_id: Some(failed_run.into()),
+                technique_id: Some("org.martyrdom.gamma".into()),
+            }])
+            .unwrap();
+        store.connect().unwrap().execute_batch("CHECKPOINT;").unwrap();
+        let before_bytes = std::fs::metadata(&db_path).unwrap().len();
+
+        let failed_pruned = store
+            .prune_failed_run_artifacts("CASE1", "SRC1", failed_run)
+            .unwrap();
+        assert_eq!(failed_pruned, 1);
+
+        let mut active = std::collections::HashSet::new();
+        active.insert(active_run.to_string());
+        let pruned = store.prune_dead_artifact_runs(&active).unwrap();
+        assert_eq!(pruned, 1500);
+
+        // Compact with a low test threshold so the test verifies real compaction + file shrink.
+        let compacted = store
+            .compact_if_bloated_with_threshold(128 * 1024, pruned)
+            .unwrap();
+        assert!(compacted, "expected bloated test DB ({before_bytes} bytes) to compact");
+        let after_bytes = std::fs::metadata(&db_path).unwrap().len();
+        assert!(
+            after_bytes < before_bytes / 2,
+            "expected compacted DB ({after_bytes}) < half of original ({before_bytes})"
+        );
+        assert!(!store.backup_path().exists());
+        assert!(!store.compact_tmp_path().exists());
+
+        // Verify all live + active rows, files, current_artifact_runs, and PK/indexes survive.
+        assert_eq!(store.current_artifact_count("CASE1", "SRC1").unwrap(), 2);
+        let conn = store.connect().unwrap();
+        let total_artifacts: i64 = conn
+            .query_row("SELECT COUNT(*) FROM artifacts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total_artifacts, 3, "2 live + 1 active resuming row");
+        let total_files: i64 = conn
+            .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total_files, 1);
+        let current_runs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM current_artifact_runs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(current_runs, 1);
+        // Re-running initialize() and inserting a duplicate PK must still work/enforce PK.
+        drop(conn);
+        store.initialize().unwrap();
+        let dup = store
+            .connect()
+            .unwrap()
+            .execute("INSERT INTO analytics_meta(key,value) VALUES('generation','dup')", []);
+        assert!(dup.is_err(), "PRIMARY KEY constraint must survive compaction");
+
+        // Verify prune_superseded_runs_for_techniques cleans older non-current rows after promotion.
+        let next_run = "01MA0000000000000000000012";
+        store
+            .append_mixed_artifact_batches(&[ArtifactBatch {
+                case_id: "CASE1".into(),
+                source_id: "SRC1".into(),
+                rows: vec![mk_row("LIVE_3", "org.martyrdom.alpha", 900_005)],
+                batch_sequence: seq + 1,
+                module_run_id: Some(next_run.into()),
+                technique_id: Some("org.martyrdom.alpha".into()),
+            }])
+            .unwrap();
+        store
+            .promote_artifact_runs_bulk(
+                "CASE1",
+                "SRC1",
+                &[("org.martyrdom.alpha".into(), "1.0.0".into(), next_run.into())],
+            )
+            .unwrap();
+        let superseded = store
+            .prune_superseded_runs_for_techniques(
+                "CASE1",
+                "SRC1",
+                &[("org.martyrdom.alpha".into(), next_run.into())],
+            )
+            .unwrap();
+        assert_eq!(superseded, 2);
+        assert_eq!(store.current_artifact_count("CASE1", "SRC1").unwrap(), 1);
     }
 }
