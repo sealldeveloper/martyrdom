@@ -117,7 +117,7 @@ impl Navigation {
         match tab {
             Files | Explorer => p.files,
             Artifacts => p.artifacts,
-            Cypher => p.files || p.artifacts,
+            Cypher | Compare => p.files || p.artifacts,
             Browser => p.browser,
             Accounts => p.accounts,
             Registry => p.registry,
@@ -147,6 +147,7 @@ impl Navigation {
             ResultsTab::DeletedFiles => "No deleted entries indexed in this scope.",
             ResultsTab::Artifacts => "No artifacts indexed here yet. Check analysis coverage.",
             ResultsTab::Cypher => "No indexed files or artifacts available to query in this scope.",
+            ResultsTab::Compare => "Add indexed data sources to compare files and artifacts.",
             _ => "No files indexed in this scope.",
         }
     }

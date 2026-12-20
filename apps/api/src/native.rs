@@ -766,6 +766,16 @@ impl NativeCore {
             .run_cypher_query(case_id, data_source_id, query)
     }
 
+    pub fn compare_sources(
+        &self,
+        case_id: &str,
+        query: &crate::compare::SourceComparisonQuery,
+    ) -> AppResult<crate::compare::SourceComparisonResult> {
+        let _lease = self.index_read_lease(case_id, None)?;
+        self.get_case(case_id)?;
+        self.state.analytics.compare_sources(case_id, query)
+    }
+
     pub fn list_files(&self, case_id: &str, query: FileQuery) -> AppResult<Page<FileRecord>> {
         let _lease = self.index_read_lease(case_id, query.data_source_id.as_deref())?;
         self.get_case(case_id)?;

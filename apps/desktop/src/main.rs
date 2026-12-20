@@ -12,6 +12,7 @@ mod autorun_preview;
 mod autoscroll;
 mod bmp_preflight;
 mod case_preferences;
+mod compare_view;
 mod cypher_view;
 mod deleted_files_view;
 mod directory_tree;
@@ -59,7 +60,8 @@ mod web_artifact_tree_view;
 mod wifi_preview;
 
 use artifact_facets::{ArtifactFacetsRequest, ArtifactFacetsView, ArtifactTypeSelection};
-use case_preferences::{Preferences, Selection, SourceRef, WorkspaceOptions};
+use case_preferences::{Preferences, Selection, SourceGroup, SourceRef, WorkspaceOptions};
+use compare_view::CompareView;
 use cypher_view::CypherView;
 use deleted_files_view::{DeletedFilesRequest, DeletedFilesView, FilesNavigation};
 use explorer::{ExplorerRequest, SourceExplorer};
@@ -120,6 +122,14 @@ mod source_picker;
 mod technique_selection;
 type Result<T> = std::result::Result<T, String>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum ArtifactSplitMode {
+    #[default]
+    Combined,
+    BySource,
+    ByGroup,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResultsTab {
     Files,
@@ -128,6 +138,7 @@ enum ResultsTab {
     Registry,
     Artifacts,
     Cypher,
+    Compare,
     Explorer,
     Summary,
     Accounts,
@@ -1466,6 +1477,11 @@ enum Command {
         request_id: u64,
         query: String,
     },
+    Compare {
+        case_id: String,
+        request_id: u64,
+        query: martyrdom_api::compare::SourceComparisonQuery,
+    },
     ReadRange {
         case_id: String,
         file_id: String,
@@ -1700,6 +1716,11 @@ enum Event {
         source_id: Option<String>,
         request_id: u64,
         result: Result<martyrdom_api::cypher::CypherQueryResult>,
+    },
+    Compare {
+        case_id: String,
+        request_id: u64,
+        result: Result<martyrdom_api::compare::SourceComparisonResult>,
     },
     Range {
         case_id: String,
@@ -2407,6 +2428,37 @@ fn run_core(
                 );
             }
         });
+    let (compare_tx, compare_rx) = std::sync::mpsc::sync_channel::<(
+        String,
+        u64,
+        martyrdom_api::compare::SourceComparisonQuery,
+    )>(8);
+    let latest_compare_req = Arc::new(AtomicU64::new(0));
+    let compare_latest = Arc::clone(&latest_compare_req);
+    let compare_core = core.clone();
+    let compare_replies = tx.clone();
+    let compare_repaint = ctx.clone();
+    let _compare_worker = std::thread::Builder::new()
+        .name("martyrdom-compare".into())
+        .spawn(move || {
+            for (case_id, request_id, query) in compare_rx {
+                if request_id < compare_latest.load(Ordering::Acquire) {
+                    continue;
+                }
+                let result = compare_core
+                    .compare_sources(&case_id, &query)
+                    .map_err(|e| e.to_string());
+                send_event(
+                    &compare_replies,
+                    &compare_repaint,
+                    Event::Compare {
+                        case_id,
+                        request_id,
+                        result,
+                    },
+                );
+            }
+        });
     for command in rx {
         let event = match command {
             Command::ListCases => Event::Cases(core.list_cases().map_err(|e| e.to_string())),
@@ -2778,6 +2830,32 @@ fn run_core(
                             ),
                         }
                     }
+                }
+            }
+            Command::Compare {
+                case_id,
+                request_id,
+                query,
+            } => {
+                use std::sync::mpsc::TrySendError;
+                latest_compare_req.store(request_id, Ordering::Release);
+                match compare_tx.try_send((case_id, request_id, query)) {
+                    Ok(()) => continue,
+                    Err(TrySendError::Full((case_id, request_id, _))) => Event::Compare {
+                        case_id,
+                        request_id,
+                        result: Err(
+                            "Compare queue is busy; wait for the current comparison to finish."
+                                .into(),
+                        ),
+                    },
+                    Err(TrySendError::Disconnected((case_id, request_id, _))) => Event::Compare {
+                        case_id,
+                        request_id,
+                        result: Err(
+                            "Compare worker is unavailable; restart the desktop.".into(),
+                        ),
+                    },
                 }
             }
             Command::Structured(..)
@@ -3346,6 +3424,17 @@ struct Desktop {
     applied_search: String,
     cypher_view: CypherView,
     cypher_request_id: u64,
+    compare_view: CompareView,
+    compare_request_id: u64,
+    source_paths: Vec<String>,
+    analysis_sources: Vec<String>,
+    source_groups: Vec<SourceGroup>,
+    active_source_group: Option<String>,
+    group_editor_open: bool,
+    group_editor_editing_id: Option<String>,
+    group_editor_name: String,
+    group_editor_ids: Vec<String>,
+    artifact_split: ArtifactSplitMode,
     new_case: bool,
     edit_case: Option<CaseRecord>,
     new_source: bool,
@@ -3683,6 +3772,17 @@ impl Desktop {
             applied_search: String::new(),
             cypher_view: CypherView::default(),
             cypher_request_id: 0,
+            compare_view: CompareView::default(),
+            compare_request_id: 0,
+            source_paths: Vec::new(),
+            analysis_sources: Vec::new(),
+            source_groups: Vec::new(),
+            active_source_group: None,
+            group_editor_open: false,
+            group_editor_editing_id: None,
+            group_editor_name: String::new(),
+            group_editor_ids: Vec::new(),
+            artifact_split: ArtifactSplitMode::Combined,
             new_case: false,
             edit_case: None,
             new_source: false,
@@ -4381,6 +4481,7 @@ impl Desktop {
             ResultsTab::Registry => "registry",
             ResultsTab::Artifacts => "artifacts",
             ResultsTab::Cypher => "cypher",
+            ResultsTab::Compare => "compare",
             ResultsTab::Explorer => "explorer",
             ResultsTab::Summary => "summary",
             ResultsTab::Accounts => "accounts",
@@ -4420,6 +4521,7 @@ impl Desktop {
             || !matches_bounded_text(&self.artifact_type_input, &saved.artifact_type_input)
             || !matches_bounded_text(&self.applied_artifact_type, &saved.applied_artifact_type)
             || !self.matches_source_ref(self.source_filter.as_deref(), saved.source_filter.as_ref())
+            || self.source_groups != saved.source_groups
             || !self.matches_source_ref(self.explorer.source_id(), saved.explorer_source.as_ref())
         {
             return false;
@@ -4501,6 +4603,7 @@ impl Desktop {
             .source_filter
             .as_deref()
             .and_then(|id| self.source_reference(id));
+        saved.source_groups = self.source_groups.clone();
         saved.explorer_source = view
             .explorer
             .source_id()
@@ -4771,6 +4874,7 @@ impl Desktop {
         view.tab = match saved.tab.as_str() {
             "artifacts" => ResultsTab::Artifacts,
             "cypher" | "query" => ResultsTab::Cypher,
+            "compare" => ResultsTab::Compare,
             "explorer" => ResultsTab::Explorer,
             "summary" => ResultsTab::Summary,
             "accounts" => ResultsTab::Accounts,
@@ -4808,6 +4912,8 @@ impl Desktop {
         // Never apply a saved row before the current source catalog AND a
         // freshly queried result page independently confirm its identity.
         self.pending_source_scope = saved.source_filter.clone();
+        self.source_groups = saved.source_groups;
+        self.active_source_group = None;
         self.pending_explorer_source = saved.explorer_source.clone();
         self.pending_file = saved.selected_file;
         self.pending_artifact = saved.selected_artifact;
@@ -5599,12 +5705,16 @@ impl Desktop {
             return;
         }
         if let Some(case_id) = self.active_id() {
+            let group_ids = (self.source_filter.is_none())
+                .then(|| self.active_group_source_ids())
+                .flatten();
             let mut query = FileQuery {
                 cursor,
                 page: Some(self.file_page),
                 limit: Some(self.file_page_size),
                 search: nonempty(&self.applied_search),
                 data_source_id: self.source_filter.clone(),
+                data_source_ids: group_ids,
                 kind: self.file_kind_filter.clone(),
                 allocation: self.file_allocation_filter.clone(),
                 derived: self.file_derived_filter,
@@ -5649,12 +5759,16 @@ impl Desktop {
             return;
         }
         if let Some(case_id) = self.active_id() {
+            let group_ids = (self.source_filter.is_none())
+                .then(|| self.active_group_source_ids())
+                .flatten();
             let mut query = ArtifactQuery {
                 cursor,
                 limit: Some(self.options.artifact_rows),
                 analysis_reason: self.options.high_entropy.then(|| "high_entropy".into()),
                 search: nonempty(&self.applied_search),
                 data_source_id: self.source_filter.clone(),
+                data_source_ids: group_ids,
                 artifact_type: nonempty(&self.applied_artifact_type),
                 sort_by: Some(self.artifact_sort_by.clone()),
                 sort_direction: Some(if self.artifact_desc { "desc" } else { "asc" }.into()),
@@ -6688,6 +6802,16 @@ impl Desktop {
                     }
                     self.cypher_view.apply_result(request_id, result);
                 }
+                Event::Compare {
+                    case_id,
+                    request_id,
+                    result,
+                } => {
+                    if self.active_case.as_deref() != Some(case_id.as_str()) {
+                        continue;
+                    }
+                    self.compare_view.apply_result(request_id, result);
+                }
                 Event::Structured(file, id, result) if self.content_request_id == id && self.inspector_file_id() == Some(file.as_str()) => {
                     self.content_loading = false;
                     self.document = Some(result);
@@ -7445,6 +7569,10 @@ impl Desktop {
             self.geolocation_view.clear();
             self.os_accounts_view.clear();
             self.cypher_view.reset_for_scope();
+            self.compare_view.reset_for_case();
+            self.active_source_group = None;
+            self.source_groups.clear();
+            self.artifact_split = ArtifactSplitMode::Combined;
             self.artifact_facets_view.clear();
             self.clear_source_summary();
             self.explorer.reset_for_case(case_id);
@@ -8083,6 +8211,7 @@ impl Desktop {
             return;
         }
         self.source_filter = source;
+        self.active_source_group = None;
         self.clear_scoped_pages();
         self.pending_deleted_file = None;
         self.web_artifact_tree_view.clear();
@@ -8544,11 +8673,156 @@ impl Desktop {
                         .id_salt(("source-selector", &case))
                         .default_open(failed_count > 0)
                         .show(ui, |ui| {
-                    let all = self.source_filter.is_none();
-                    let icon = Self::database_icon(if all {theme::ACCENT} else {theme::MUTED});
-                    if ui.add(egui::Button::selectable(all, (icon,"All data sources")).min_size(egui::vec2(ui.available_width(),29.)).truncate()).clicked() {
-                        self.select_scope(None);
+                    let all = self.source_filter.is_none() && self.active_source_group.is_none();
+                    let icon = Self::database_icon(if all { theme::ACCENT } else { theme::MUTED });
+                if ui
+                    .add(
+                        egui::Button::selectable(all, (icon, "All data sources"))
+                            .min_size(egui::vec2(ui.available_width(), 29.))
+                            .truncate(),
+                    )
+                    .clicked()
+                {
+                    self.select_scope(None);
+                }
+                let ready_ids: Vec<String> = self
+                    .sources
+                    .iter()
+                    .filter(|s| s.status == "ready")
+                    .map(|s| s.id.clone())
+                    .collect();
+                if self.sources.len() >= 2 {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        if ui
+                            .add(egui::Button::new(RichText::new("+ Group").small()))
+                            .on_hover_text("Group multiple images together (for example Initial vs Final drives)")
+                            .clicked()
+                        {
+                            self.group_editor_open = true;
+                            self.group_editor_editing_id = None;
+                            self.group_editor_name.clear();
+                            self.group_editor_ids.clear();
+                        }
+                        if ui
+                            .add(egui::Button::new(RichText::new("Compare").small()))
+                            .on_hover_text("Compare files and artifacts across images or source groups")
+                            .clicked()
+                        {
+                            self.explorer_tab(ResultsTab::Compare);
+                        }
+                        if ready_ids.len() >= 2
+                            && ui
+                                .add_enabled(
+                                    case_is_open && !self.analysis_busy,
+                                    egui::Button::new(RichText::new("Analyse all").small()),
+                                )
+                                .on_hover_text("Run analysis techniques across multiple ready images at once")
+                                .clicked()
+                        {
+                            self.open_multi_analysis(ready_ids.clone());
+                        }
+                    });
+                }
+                if !self.source_groups.is_empty() {
+                    let groups_snapshot = self.source_groups.clone();
+                    let mut group_to_select: Option<String> = None;
+                    let mut group_to_edit: Option<SourceGroup> = None;
+                    let mut group_to_delete: Option<String> = None;
+                    let mut group_to_compare: Option<Vec<String>> = None;
+                    for grp in &groups_snapshot {
+                        let active = self.active_source_group.as_deref() == Some(grp.id.as_str());
+                        let label = format!("{} ({})", grp.name, grp.source_ids.len());
+                        let text = RichText::new(&label).color(if active {
+                            theme::ACCENT
+                        } else {
+                            theme::TEXT
+                        });
+                        let resp = ui
+                            .add(
+                                egui::Button::selectable(active, text)
+                                    .min_size(egui::vec2(ui.available_width(), 26.))
+                                    .truncate(),
+                            )
+                            .on_hover_ui(|ui| {
+                                ui.strong(&grp.name);
+                                for sid in &grp.source_ids {
+                                    let sname = self
+                                        .sources
+                                        .iter()
+                                        .find(|s| &s.id == sid)
+                                        .map(|s| s.name.as_str())
+                                        .unwrap_or(sid.as_str());
+                                    ui.small(sname);
+                                }
+                            });
+                        if resp.clicked() {
+                            group_to_select = Some(grp.id.clone());
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button("Edit group").clicked() {
+                                group_to_edit = Some(grp.clone());
+                                ui.close();
+                            }
+                            if ui.button("Use as Compare baseline").clicked() {
+                                group_to_compare = Some(grp.source_ids.clone());
+                                ui.close();
+                            }
+                            if ready_ids.iter().any(|id| grp.source_ids.contains(id))
+                                && ui
+                                    .add_enabled(
+                                        case_is_open && !self.analysis_busy,
+                                        egui::Button::new("Analyse group"),
+                                    )
+                                    .clicked()
+                            {
+                                let targets: Vec<String> = grp
+                                    .source_ids
+                                    .iter()
+                                    .filter(|id| ready_ids.contains(id))
+                                    .cloned()
+                                    .collect();
+                                self.open_multi_analysis(targets);
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Delete group").clicked() {
+                                group_to_delete = Some(grp.id.clone());
+                                ui.close();
+                            }
+                        });
                     }
+                    if let Some(gid) = group_to_select {
+                        self.select_source_group(Some(gid));
+                    }
+                    if let Some(grp) = group_to_edit {
+                        self.group_editor_open = true;
+                        self.group_editor_editing_id = Some(grp.id);
+                        self.group_editor_name = grp.name;
+                        self.group_editor_ids = grp.source_ids;
+                    }
+                    if let Some(baseline) = group_to_compare {
+                        let target: Vec<String> = self
+                            .sources
+                            .iter()
+                            .filter(|s| !baseline.contains(&s.id))
+                            .map(|s| s.id.clone())
+                            .collect();
+                        self.compare_view.set_sides(baseline, target);
+                        self.explorer_tab(ResultsTab::Compare);
+                        let q = self.compare_view.build_query();
+                        if !q.baseline_source_ids.is_empty() && !q.target_source_ids.is_empty() {
+                            self.run_compare(q);
+                        }
+                    }
+                    if let Some(gid) = group_to_delete {
+                        if self.active_source_group.as_deref() == Some(gid.as_str()) {
+                            self.select_source_group(None);
+                        }
+                        self.source_groups.retain(|g| g.id != gid);
+                    }
+                    ui.separator();
+                }
                     // Keep the current catalog stable while row actions mutate the app.
                     let catalog = Arc::clone(&self.sources);
                     for source in catalog.iter() {
@@ -8663,6 +8937,7 @@ impl Desktop {
                             {
                                 ui.close();
                                 self.analysis_source = Some(id.clone());
+                                self.analysis_sources = vec![id.clone()];
                                 self.analysis_picker = Default::default();
                                 self.analysis_selection.clear();
                                 self.analysis_custom = false;
@@ -9245,6 +9520,7 @@ impl Desktop {
                 self.tab,
                 ResultsTab::Summary
                     | ResultsTab::Cypher
+                    | ResultsTab::Compare
                     | ResultsTab::Accounts
                     | ResultsTab::Browser
                     | ResultsTab::DeletedFiles
@@ -10320,6 +10596,7 @@ impl Desktop {
                             (ResultsTab::Files, "Files"),
                             (ResultsTab::Artifacts, "Artifacts"),
                             (ResultsTab::Cypher, "Query"),
+                            (ResultsTab::Compare, "Compare"),
                             (ResultsTab::Accounts, "OS Accounts"),
                             (ResultsTab::Summary, "Source summary"),
                             (ResultsTab::Explorer, "Source explorer"),
@@ -10472,6 +10749,20 @@ impl Desktop {
                     }
                     return;
                 }
+                if self.tab == ResultsTab::Compare {
+                    let outcome = self.compare_view.ui(ui, &self.sources, &self.source_groups);
+                    if let Some(query) = outcome.run {
+                        self.run_compare(query);
+                    }
+                    if let Some((source_id, file_id)) = outcome.open_source {
+                        if let Some(case_id) = self.active_id() {
+                            self.content_request_id = self.content_request_id.wrapping_add(1);
+                            let g = self.content_request_id;
+                            self.dispatch(Command::SourceFile(g, case_id, source_id, file_id));
+                        }
+                    }
+                    return;
+                }
                 if self.tab == ResultsTab::Summary {
                     self.source_summary_panel(ui);
                     return;
@@ -10571,6 +10862,64 @@ impl Desktop {
         self.artifact_history.clear();
         self.refresh_artifacts(None);
         true
+    }
+
+    fn active_group_source_ids(&self) -> Option<Vec<String>> {
+        let gid = self.active_source_group.as_deref()?;
+        self.source_groups
+            .iter()
+            .find(|g| g.id == gid)
+            .map(|g| g.source_ids.clone())
+    }
+
+    fn select_source_group(&mut self, group_id: Option<String>) {
+        self.source_filter = None;
+        self.active_source_group = group_id;
+        self.clear_scoped_pages();
+        self.file_history.clear();
+        self.artifact_history.clear();
+        self.refresh_files(None);
+        self.refresh_artifacts(None);
+        self.sync_navigation();
+    }
+
+    fn run_compare(&mut self, query: martyrdom_api::compare::SourceComparisonQuery) {
+        let Some(case_id) = self.active_id() else {
+            return;
+        };
+        self.compare_request_id = self.compare_request_id.wrapping_add(1);
+        let request_id = self.compare_request_id;
+        self.compare_view.begin_request(request_id);
+        if !self.dispatch(Command::Compare {
+            case_id,
+            request_id,
+            query,
+        }) {
+            self.compare_view
+                .apply_result(request_id, Err("Compare worker unavailable.".into()));
+        }
+    }
+
+    fn open_multi_analysis(&mut self, source_ids: Vec<String>) {
+        let Some(first) = source_ids.first().cloned() else {
+            return;
+        };
+        self.analysis_source = Some(first);
+        self.analysis_sources = source_ids;
+        self.analysis_picker = Default::default();
+        self.analysis_selection.clear();
+        self.analysis_custom = false;
+        self.analysis_decrypt_logins = false;
+        self.analysis_decrypt_chromium = false;
+        self.analysis_decrypt_electron = false;
+        self.analysis_decrypt_zoom = false;
+        self.analysis_decrypt_dropbox = false;
+        self.analysis_telegram_recover_auth_keys = false;
+        self.analysis_decrypt_whatsapp = false;
+        self.analysis_defender_extract_sample = false;
+        self.analysis_ai_ide_capture_secret_env = false;
+        self.clear_analysis_secrets();
+        self.analysis_open = true;
     }
 
     fn run_cypher_query(&mut self, query: String) {
@@ -10685,6 +11034,19 @@ impl Desktop {
                 });
             }
             if !inline_artifacts {
+                if let Some(gid) = self.active_source_group.clone()
+                    && let Some(grp) = self.source_groups.iter().find(|g| g.id == gid).cloned()
+                {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(
+                            theme::ACCENT,
+                            format!("Group: {} ({} sources)", grp.name, grp.source_ids.len()),
+                        );
+                        if ui.small_button("Clear group").clicked() {
+                            self.select_source_group(None);
+                        }
+                    });
+                }
                 let narrow = ui.available_width() < 392.;
                 ui.horizontal_wrapped(|ui| {
                     if ui
@@ -10695,6 +11057,28 @@ impl Desktop {
                         self.catalog_open = true;
                     }
                     self.artifact_type_controls(ui, narrow);
+                    if self.sources.len() >= 2 && self.source_filter.is_none() {
+                        ui.separator();
+                        ui.selectable_value(
+                            &mut self.artifact_split,
+                            ArtifactSplitMode::Combined,
+                            "Combined",
+                        );
+                        ui.selectable_value(
+                            &mut self.artifact_split,
+                            ArtifactSplitMode::BySource,
+                            "Split by image",
+                        );
+                        if !self.source_groups.is_empty() {
+                            ui.selectable_value(
+                                &mut self.artifact_split,
+                                ArtifactSplitMode::ByGroup,
+                                "Split by group",
+                            );
+                        } else if self.artifact_split == ArtifactSplitMode::ByGroup {
+                            self.artifact_split = ArtifactSplitMode::Combined;
+                        }
+                    }
                 });
             }
             if self.applied_artifact_type == WorkspaceOptions::ENCRYPTION {
@@ -11138,6 +11522,7 @@ impl Desktop {
             ResultsTab::Files => self.files_table(ui),
             ResultsTab::Artifacts => self.artifacts_table(ui),
             ResultsTab::Cypher
+            | ResultsTab::Compare
             | ResultsTab::Explorer
             | ResultsTab::Summary
             | ResultsTab::Accounts
@@ -12044,9 +12429,177 @@ impl Desktop {
         });
     }
 
+    fn artifacts_split_view(&mut self, ui: &mut egui::Ui) {
+        let mut buckets: Vec<(String, String, Option<String>, Option<String>, Vec<usize>)> =
+            Vec::new();
+        if self.artifact_split == ArtifactSplitMode::ByGroup && !self.source_groups.is_empty() {
+            let mut assigned = std::collections::HashSet::new();
+            for grp in &self.source_groups {
+                let mut indices = Vec::new();
+                for (i, art) in self.artifacts.iter().enumerate() {
+                    if grp.source_ids.contains(&art.data_source_id) {
+                        indices.push(i);
+                        assigned.insert(i);
+                    }
+                }
+                let subtitle = format!("{} images", grp.source_ids.len());
+                buckets.push((
+                    format!("grp:{}", grp.id),
+                    format!("{} ({subtitle})", grp.name),
+                    None,
+                    Some(grp.id.clone()),
+                    indices,
+                ));
+            }
+            let ungrouped: Vec<usize> = (0..self.artifacts.len())
+                .filter(|i| !assigned.contains(i))
+                .collect();
+            if !ungrouped.is_empty() {
+                buckets.push((
+                    "grp:ungrouped".into(),
+                    "Ungrouped sources".into(),
+                    None,
+                    None,
+                    ungrouped,
+                ));
+            }
+        } else {
+            for src in self.sources.iter() {
+                let indices: Vec<usize> = self
+                    .artifacts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, art)| art.data_source_id == src.id)
+                    .map(|(i, _)| i)
+                    .collect();
+                if indices.is_empty() && self.sources.len() > 8 {
+                    continue;
+                }
+                let title = if src.name.trim().is_empty() {
+                    src.path.clone()
+                } else {
+                    src.name.clone()
+                };
+                buckets.push((
+                    format!("src:{}", src.id),
+                    title,
+                    Some(src.id.clone()),
+                    None,
+                    indices,
+                ));
+            }
+        }
+
+        let mut focus_source: Option<String> = None;
+        let mut focus_group: Option<String> = None;
+        let mut selected: Option<String> = None;
+        let mut open_source: Option<(String, String)> = None;
+        let mixed = self.applied_artifact_type.is_empty();
+
+        let scroll_h = (ui.available_height() - 32.0).max(80.0);
+        egui::ScrollArea::vertical()
+            .id_salt(("artifacts-split-scroll", self.artifact_split as u8))
+            .max_height(scroll_h)
+            .show(ui, |ui| {
+                for (key, title, sid, gid, indices) in &buckets {
+                    theme::panel().show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        let header = format!(
+                            "{title} · {}",
+                            count_label(indices.len() as u64, "artifact")
+                        );
+                        ui.horizontal(|ui| {
+                            egui::CollapsingHeader::new(RichText::new(&header).strong())
+                                .id_salt(("art-split-bucket", key))
+                                .default_open(!indices.is_empty())
+                                .show(ui, |ui| {
+                                    if indices.is_empty() {
+                                        ui.weak("No matching artifacts on this page.");
+                                        return;
+                                    }
+                                    for &idx in indices {
+                                        let art = &self.artifacts[idx];
+                                        let is_sel =
+                                            self.selected_artifact.as_deref() == Some(&art.id);
+                                        let cells = artifact_display::cells(art, mixed);
+                                        let line = if mixed {
+                                            format!(
+                                                "[{}] {} · {} · {}",
+                                                artifact_display::human(cells[0]),
+                                                artifact_display::single_line_cow(cells[1]),
+                                                artifact_display::single_line_cow(cells[2]),
+                                                cells[3]
+                                            )
+                                        } else {
+                                            format!(
+                                                "{} · {} · {} · {}",
+                                                artifact_display::single_line_cow(cells[0]),
+                                                artifact_display::single_line_cow(cells[1]),
+                                                artifact_display::single_line_cow(cells[2]),
+                                                cells[3]
+                                            )
+                                        };
+                                        let resp = ui.add(
+                                            egui::Button::selectable(is_sel, &line)
+                                                .truncate()
+                                                .min_size(egui::vec2(ui.available_width(), 24.)),
+                                        );
+                                        if resp.clicked() {
+                                            selected = Some(art.id.clone());
+                                        }
+                                        if resp.double_clicked()
+                                            && let Some(fid) = &art.file_id
+                                        {
+                                            selected = Some(art.id.clone());
+                                            open_source =
+                                                Some((art.data_source_id.clone(), fid.clone()));
+                                        }
+                                    }
+                                });
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if let Some(s) = sid
+                                    && ui.small_button("Focus").clicked()
+                                {
+                                    focus_source = Some(s.clone());
+                                } else if let Some(g) = gid
+                                    && ui.small_button("Focus").clicked()
+                                {
+                                    focus_group = Some(g.clone());
+                                }
+                            });
+                        });
+                    });
+                }
+            });
+
+        if let Some(aid) = selected {
+            self.selected_artifact = Some(aid);
+            self.invalidate_content();
+        }
+        if let Some((sid, fid)) = open_source
+            && let Some(case_id) = self.active_id()
+        {
+            self.content_request_id = self.content_request_id.wrapping_add(1);
+            let g = self.content_request_id;
+            self.dispatch(Command::SourceFile(g, case_id, sid, fid));
+        }
+        if let Some(sid) = focus_source {
+            self.select_scope(Some(sid));
+        } else if let Some(gid) = focus_group {
+            self.select_source_group(Some(gid));
+        }
+    }
+
     fn artifacts_table(&mut self, ui: &mut egui::Ui) {
         if self.artifacts_loading && self.applied_artifact_type.is_empty() {
             ui.spinner();
+            return;
+        }
+        if self.source_filter.is_none()
+            && self.sources.len() >= 2
+            && self.artifact_split != ArtifactSplitMode::Combined
+        {
+            self.artifacts_split_view(ui);
             return;
         }
         let mut selected = None;
@@ -12295,6 +12848,34 @@ impl Desktop {
             self.notice = Some("Open an editable case before dropping an image.".into());
             return;
         }
+        if files.len() > 1 {
+            let mut valid = Vec::new();
+            for file in &files {
+                let path = file.path();
+                if let Some(text) = path.to_str()
+                    && martyrdom_api::image::image_type_for_path(path).is_some()
+                    && !valid.iter().any(|existing: &String| existing == text)
+                {
+                    valid.push(text.to_owned());
+                }
+            }
+            if !valid.is_empty() {
+                self.source_path = valid[0].clone();
+                self.source_paths = valid;
+                self.source_name.clear();
+                self.source_kind = "disk-image".into();
+                self.source_picker.expanded = false;
+                self.source_picker.sync_for_kind(
+                    &self.source_kind,
+                    &self.techniques,
+                    &mut self.custom_techniques,
+                    &mut self.selected_techniques,
+                );
+                self.clear_source_bitlocker();
+                self.new_source = true;
+                return;
+            }
+        }
         match Self::dropped_vmdk(files.iter().map(|file| file.path())) {
             Ok(path) => {
                 self.source_path = path;
@@ -12468,34 +13049,16 @@ impl Desktop {
                                     if ui
                                         .add_sized([80., 26.], egui::Button::new("Browse…"))
                                         .on_hover_text(
-                                            "Open the operating system's native file or folder picker",
+                                            if self.source_kind == "disk-image" {
+                                                "Select one or more disk images at once"
+                                            } else {
+                                                "Open the operating system's native file or folder picker"
+                                            },
                                         )
                                         .clicked()
                                     {
-                                        let picked = if self.source_kind == "directory" {
-                                            rfd::FileDialog::new().pick_folder()
-                                        } else if self.source_kind == "firmware" {
-                                            rfd::FileDialog::new()
-                                                .add_filter(
-                                                    "Firmware",
-                                                    &["bin", "img", "rom", "hsqs", "squashfs", "trx"],
-                                                )
-                                                .add_filter("All files", &["*"])
-                                                .pick_file()
-                                        } else if self.source_kind == "memory-dump" {
-                                            rfd::FileDialog::new()
-                                                .add_filter(
-                                                    "Memory dumps",
-                                                    &[
-                                                        "raw", "vmem", "vmsn", "vmss", "sav", "mem",
-                                                        "dmp", "mdmp", "dump", "lime", "core", "bin",
-                                                        "img", "aff4", "e01", "E01",
-                                                    ],
-                                                )
-                                                .add_filter("All files", &["*"])
-                                                .pick_file()
-                                        } else {
-                                            rfd::FileDialog::new()
+                                        if self.source_kind == "disk-image" {
+                                            if let Some(paths) = rfd::FileDialog::new()
                                                 .add_filter(
                                                     "Disk images",
                                                     &[
@@ -12506,24 +13069,147 @@ impl Desktop {
                                                     ],
                                                 )
                                                 .add_filter("All files", &["*"])
-                                                .pick_file()
-                                        };
-                                        if let Some(path) = picked {
-                                            match path.into_os_string().into_string() {
-                                                Ok(path) => {
-                                                    self.source_path = path;
-                                                    self.invalidate_source_bitlocker_probe();
+                                                .pick_files()
+                                            {
+                                                let mut valid = Vec::new();
+                                                for p in paths {
+                                                    if let Ok(s) = p.into_os_string().into_string()
+                                                        && !valid.contains(&s)
+                                                    {
+                                                        valid.push(s);
+                                                    }
                                                 }
-                                                Err(_) => {
-                                                    self.error = Some(
-                                                        "Selected path cannot be represented by the current case path format; no source was added"
-                                                            .into(),
+                                                if valid.len() == 1 && self.source_paths.is_empty() {
+                                                    self.source_path = valid.remove(0);
+                                                    self.invalidate_source_bitlocker_probe();
+                                                } else if !valid.is_empty() {
+                                                    if !self.source_path.trim().is_empty()
+                                                        && !self.source_paths.contains(&self.source_path)
+                                                    {
+                                                        self.source_paths.push(self.source_path.trim().to_owned());
+                                                    }
+                                                    for s in valid {
+                                                        if !self.source_paths.contains(&s) {
+                                                            self.source_paths.push(s);
+                                                        }
+                                                    }
+                                                    if let Some(first) = self.source_paths.first() {
+                                                        self.source_path = first.clone();
+                                                    }
+                                                    self.clear_source_bitlocker();
+                                                }
+                                            }
+                                        } else {
+                                            let picked = if self.source_kind == "directory" {
+                                                rfd::FileDialog::new().pick_folder()
+                                            } else if self.source_kind == "firmware" {
+                                                rfd::FileDialog::new()
+                                                    .add_filter(
+                                                        "Firmware",
+                                                        &["bin", "img", "rom", "hsqs", "squashfs", "trx"],
                                                     )
+                                                    .add_filter("All files", &["*"])
+                                                    .pick_file()
+                                            } else {
+                                                rfd::FileDialog::new()
+                                                    .add_filter(
+                                                        "Memory dumps",
+                                                        &[
+                                                            "raw", "vmem", "vmsn", "vmss", "sav", "mem",
+                                                            "dmp", "mdmp", "dump", "lime", "core", "bin",
+                                                            "img", "aff4", "e01", "E01",
+                                                        ],
+                                                    )
+                                                    .add_filter("All files", &["*"])
+                                                    .pick_file()
+                                            };
+                                            if let Some(path) = picked {
+                                                match path.into_os_string().into_string() {
+                                                    Ok(path) => {
+                                                        self.source_path = path;
+                                                        self.invalidate_source_bitlocker_probe();
+                                                    }
+                                                    Err(_) => {
+                                                        self.error = Some(
+                                                            "Selected path cannot be represented by the current case path format; no source was added"
+                                                                .into(),
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 });
+                                if self.source_kind == "disk-image" {
+                                    ui.add_space(4.);
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .small_button("+ Add more images...")
+                                            .on_hover_text("Queue additional disk images to import together")
+                                            .clicked()
+                                            && let Some(paths) = rfd::FileDialog::new()
+                                                .add_filter(
+                                                    "Disk images",
+                                                    &[
+                                                        "raw", "img", "dd", "001", "e01", "E01",
+                                                        "ex01", "Ex01", "iso", "aff", "afd", "afm",
+                                                        "vhd", "vmdk", "VMDK", "ad1", "AD1", "zip",
+                                                        "ZIP",
+                                                    ],
+                                                )
+                                                .add_filter("All files", &["*"])
+                                                .pick_files()
+                                        {
+                                            if !self.source_path.trim().is_empty()
+                                                && !self.source_paths.contains(&self.source_path)
+                                            {
+                                                self.source_paths.push(self.source_path.trim().to_owned());
+                                            }
+                                            for p in paths {
+                                                if let Ok(s) = p.into_os_string().into_string()
+                                                    && !self.source_paths.contains(&s)
+                                                {
+                                                    self.source_paths.push(s);
+                                                }
+                                            }
+                                            if let Some(first) = self.source_paths.first() {
+                                                self.source_path = first.clone();
+                                            }
+                                            self.clear_source_bitlocker();
+                                        }
+                                        if self.source_paths.len() > 1 {
+                                            ui.colored_label(
+                                                theme::ACCENT,
+                                                format!("{} disk images queued", self.source_paths.len()),
+                                            );
+                                            if ui.small_button("Clear list").clicked() {
+                                                self.source_paths.clear();
+                                            }
+                                        }
+                                    });
+                                    if self.source_paths.len() > 1 {
+                                        let mut remove_idx: Option<usize> = None;
+                                        for (i, p) in self.source_paths.iter().enumerate() {
+                                            ui.horizontal(|ui| {
+                                                let fname = std::path::Path::new(p)
+                                                    .file_name()
+                                                    .and_then(|n| n.to_str())
+                                                    .unwrap_or(p.as_str());
+                                                if ui.small_button("x").clicked() {
+                                                    remove_idx = Some(i);
+                                                }
+                                                ui.add(egui::Label::new(fname).truncate())
+                                                    .on_hover_text(p);
+                                            });
+                                        }
+                                        if let Some(idx) = remove_idx {
+                                            self.source_paths.remove(idx);
+                                            if self.source_paths.len() == 1 {
+                                                self.source_path = self.source_paths.remove(0);
+                                            }
+                                        }
+                                    }
+                                }
 
                                 let vmdk = Self::is_vmdk(&self.source_path);
                                 let ad1 = Self::is_ad1(&self.source_path);
@@ -12895,15 +13581,22 @@ impl Desktop {
                                             },
                                         )
                                 }));
+                        let batch_mode =
+                            self.source_kind == "disk-image" && self.source_paths.len() > 1;
                         let ready = self.source_kind != "firmware"
                             && editable
                             && self.online
                             && self.sources_verified
-                            && !self.source_path.trim().is_empty()
+                            && (batch_mode || !self.source_path.trim().is_empty())
                             && !memory_invalid
-                            && bitlocker_ready;
+                            && (batch_mode || bitlocker_ready);
+                        let add_label = if batch_mode {
+                            format!("Add {} sources", self.source_paths.len())
+                        } else {
+                            "Add source".into()
+                        };
                         if ui
-                            .add_enabled(ready, egui::Button::new("Add source").fill(theme::PRIMARY))
+                            .add_enabled(ready, egui::Button::new(add_label).fill(theme::PRIMARY))
                             .clicked()
                         {
                             let technique_ids = self.custom_techniques.then(|| {
@@ -12913,36 +13606,55 @@ impl Desktop {
                                     &self.selected_techniques,
                                 )
                             });
-                            let memory_config = self
-                                .memory_options
-                                .config(&self.source_kind, &technique_ids);
-                            let bitlocker_unlock = bitlocker_requested.then(|| {
-                                BitlockerSourceUnlock {
-                                    volume_object_id: self
-                                        .source_bitlocker_selected_volume
-                                        .take()
-                                        .expect("validated BitLocker volume selection"),
-                                    recovery_password: EphemeralSecret::new(std::mem::take(
-                                        &mut self.source_bitlocker_password,
-                                    )),
+                            if batch_mode {
+                                let paths = std::mem::take(&mut self.source_paths);
+                                for path in paths {
+                                    self.dispatch(Command::CreateSource {
+                                        case_id: case_id.clone(),
+                                        memory_config: None,
+                                        input: CreateDataSource {
+                                            name: None,
+                                            path,
+                                            kind: self.source_kind.clone(),
+                                            technique_ids: technique_ids.clone(),
+                                            bitlocker_unlock: None,
+                                        },
+                                    });
                                 }
-                            });
-                            self.dispatch(Command::CreateSource {
-                                case_id,
-                                memory_config,
-                                input: CreateDataSource {
-                                    name: nonempty(self.source_name.trim()),
-                                    path: self.source_path.trim().to_owned(),
-                                    kind: self.source_kind.clone(),
-                                    technique_ids,
-                                    bitlocker_unlock,
-                                },
-                            });
+                                self.source_path.clear();
+                            } else {
+                                let memory_config = self
+                                    .memory_options
+                                    .config(&self.source_kind, &technique_ids);
+                                let bitlocker_unlock = bitlocker_requested.then(|| {
+                                    BitlockerSourceUnlock {
+                                        volume_object_id: self
+                                            .source_bitlocker_selected_volume
+                                            .take()
+                                            .expect("validated BitLocker volume selection"),
+                                        recovery_password: EphemeralSecret::new(std::mem::take(
+                                            &mut self.source_bitlocker_password,
+                                        )),
+                                    }
+                                });
+                                self.dispatch(Command::CreateSource {
+                                    case_id,
+                                    memory_config,
+                                    input: CreateDataSource {
+                                        name: nonempty(self.source_name.trim()),
+                                        path: self.source_path.trim().to_owned(),
+                                        kind: self.source_kind.clone(),
+                                        technique_ids,
+                                        bitlocker_unlock,
+                                    },
+                                });
+                            }
                             self.new_source = false;
                             self.source_picker.reset();
                         }
                         if ui.button("Cancel").on_hover_text("Esc").clicked() {
                             self.new_source = false;
+                            self.source_paths.clear();
                             self.source_picker.reset();
                             self.clear_source_bitlocker();
                         }
@@ -13001,8 +13713,79 @@ impl Desktop {
                 let expanded = self.analysis_picker.expanded && !reviewing;
                 ui.set_width((ctx.content_rect().width() - 66.).min(if expanded { 1060. } else { 648. }));
                 ui.heading("Start analysis");
-                let name = if source.name.trim().is_empty() { &source.path } else { &source.name };
-                ui.add(egui::Label::new(format!("Source: {}", artifact_display::single_line_cow(name))).truncate()).on_hover_text(name.as_str());
+                let ready_sources: Vec<DataSourceRecord> = self
+                    .sources
+                    .iter()
+                    .filter(|s| s.status == "ready")
+                    .cloned()
+                    .collect();
+                if self.analysis_sources.is_empty() {
+                    self.analysis_sources.push(source.id.clone());
+                }
+                self.analysis_sources
+                    .retain(|id| ready_sources.iter().any(|s| &s.id == id));
+                if ready_sources.len() >= 2 {
+                    theme::panel().show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(format!(
+                                "Target sources ({} of {} selected)",
+                                self.analysis_sources.len(),
+                                ready_sources.len()
+                            ));
+                            if ui.small_button("All ready").clicked() {
+                                self.analysis_sources =
+                                    ready_sources.iter().map(|s| s.id.clone()).collect();
+                            }
+                            if ui.small_button("Only current").clicked() {
+                                self.analysis_sources = vec![source.id.clone()];
+                            }
+                            for grp in &self.source_groups {
+                                if ui.small_button(&grp.name).clicked() {
+                                    self.analysis_sources = grp
+                                        .source_ids
+                                        .iter()
+                                        .filter(|id| ready_sources.iter().any(|s| &s.id == *id))
+                                        .cloned()
+                                        .collect();
+                                }
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            for s in &ready_sources {
+                                let mut checked = self.analysis_sources.contains(&s.id);
+                                let sname = if s.name.trim().is_empty() {
+                                    &s.path
+                                } else {
+                                    &s.name
+                                };
+                                if ui.checkbox(&mut checked, sname).changed() {
+                                    if checked {
+                                        if !self.analysis_sources.contains(&s.id) {
+                                            self.analysis_sources.push(s.id.clone());
+                                        }
+                                    } else if self.analysis_sources.len() > 1 {
+                                        self.analysis_sources.retain(|id| id != &s.id);
+                                    }
+                                }
+                            }
+                        });
+                    });
+                } else {
+                    let name = if source.name.trim().is_empty() {
+                        &source.path
+                    } else {
+                        &source.name
+                    };
+                    ui.add(
+                        egui::Label::new(format!(
+                            "Source: {}",
+                            artifact_display::single_line_cow(name)
+                        ))
+                        .truncate(),
+                    )
+                    .on_hover_text(name.as_str());
+                }
                 ui.separator();
                 struct ModalSelectionState {
                     selected_count: usize,
@@ -16004,9 +16787,81 @@ impl Desktop {
                                 electron_use_recovered_keychain_secret,
                                 zoom_decrypt: zoom_selected.then_some(self.analysis_decrypt_zoom),
                             };
-                            self.analysis_busy = self.dispatch(Command::StartAnalysis {
-                                case_id, source_id: source.id.clone(), input, memory_config,
-                            });
+                            let target_ids: Vec<String> = if self.analysis_sources.is_empty() {
+                                vec![source.id.clone()]
+                            } else {
+                                self.analysis_sources.clone()
+                            };
+                            if target_ids.len() == 1 {
+                                self.analysis_busy = self.dispatch(Command::StartAnalysis {
+                                    case_id,
+                                    source_id: target_ids[0].clone(),
+                                    input,
+                                    memory_config,
+                                });
+                            } else {
+                                let mut dispatched_any = false;
+                                let mut primary_input = Some(input);
+                                let mut primary_mem = memory_config;
+                                for target_id in &target_ids {
+                                    let target_kind = self
+                                        .sources
+                                        .iter()
+                                        .find(|s| &s.id == target_id)
+                                        .map(|s| s.kind.as_str())
+                                        .unwrap_or(source.kind.as_str());
+                                    if target_id == &source.id
+                                        && let Some(first_input) = primary_input.take()
+                                    {
+                                        dispatched_any |= self.dispatch(Command::StartAnalysis {
+                                            case_id: case_id.clone(),
+                                            source_id: target_id.clone(),
+                                            input: first_input,
+                                            memory_config: primary_mem.take(),
+                                        });
+                                    } else {
+                                        let per_source_tids = self.analysis_custom.then(|| {
+                                            technique_selection::runnable(
+                                                &self.techniques,
+                                                target_kind,
+                                                &self.analysis_selection,
+                                            )
+                                        });
+                                        let per_source_input = CreateAnalysisRun {
+                                            technique_ids: per_source_tids,
+                                            analysis_secrets: Vec::new(),
+                                            analysis_secret_references: Vec::new(),
+                                            firefox_primary_password: None,
+                                            firefox_decrypt_logins: Some(self.analysis_decrypt_logins),
+                                            chromium_safe_storage_password: None,
+                                            chromium_master_key_hex: None,
+                                            chromium_decrypt_secrets: chromium_selected
+                                                .then_some(self.analysis_decrypt_chromium),
+                                            chromium_platform: (chromium_selected
+                                                && self.analysis_decrypt_chromium)
+                                                .then(|| self.analysis_chromium_platform.clone()),
+                                            chromium_use_recovered_keychain_secret: false,
+                                            electron_safe_storage_password: None,
+                                            electron_master_key_hex: None,
+                                            electron_decrypt_secrets: electron_selected
+                                                .then_some(self.analysis_decrypt_electron),
+                                            electron_platform: (electron_selected
+                                                && self.analysis_decrypt_electron)
+                                                .then(|| self.analysis_electron_platform.clone()),
+                                            electron_use_recovered_keychain_secret: false,
+                                            zoom_decrypt: zoom_selected
+                                                .then_some(self.analysis_decrypt_zoom),
+                                        };
+                                        dispatched_any |= self.dispatch(Command::StartAnalysis {
+                                            case_id: case_id.clone(),
+                                            source_id: target_id.clone(),
+                                            input: per_source_input,
+                                            memory_config: None,
+                                        });
+                                    }
+                                }
+                                self.analysis_busy = dispatched_any;
+                            }
                             if self.analysis_busy { self.analysis_open = false; }
                         }
                     }
@@ -16026,6 +16881,101 @@ impl Desktop {
         }
         if !self.analysis_open {
             self.clear_analysis_secrets();
+        }
+    }
+
+    fn group_editor_dialog(&mut self, ctx: &egui::Context) {
+        if !self.group_editor_open {
+            return;
+        }
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::unique("source-group-editor-modal"))
+            .frame(
+                egui::Frame::window(&ctx.global_style())
+                    .fill(theme::SUBTLE)
+                    .inner_margin(15),
+            )
+            .show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 66.).clamp(280., 460.));
+                ui.heading(if self.group_editor_editing_id.is_some() {
+                    "Edit source group"
+                } else {
+                    "New source group"
+                });
+                ui.weak("Group images together (for example Initial Time 0 vs Final drives) to filter, split artifacts, or compare groups.");
+                ui.separator();
+                ui.label("Group name");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.group_editor_name)
+                        .hint_text("e.g. Initial (Time 0)")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(6.);
+                ui.label("Member data sources");
+                egui::ScrollArea::vertical()
+                    .max_height(240.)
+                    .show(ui, |ui| {
+                        for src in self.sources.iter() {
+                            let mut checked = self.group_editor_ids.contains(&src.id);
+                            let label = if src.name.trim().is_empty() {
+                                &src.path
+                            } else {
+                                &src.name
+                            };
+                            if ui.checkbox(&mut checked, label).changed() {
+                                if checked {
+                                    if !self.group_editor_ids.contains(&src.id) {
+                                        self.group_editor_ids.push(src.id.clone());
+                                    }
+                                } else {
+                                    self.group_editor_ids.retain(|id| id != &src.id);
+                                }
+                            }
+                        }
+                    });
+                ui.separator();
+                let valid = !self.group_editor_name.trim().is_empty()
+                    && !self.group_editor_ids.is_empty();
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled(valid, egui::Button::new("Save group").fill(theme::PRIMARY))
+                            .clicked()
+                        {
+                            let name = self.group_editor_name.trim().to_owned();
+                            let ids = self.group_editor_ids.clone();
+                            if let Some(edit_id) = self.group_editor_editing_id.take() {
+                                if let Some(existing) =
+                                    self.source_groups.iter_mut().find(|g| g.id == edit_id)
+                                {
+                                    existing.name = name;
+                                    existing.source_ids = ids;
+                                }
+                            } else {
+                                let new_id = format!(
+                                    "grp-{}",
+                                    std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|d| d.as_millis())
+                                        .unwrap_or(0)
+                                );
+                                self.source_groups.push(SourceGroup {
+                                    id: new_id,
+                                    name,
+                                    source_ids: ids,
+                                });
+                            }
+                            close = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+        if close || modal.should_close() {
+            self.group_editor_open = false;
+            self.group_editor_editing_id = None;
         }
     }
 
@@ -17120,6 +18070,7 @@ impl eframe::App for Desktop {
         self.extract_dialog(&ctx);
         self.source_dialog(&ctx);
         self.analysis_dialog(&ctx);
+        self.group_editor_dialog(&ctx);
         self.abi_session_ui(&ctx);
         if self.sources_verified
             && let Some(case) = self.active_case.as_deref()

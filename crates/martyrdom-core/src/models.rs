@@ -606,6 +606,8 @@ pub struct FileQuery {
     pub search: Option<String>,
     #[serde(alias = "dataSourceId")]
     pub data_source_id: Option<String>,
+    #[serde(default, alias = "dataSourceIds")]
+    pub data_source_ids: Option<Vec<String>>,
     pub parent_id: Option<String>,
     pub allocation: Option<String>,
     /// Exact derived-depth scope; `Some(true)` means depth > 0, independent of allocation.
@@ -663,6 +665,8 @@ pub struct ArtifactQuery {
     pub page_size: Option<u64>,
     pub search: Option<String>,
     pub data_source_id: Option<String>,
+    #[serde(default, alias = "dataSourceIds")]
+    pub data_source_ids: Option<Vec<String>>,
     pub artifact_type: Option<String>,
     pub profile_path: Option<String>,
     pub analysis_reason: Option<String>,

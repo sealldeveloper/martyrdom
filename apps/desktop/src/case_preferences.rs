@@ -29,6 +29,14 @@ pub(crate) struct Selection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct SourceGroup {
+    pub id: String,
+    pub name: String,
+    pub source_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Preferences {
     #[serde(default)]
     pub options: WorkspaceOptions,
@@ -39,6 +47,8 @@ pub(crate) struct Preferences {
     pub search_text: String,
     pub applied_search: String,
     pub source_filter: Option<SourceRef>,
+    #[serde(default)]
+    pub source_groups: Vec<SourceGroup>,
     pub explorer_source: Option<SourceRef>,
     pub file_kind_filter: Option<String>,
     pub file_allocation_filter: Option<String>,
@@ -104,6 +114,7 @@ impl Preferences {
             search_text: String::new(),
             applied_search: String::new(),
             source_filter: None,
+            source_groups: Vec::new(),
             explorer_source: None,
             file_kind_filter: None,
             file_allocation_filter: None,
@@ -133,6 +144,7 @@ impl Preferences {
                     | "artifacts"
                     | "cypher"
                     | "query"
+                    | "compare"
                     | "explorer"
                     | "summary"
                     | "accounts"
@@ -141,6 +153,14 @@ impl Preferences {
                     | "geo"
                     | "registry"
             )
+            && self.source_groups.len() <= 32
+            && self.source_groups.iter().all(|g| {
+                !g.id.is_empty()
+                    && g.id.len() <= 64
+                    && !g.name.trim().is_empty()
+                    && g.name.len() <= 128
+                    && g.source_ids.len() <= 64
+            })
             && matches!(
                 self.inspector_tab.as_str(),
                 "metadata" | "text" | "hex" | "strings" | "artifacts" | "preview" | "application"
@@ -378,7 +398,7 @@ mod tests {
         let mut old = serde_json::to_value(&state).unwrap();
         old.as_object_mut().unwrap().remove("options");
         assert_eq!(serde_json::from_value::<Preferences>(old).unwrap(), state);
-        for tab in ["cypher", "browser", "deleted", "geo", "registry"] {
+        for tab in ["cypher", "compare", "browser", "deleted", "geo", "registry"] {
             state.tab = tab.into();
             for tag in WorkspaceOptions::TAGS {
                 state.options.file_tag = Some(tag.into());

@@ -10,10 +10,11 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 pub const SKILL: &str = include_str!("../skills/martyrdom/SKILL.md");
 
-const ALL_TABS: [ResultsTab; 10] = [
+const ALL_TABS: [ResultsTab; 11] = [
     ResultsTab::Files,
     ResultsTab::Artifacts,
     ResultsTab::Cypher,
+    ResultsTab::Compare,
     ResultsTab::Accounts,
     ResultsTab::Registry,
     ResultsTab::Summary,
@@ -28,6 +29,7 @@ fn tab_to_view_name(tab: ResultsTab) -> &'static str {
         ResultsTab::Files => "files",
         ResultsTab::Artifacts => "artifacts",
         ResultsTab::Cypher => "query",
+        ResultsTab::Compare => "compare",
         ResultsTab::Accounts => "accounts",
         ResultsTab::Registry => "registry",
         ResultsTab::Summary => "summary",
@@ -43,6 +45,7 @@ fn view_name_to_tab(view: &str) -> Option<ResultsTab> {
         "files" => Some(ResultsTab::Files),
         "artifacts" => Some(ResultsTab::Artifacts),
         "query" | "cypher" => Some(ResultsTab::Cypher),
+        "compare" => Some(ResultsTab::Compare),
         "accounts" => Some(ResultsTab::Accounts),
         "registry" => Some(ResultsTab::Registry),
         "summary" => Some(ResultsTab::Summary),
@@ -499,6 +502,7 @@ mod tests {
             (ResultsTab::Files, "files"),
             (ResultsTab::Artifacts, "artifacts"),
             (ResultsTab::Cypher, "query"),
+            (ResultsTab::Compare, "compare"),
             (ResultsTab::Accounts, "accounts"),
             (ResultsTab::Registry, "registry"),
             (ResultsTab::Summary, "summary"),

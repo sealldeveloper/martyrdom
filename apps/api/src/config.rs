@@ -70,7 +70,7 @@ impl Config {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| data_dir.join("analytics.duckdb")),
             ingest_batch_rows: env_usize("MARTYRDOM_INGEST_BATCH_ROWS", 5_000).clamp(100, 100_000),
-            max_ingest_jobs: env_usize("MARTYRDOM_MAX_INGEST_JOBS", 2).clamp(1, 8),
+            max_ingest_jobs: env_usize("MARTYRDOM_MAX_INGEST_JOBS", 4).clamp(1, 8),
             analysis_worker_slots: None,
             max_content_bytes: env_u64("MARTYRDOM_MAX_CONTENT_BYTES", 4 * 1024 * 1024)
                 .clamp(4_096, 64 * 1024 * 1024),
@@ -150,7 +150,7 @@ impl Config {
             data_dir,
             bind: "127.0.0.1:0".parse().expect("valid loopback address"),
             ingest_batch_rows: 500,
-            max_ingest_jobs: 2,
+            max_ingest_jobs: 4,
             analysis_worker_slots: None,
             max_content_bytes: 4 * 1024 * 1024,
             evidence_no_atime: default_evidence_no_atime(),

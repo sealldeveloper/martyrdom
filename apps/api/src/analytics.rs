@@ -543,6 +543,15 @@ pub trait AnalyticsStore: Send + Sync {
             "Cypher queries require the DuckDB analytics store".into(),
         ))
     }
+    fn compare_sources(
+        &self,
+        _case_id: &str,
+        _query: &crate::compare::SourceComparisonQuery,
+    ) -> AppResult<crate::compare::SourceComparisonResult> {
+        Err(AppError::BadRequest(
+            "Source comparison requires the DuckDB analytics store".into(),
+        ))
+    }
     /// Receipt ledger for crash-consistent source-file batches.
     fn outbox_generation(&self) -> AppResult<String>;
     fn outbox_receipt(&self, run_id: &str, sequence: u64) -> AppResult<Option<AnalyticsReceipt>>;
@@ -3336,6 +3345,16 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         if let Some(source) = query.data_source_id.as_deref() {
             clauses.push("data_source_id = ?".into());
             values.push(DuckValue::Text(source.to_owned()));
+        } else if let Some(sources) = query.data_source_ids.as_deref() {
+            if sources.is_empty() {
+                clauses.push("1 = 0".into());
+            } else {
+                let placeholders = vec!["?"; sources.len()].join(",");
+                clauses.push(format!("data_source_id IN ({placeholders})"));
+                for s in sources {
+                    values.push(DuckValue::Text(s.clone()));
+                }
+            }
         }
         if let Some(parent) = query.parent_id.as_deref() {
             clauses.push("parent_id = ?".into());
@@ -3895,6 +3914,16 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         if let Some(source) = query.data_source_id.as_deref() {
             clauses.push("data_source_id = ?".into());
             values.push(DuckValue::Text(source.to_owned()));
+        } else if let Some(sources) = query.data_source_ids.as_deref() {
+            if sources.is_empty() {
+                clauses.push("1 = 0".into());
+            } else {
+                let placeholders = vec!["?"; sources.len()].join(",");
+                clauses.push(format!("data_source_id IN ({placeholders})"));
+                for s in sources {
+                    values.push(DuckValue::Text(s.clone()));
+                }
+            }
         }
         if let Some(kind) = query.artifact_type.as_deref() {
             if kind == "os.program_execution" {
@@ -4403,6 +4432,15 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
     ) -> AppResult<crate::cypher::CypherQueryResult> {
         let connection = self.browse(case_id)?;
         crate::cypher::execute_cypher(&connection, case_id, data_source_id, query)
+    }
+
+    fn compare_sources(
+        &self,
+        case_id: &str,
+        query: &crate::compare::SourceComparisonQuery,
+    ) -> AppResult<crate::compare::SourceComparisonResult> {
+        let connection = self.browse(case_id)?;
+        crate::compare::execute_source_comparison(&connection, case_id, query)
     }
 
     fn outbox_generation(&self) -> AppResult<String> {
@@ -6171,7 +6209,14 @@ impl CursorScope {
             sort_by: sort_by.into(),
             sort_direction: normalized_direction(query.sort_direction.as_deref()).into(),
             search: query.search.clone(),
-            data_source_id: query.data_source_id.clone(),
+            data_source_id: query.data_source_id.clone().or_else(|| {
+                query.data_source_ids.as_ref().map(|ids| {
+                    let mut sorted = ids.clone();
+                    sorted.sort();
+                    sorted.dedup();
+                    format!("group:{}", sorted.join(","))
+                })
+            }),
             parent_id: query.parent_id.clone(),
             artifact_type: None,
             allocation: query.allocation.clone(),
@@ -6226,7 +6271,14 @@ impl CursorScope {
             sort_by: sort_by.into(),
             sort_direction: normalized_direction(query.sort_direction.as_deref()).into(),
             search: query.search.clone(),
-            data_source_id: query.data_source_id.clone(),
+            data_source_id: query.data_source_id.clone().or_else(|| {
+                query.data_source_ids.as_ref().map(|ids| {
+                    let mut sorted = ids.clone();
+                    sorted.sort();
+                    sorted.dedup();
+                    format!("group:{}", sorted.join(","))
+                })
+            }),
             parent_id: None,
             artifact_type: query.artifact_type.clone(),
             allocation: None,
@@ -8719,6 +8771,7 @@ mod tests {
                     page_size: None,
                     search: None,
                     data_source_id: None,
+                    data_source_ids: None,
                     parent_id: None,
                     allocation: None,
                     kind: None,
@@ -8745,6 +8798,7 @@ mod tests {
                     page_size: None,
                     search: None,
                     data_source_id: None,
+                    data_source_ids: None,
                     parent_id: None,
                     allocation: None,
                     kind: None,
@@ -8768,6 +8822,7 @@ mod tests {
                 page_size: None,
                 search: None,
                 data_source_id: None,
+                data_source_ids: None,
                 parent_id: None,
                 allocation: None,
                 kind: None,
@@ -8794,6 +8849,7 @@ mod tests {
                 page_size: None,
                 search: None,
                 data_source_id: None,
+                data_source_ids: None,
                 parent_id: None,
                 allocation: None,
                 kind: None,
@@ -8818,6 +8874,7 @@ mod tests {
                 page_size: None,
                 search: None,
                 data_source_id: None,
+                data_source_ids: None,
                 parent_id: None,
                 allocation: None,
                 kind: None,
@@ -9619,6 +9676,7 @@ mod tests {
                     page_size: None,
                     search: None,
                     data_source_id: None,
+                    data_source_ids: None,
                     artifact_type: None,
                     profile_path: None,
                     analysis_reason: None,
@@ -9638,6 +9696,7 @@ mod tests {
                     page_size: None,
                     search: None,
                     data_source_id: None,
+                    data_source_ids: None,
                     artifact_type: None,
                     profile_path: None,
                     analysis_reason: None,
