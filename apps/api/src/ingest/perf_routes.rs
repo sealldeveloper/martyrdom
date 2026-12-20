@@ -403,6 +403,16 @@ fn needs_specialized_staging(id: &str) -> bool {
         || windows_cryptnet_cache_technique(id)
 }
 
+fn size_priority_tier(size: u64) -> u8 {
+    if size <= 16 * 1024 * 1024 {
+        0
+    } else if size <= 128 * 1024 * 1024 {
+        1
+    } else {
+        2
+    }
+}
+
 fn extension_priority_bucket(candidate: &TechniqueCandidate) -> u8 {
     let path_str = candidate.relative_path.to_string_lossy();
     let lower_name = candidate
@@ -411,29 +421,111 @@ fn extension_priority_bucket(candidate: &TechniqueCandidate) -> u8 {
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_else(|| path_str.to_ascii_lowercase());
     if lower_name.ends_with(".slack") || lower_name.ends_with("-slack") {
-        return 5;
+        return 6;
     }
     let ext = lower_name
         .rsplit_once('.')
         .map(|(_, e)| e)
         .unwrap_or("");
     match ext {
-        // Bucket 0: Documents & mail
+        // Bucket 0: Structured forensic artifacts, logs & databases first
+        "evtx" | "pf" | "lnk" | "sqlite" | "sqlite3" | "db" | "plist" | "json" | "xml" | "log"
+        | "reg" | "dat" | "mdb" | "accdb" | "html" | "htm" | "mhtml" => 0,
+        // Bucket 1: Documents & mail
         "pdf" | "doc" | "docx" | "docm" | "xls" | "xlsx" | "xlsm" | "ppt" | "pptx" | "pptm"
         | "odt" | "ods" | "odp" | "rtf" | "txt" | "csv" | "tsv" | "md" | "eml" | "msg"
-        | "pst" | "ost" | "mbox" | "one" | "epub" | "pages" | "numbers" | "key" => 0,
-        // Bucket 1: Images
+        | "pst" | "ost" | "mbox" | "one" | "epub" | "pages" | "numbers" | "key" => 1,
+        // Bucket 2: Archives
+        "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "xz" => 2,
+        // Bucket 3: Images
         "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "heic" | "heif" | "tif" | "tiff"
-        | "svg" | "ico" | "psd" | "cr2" | "nef" | "dng" => 1,
-        // Bucket 2: Audio & Video
-        "mp3" | "wav" | "m4a" | "flac" | "ogg" | "aac" | "wma" | "opus" | "amr" | "mp4"
-        | "mov" | "mkv" | "avi" | "webm" | "wmv" | "m4v" | "3gp" | "flv" => 2,
-        // Bucket 3: Archives, Databases & structured user artifacts
-        "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "sqlite" | "sqlite3"
-        | "db" | "mdb" | "accdb" | "json" | "xml" | "plist" | "evtx" | "lnk" | "pf" | "log"
-        | "html" | "htm" | "mhtml" => 3,
-        // Bucket 4: All other allocated files (still scanned for disguised/mismatched types)
-        _ => 4,
+        | "svg" | "ico" | "psd" | "cr2" | "nef" | "dng" => 3,
+        // Bucket 4: Extensionless & other allocated files (browser History/Cookies, DPAPI, hives)
+        _ if !matches!(
+            ext,
+            "mp3" | "wav" | "m4a" | "flac" | "ogg" | "aac" | "wma" | "opus" | "amr" | "mp4"
+                | "mov" | "mkv" | "avi" | "webm" | "wmv" | "m4v" | "3gp" | "flv"
+        ) =>
+        {
+            4
+        }
+        // Bucket 5: Audio & Video (heavier media last among allocated files)
+        _ => 5,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamingWaveTier {
+    /// Small targeted forensic techniques that finish in seconds to ~1 minute.
+    FastTargeted,
+    /// Prefix-only bulk in-process classifiers (`file.type`, `extension.mismatch`).
+    FastClassifier,
+    /// Full-file bulk in-process scanners (`hash.lookup`, `malware.scanner`, `image.perceptual`).
+    HeavyInProcess,
+    /// Slow CPU/ML/multi-GB external workers (`audio.transcription`, `windows.shadow-copies`,
+    /// `object.detection`, etc.) or large-volume external workers.
+    HeavyExternal,
+}
+
+const FAST_WAVE_MAX_FILES: usize = 2_500;
+const HEAVY_INPROC_MIN_BYTES: u64 = 256 * 1024 * 1024;
+const FAST_WAVE_MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const FAST_WAVE_MAX_SINGLE_FILE_BYTES: u64 = 512 * 1024 * 1024;
+
+fn is_explicit_slow_external_technique(id: &str) -> bool {
+    matches!(
+        id,
+        "org.martyrdom.audio.transcription"
+            | "org.martyrdom.windows.shadow-copies"
+            | "org.martyrdom.object.detection"
+            | "org.martyrdom.yara.analyzer"
+            | "org.martyrdom.keyword.search"
+            | "org.martyrdom.archive.password-recovery"
+            | "org.martyrdom.archive.sevenzip-recovery"
+    )
+}
+
+fn is_bulk_fullfile_inprocess_technique(id: &str) -> bool {
+    matches!(
+        id,
+        "org.martyrdom.hash.lookup"
+            | "org.martyrdom.malware.scanner"
+            | "org.martyrdom.image.perceptual"
+    )
+}
+
+fn classify_streaming_wave_tier(
+    id: &str,
+    candidates: &[TechniqueCandidate],
+    has_prefix_cap: bool,
+) -> StreamingWaveTier {
+    if matches!(
+        id,
+        "org.martyrdom.file.type" | "org.martyrdom.extension.mismatch"
+    ) {
+        return StreamingWaveTier::FastClassifier;
+    }
+    let total_bytes: u64 = candidates
+        .iter()
+        .fold(0u64, |acc, c| acc.saturating_add(c.size));
+    if is_bulk_fullfile_inprocess_technique(id) {
+        return if candidates.len() > FAST_WAVE_MAX_FILES || total_bytes > HEAVY_INPROC_MIN_BYTES {
+            StreamingWaveTier::HeavyInProcess
+        } else {
+            StreamingWaveTier::FastTargeted
+        };
+    }
+    if is_explicit_slow_external_technique(id) {
+        return StreamingWaveTier::HeavyExternal;
+    }
+    let max_single = candidates.iter().map(|c| c.size).max().unwrap_or(0);
+    if candidates.len() > FAST_WAVE_MAX_FILES
+        || (!has_prefix_cap && total_bytes > FAST_WAVE_MAX_TOTAL_BYTES)
+        || (!has_prefix_cap && max_single > FAST_WAVE_MAX_SINGLE_FILE_BYTES)
+    {
+        StreamingWaveTier::HeavyExternal
+    } else {
+        StreamingWaveTier::FastTargeted
     }
 }
 
@@ -538,15 +630,26 @@ struct SinkSubmission {
     completed_file_ids: Vec<String>,
 }
 
+enum SinkMessage {
+    Submit(SinkSubmission),
+    /// Flush all queued batches and checkpoints, returning per-`run_id` errors
+    /// accumulated so far without tearing down the background sink thread.
+    Barrier(mpsc::SyncSender<HashMap<String, String>>),
+}
+
 /// Decoupled single-writer async coalescing DuckDB artifact sink.
 /// Workers push batches without waiting for DuckDB `COMMIT`; the sink merges
 /// batches across all techniques into large single-transaction Appender commits,
 /// marks runs live, publishes `ingest.batchCommitted` events, and then records
 /// completed input checkpoints in SQLite (strictly after DuckDB commit for
 /// exact-once crash recovery).
+///
+/// Fault isolation: if a coalesced multi-batch append fails, submissions are
+/// retried individually so one bad technique batch never closes the channel for
+/// unrelated healthy workers (`async duckdb sink closed`).
 struct AsyncArtifactSink {
-    sender: Option<mpsc::SyncSender<SinkSubmission>>,
-    handle: Option<thread::JoinHandle<AppResult<()>>>,
+    sender: Option<mpsc::SyncSender<SinkMessage>>,
+    handle: Option<thread::JoinHandle<AppResult<HashMap<String, String>>>>,
 }
 
 impl AsyncArtifactSink {
@@ -555,28 +658,51 @@ impl AsyncArtifactSink {
         coalesce_rows: usize,
         coalesce_age: Duration,
     ) -> Self {
-        let (sender, receiver) = mpsc::sync_channel::<SinkSubmission>(256);
+        let (sender, receiver) = mpsc::sync_channel::<SinkMessage>(256);
         let handle = thread::Builder::new()
             .name("async-duckdb-sink".into())
-            .spawn(move || -> AppResult<()> {
+            .spawn(move || -> AppResult<HashMap<String, String>> {
                 let mut pending: Vec<SinkSubmission> = Vec::new();
                 let mut pending_rows: usize = 0;
                 let mut pending_checkpoints: usize = 0;
                 let mut oldest: Option<Instant> = None;
+                let mut failed_runs: HashMap<String, String> = HashMap::new();
+
+                let emit_commit = |sub: &SinkSubmission, rows: usize, watermark: u64| {
+                    if rows > 0 {
+                        perf_metrics::record_first_artifact();
+                        service.analytics.set_live_run(&sub.live_run, true);
+                        service.publish_nonfatal(
+                            &sub.batch.case_id,
+                            "ingest.batchCommitted",
+                            &json!({
+                                "jobId": sub.job_id,
+                                "moduleRunId": sub.live_run.id,
+                                "techniqueId": sub.live_run.technique_id,
+                                "dataSourceId": sub.batch.source_id,
+                                "kind": "artifacts",
+                                "rows": rows,
+                                "watermark": watermark,
+                                "batchSequence": sub.batch.batch_sequence,
+                            }),
+                        );
+                    }
+                };
 
                 let flush = |pending: &mut Vec<SinkSubmission>,
                              pending_rows: &mut usize,
                              pending_checkpoints: &mut usize,
-                             oldest: &mut Option<Instant>|
-                 -> AppResult<()> {
+                             oldest: &mut Option<Instant>,
+                             failed_runs: &mut HashMap<String, String>| {
                     if pending.is_empty() {
-                        return Ok(());
+                        return;
                     }
                     let submissions = std::mem::take(pending);
                     *pending_rows = 0;
                     *pending_checkpoints = 0;
                     *oldest = None;
 
+                    let mut batch_failed_indices: HashSet<usize> = HashSet::new();
                     let non_empty_indices: Vec<usize> = submissions
                         .iter()
                         .enumerate()
@@ -588,27 +714,64 @@ impl AsyncArtifactSink {
                             .map(|&i| submissions[i].batch.clone())
                             .collect();
                         let t0 = Instant::now();
-                        let commits = service.analytics.append_mixed_artifact_batches(&batches)?;
-                        perf_metrics::add_duckdb_append(t0.elapsed().as_nanos() as u64);
-                        for (&idx, commit) in non_empty_indices.iter().zip(commits.iter()) {
-                            let sub = &submissions[idx];
-                            if commit.rows > 0 {
-                                perf_metrics::record_first_artifact();
-                                service.analytics.set_live_run(&sub.live_run, true);
-                                service.publish_nonfatal(
-                                    &sub.batch.case_id,
-                                    "ingest.batchCommitted",
-                                    &json!({
-                                        "jobId": sub.job_id,
-                                        "moduleRunId": sub.live_run.id,
-                                        "techniqueId": sub.live_run.technique_id,
-                                        "dataSourceId": sub.batch.source_id,
-                                        "kind": "artifacts",
-                                        "rows": commit.rows,
-                                        "watermark": commit.watermark,
-                                        "batchSequence": sub.batch.batch_sequence,
-                                    }),
-                                );
+                        match service.analytics.append_mixed_artifact_batches(&batches) {
+                            Ok(commits) => {
+                                perf_metrics::add_duckdb_append(t0.elapsed().as_nanos() as u64);
+                                for (&idx, commit) in non_empty_indices.iter().zip(commits.iter()) {
+                                    emit_commit(&submissions[idx], commit.rows, commit.watermark);
+                                }
+                            }
+                            Err(coalesced_err) => {
+                                if non_empty_indices.len() == 1 {
+                                    let idx = non_empty_indices[0];
+                                    let sub = &submissions[idx];
+                                    tracing::error!(
+                                        run_id = %sub.live_run.id,
+                                        technique_id = %sub.live_run.technique_id,
+                                        error = %coalesced_err,
+                                        "async duckdb sink batch append failed"
+                                    );
+                                    failed_runs
+                                        .entry(sub.live_run.id.clone())
+                                        .or_insert_with(|| coalesced_err.to_string());
+                                    batch_failed_indices.insert(idx);
+                                } else {
+                                    tracing::warn!(
+                                        batches = non_empty_indices.len(),
+                                        error = %coalesced_err,
+                                        "coalesced duckdb append failed; retrying batches individually"
+                                    );
+                                    for &idx in &non_empty_indices {
+                                        let sub = &submissions[idx];
+                                        let single_t0 = Instant::now();
+                                        match service
+                                            .analytics
+                                            .append_mixed_artifact_batches(std::slice::from_ref(
+                                                &sub.batch,
+                                            )) {
+                                            Ok(commits) => {
+                                                perf_metrics::add_duckdb_append(
+                                                    single_t0.elapsed().as_nanos() as u64,
+                                                );
+                                                if let Some(commit) = commits.first() {
+                                                    emit_commit(sub, commit.rows, commit.watermark);
+                                                }
+                                            }
+                                            Err(err) => {
+                                                tracing::error!(
+                                                    run_id = %sub.live_run.id,
+                                                    technique_id = %sub.live_run.technique_id,
+                                                    error = %err,
+                                                    "isolated duckdb batch append failed"
+                                                );
+                                                failed_runs
+                                                    .entry(sub.live_run.id.clone())
+                                                    .or_insert_with(|| err.to_string());
+                                                batch_failed_indices.insert(idx);
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -616,7 +779,12 @@ impl AsyncArtifactSink {
                     // Commit checkpoints strictly AFTER DuckDB commit succeeds so
                     // crash recovery never skips unpersisted artifacts.
                     let mut checkpoints_by_run: HashMap<String, Vec<String>> = HashMap::new();
-                    for sub in submissions {
+                    for (idx, sub) in submissions.into_iter().enumerate() {
+                        if batch_failed_indices.contains(&idx)
+                            || failed_runs.contains_key(&sub.live_run.id)
+                        {
+                            continue;
+                        }
                         if !sub.completed_file_ids.is_empty() {
                             checkpoints_by_run
                                 .entry(sub.live_run.id)
@@ -625,9 +793,18 @@ impl AsyncArtifactSink {
                         }
                     }
                     for (run_id, file_ids) in checkpoints_by_run {
-                        service.control.record_completed_inputs(&run_id, &file_ids)?;
+                        if let Err(err) = service.control.record_completed_inputs(&run_id, &file_ids)
+                        {
+                            tracing::error!(
+                                run_id = %run_id,
+                                error = %err,
+                                "failed to record completed input checkpoints"
+                            );
+                            failed_runs
+                                .entry(run_id)
+                                .or_insert_with(|| err.to_string());
+                        }
                     }
-                    Ok(())
                 };
 
                 loop {
@@ -635,7 +812,17 @@ impl AsyncArtifactSink {
                         .map(|t| coalesce_age.saturating_sub(t.elapsed()))
                         .unwrap_or(Duration::from_millis(100));
                     match receiver.recv_timeout(timeout) {
-                        Ok(sub) => {
+                        Ok(SinkMessage::Barrier(reply)) => {
+                            flush(
+                                &mut pending,
+                                &mut pending_rows,
+                                &mut pending_checkpoints,
+                                &mut oldest,
+                                &mut failed_runs,
+                            );
+                            let _ = reply.send(failed_runs.clone());
+                        }
+                        Ok(SinkMessage::Submit(sub)) => {
                             if sub.batch.rows.is_empty() && sub.completed_file_ids.is_empty() {
                                 continue;
                             }
@@ -645,9 +832,10 @@ impl AsyncArtifactSink {
                             pending_rows += sub.batch.rows.len();
                             pending_checkpoints += sub.completed_file_ids.len();
                             pending.push(sub);
+                            let mut pending_barriers = Vec::new();
                             while pending_rows < coalesce_rows && pending_checkpoints < 2_000 {
                                 match receiver.try_recv() {
-                                    Ok(next) => {
+                                    Ok(SinkMessage::Submit(next)) => {
                                         if !next.batch.rows.is_empty()
                                             || !next.completed_file_ids.is_empty()
                                         {
@@ -656,10 +844,15 @@ impl AsyncArtifactSink {
                                             pending.push(next);
                                         }
                                     }
+                                    Ok(SinkMessage::Barrier(reply)) => {
+                                        pending_barriers.push(reply);
+                                        break;
+                                    }
                                     Err(_) => break,
                                 }
                             }
-                            if pending_rows >= coalesce_rows
+                            if !pending_barriers.is_empty()
+                                || pending_rows >= coalesce_rows
                                 || pending_checkpoints >= 2_000
                                 || oldest.is_some_and(|t| t.elapsed() >= coalesce_age)
                             {
@@ -668,7 +861,11 @@ impl AsyncArtifactSink {
                                     &mut pending_rows,
                                     &mut pending_checkpoints,
                                     &mut oldest,
-                                )?;
+                                    &mut failed_runs,
+                                );
+                                for reply in pending_barriers {
+                                    let _ = reply.send(failed_runs.clone());
+                                }
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -680,7 +877,8 @@ impl AsyncArtifactSink {
                                     &mut pending_rows,
                                     &mut pending_checkpoints,
                                     &mut oldest,
-                                )?;
+                                    &mut failed_runs,
+                                );
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -689,12 +887,13 @@ impl AsyncArtifactSink {
                                 &mut pending_rows,
                                 &mut pending_checkpoints,
                                 &mut oldest,
-                            )?;
+                                &mut failed_runs,
+                            );
                             break;
                         }
                     }
                 }
-                Ok(())
+                Ok(failed_runs)
             })
             .expect("spawn async-duckdb-sink");
         Self {
@@ -703,18 +902,30 @@ impl AsyncArtifactSink {
         }
     }
 
-    fn sender(&self) -> mpsc::SyncSender<SinkSubmission> {
+    fn sender(&self) -> mpsc::SyncSender<SinkMessage> {
         self.sender.as_ref().expect("sink open").clone()
     }
 
-    fn finish(mut self) -> AppResult<()> {
+    fn flush_barrier(&self) -> AppResult<HashMap<String, String>> {
+        let Some(tx) = self.sender.as_ref() else {
+            return Ok(HashMap::new());
+        };
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        tx.send(SinkMessage::Barrier(reply_tx))
+            .map_err(|_| AppError::Unavailable("async duckdb sink closed".into()))?;
+        reply_rx
+            .recv()
+            .map_err(|_| AppError::Unavailable("async duckdb sink closed".into()))
+    }
+
+    fn finish(mut self) -> AppResult<HashMap<String, String>> {
         self.sender.take();
         if let Some(handle) = self.handle.take() {
-            handle
+            return handle
                 .join()
-                .map_err(|_| AppError::Task("async duckdb sink panicked".into()))??;
+                .map_err(|_| AppError::Task("async duckdb sink panicked".into()))?;
         }
-        Ok(())
+        Ok(HashMap::new())
     }
 }
 
@@ -1344,7 +1555,7 @@ impl IngestService {
                 source,
                 &mut deferred_subset,
                 &mut deferred_candidates,
-                &HashMap::new(),
+                &streamable_overflow,
                 opts,
                 None,
             );
@@ -1780,55 +1991,175 @@ impl IngestService {
             HashMap::new();
         let mut promoted_runs: Vec<(usize, String, String, String)> = Vec::new();
         let mut deferred_waves: HashMap<usize, Vec<TechniqueCandidate>> = HashMap::new();
-        let allow_defer_first_wave =
-            defer_to_caller.is_some() || active_indices.len() > 1 || !mime_dep_indices.is_empty();
 
-        match opts.staging {
-            StagingStrategy::PerTechniqueRolling => {
-                if let Some(dir_root) = root {
-                    self.run_streaming_per_technique(
-                        dir_root,
+        // Partition active non-MIME techniques into execution tiers so small targeted
+        // forensic parsers finish in seconds and `file.type` (64 KiB prefix only!)
+        // finishes in minutes without waiting on multi-hour tasks (`audio.transcription`,
+        // `windows.shadow-copies`, full-disk `hash.lookup` / `malware.scanner`).
+        let mut wave0_fast_targeted = Vec::new();
+        let mut wave1_classifiers = Vec::new();
+        let mut wave3_heavy_inproc = Vec::new();
+        let mut wave3_heavy_external = Vec::new();
+        for &idx in &active_indices {
+            let id = &techniques[idx].definition.manifest.id;
+            let list = candidates.get(id).map(Vec::as_slice).unwrap_or(&[]);
+            let has_prefix_cap = materialization_prefix_bytes(id).is_some();
+            match classify_streaming_wave_tier(id, list, has_prefix_cap) {
+                StreamingWaveTier::FastTargeted => wave0_fast_targeted.push(idx),
+                StreamingWaveTier::FastClassifier => wave1_classifiers.push(idx),
+                StreamingWaveTier::HeavyInProcess => wave3_heavy_inproc.push(idx),
+                StreamingWaveTier::HeavyExternal => wave3_heavy_external.push(idx),
+            }
+        }
+
+        let run_wave = |wave_indices: &[usize],
+                        is_classifier_wave: bool,
+                        allow_defer: bool,
+                        techniques: &mut [ScheduledTechnique],
+                        candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
+                        discovered_mime_candidates: &mut HashMap<usize, Vec<(TechniqueCandidate, String)>>,
+                        promoted_runs: &mut Vec<(usize, String, String, String)>,
+                        deferred_waves: &mut HashMap<usize, Vec<TechniqueCandidate>>,
+                        aggregate: &mut TechniqueOutcome| {
+            if wave_indices.is_empty() || self.is_shutting_down() {
+                return;
+            }
+            let wave_classifier = if is_classifier_wave { classifier_idx } else { None };
+            let wave_mime_deps: &[usize] = if is_classifier_wave { &mime_dep_indices } else { &[] };
+            let mut unused = HashMap::new();
+            let mime_sink = if is_classifier_wave {
+                discovered_mime_candidates
+            } else {
+                &mut unused
+            };
+            match opts.staging {
+                StagingStrategy::PerTechniqueRolling => {
+                    if let Some(dir_root) = root {
+                        self.run_streaming_per_technique(
+                            dir_root,
+                            source,
+                            techniques,
+                            wave_indices,
+                            candidates,
+                            overflow,
+                            &opts,
+                            sink_tx.as_ref(),
+                            wave_classifier,
+                            wave_mime_deps,
+                            &mime_catalog_matcher,
+                            mime_sink,
+                            promoted_runs,
+                            aggregate,
+                        );
+                    }
+                }
+                StagingStrategy::SharedRefcounted | StagingStrategy::ZeroCopyDirect => {
+                    self.run_streaming_single_pass_fanout(
+                        root,
                         source,
                         techniques,
-                        &active_indices,
+                        wave_indices,
                         candidates,
                         overflow,
                         &opts,
                         sink_tx.as_ref(),
-                        classifier_idx,
-                        &mime_dep_indices,
+                        wave_classifier,
+                        wave_mime_deps,
                         &mime_catalog_matcher,
-                        &mut discovered_mime_candidates,
-                        &mut promoted_runs,
-                        &mut aggregate,
+                        mime_sink,
+                        promoted_runs,
+                        aggregate,
+                        allow_defer.then_some(deferred_waves),
                     );
                 }
             }
-            StagingStrategy::SharedRefcounted | StagingStrategy::ZeroCopyDirect => {
-                self.run_streaming_single_pass_fanout(
-                    root,
-                    source,
-                    techniques,
-                    &active_indices,
-                    candidates,
-                    overflow,
-                    &opts,
-                    sink_tx.as_ref(),
-                    classifier_idx,
-                    &mime_dep_indices,
-                    &mime_catalog_matcher,
-                    &mut discovered_mime_candidates,
-                    &mut promoted_runs,
-                    &mut aggregate,
-                    allow_defer_first_wave.then_some(&mut deferred_waves),
-                );
-            }
-        }
+        };
 
-        // Run any MIME-dependent techniques that received live-discovered inputs from `file-type`
-        // merged with any path/extension-matched inputs that had no conflicting MIME override.
+        let flush_and_promote_wave = |techniques: &mut [ScheduledTechnique],
+                                      promoted_runs: &mut Vec<(usize, String, String, String)>,
+                                      aggregate: &mut TechniqueOutcome| {
+            if !opts.bulk_promote || promoted_runs.is_empty() {
+                return;
+            }
+            let failed_runs = match async_sink.as_ref() {
+                Some(sink) => match sink.flush_barrier() {
+                    Ok(map) => map,
+                    Err(err) => {
+                        let msg = err.to_string();
+                        tracing::error!(error = %msg, "async duckdb sink barrier failed");
+                        aggregate.warnings += 1;
+                        let drained = std::mem::take(promoted_runs);
+                        for (idx, _, _, _) in drained {
+                            let t = &mut techniques[idx];
+                            self.finish_technique(
+                                t,
+                                "failed",
+                                "artifact-commit-failed",
+                                &msg,
+                                Some(msg.clone()),
+                            );
+                        }
+                        return;
+                    }
+                },
+                None => HashMap::new(),
+            };
+            self.promote_completed_streaming_runs(
+                source,
+                techniques,
+                std::mem::take(promoted_runs),
+                &failed_runs,
+                aggregate,
+            );
+        };
+
+        let has_later_work = defer_to_caller.is_some()
+            || !wave1_classifiers.is_empty()
+            || !mime_dep_indices.is_empty()
+            || !wave3_heavy_inproc.is_empty()
+            || !wave3_heavy_external.is_empty();
+
+        // Wave 0: Fast targeted non-MIME forensic techniques (browsers, prefetch, DPAPI,
+        // event logs, Discord, LevelDB, OneDrive, etc.). Completes and promotes immediately!
+        run_wave(
+            &wave0_fast_targeted,
+            false,
+            has_later_work || wave0_fast_targeted.len() > 1,
+            techniques,
+            candidates,
+            &mut discovered_mime_candidates,
+            &mut promoted_runs,
+            &mut deferred_waves,
+            &mut aggregate,
+        );
+        flush_and_promote_wave(techniques, &mut promoted_runs, &mut aggregate);
+
+        // Wave 1: Fast prefix-only classifiers (`file.type`, `extension.mismatch`).
+        // Decoupled from full-file hash/malware/audio/VSS so 571k files classify on
+        // 64 KiB prefixes alone and unlock Wave 2 MIME techniques in minutes!
+        run_wave(
+            &wave1_classifiers,
+            true,
+            defer_to_caller.is_some()
+                || !mime_dep_indices.is_empty()
+                || !wave3_heavy_inproc.is_empty()
+                || !wave3_heavy_external.is_empty()
+                || wave1_classifiers.len() > 1,
+            techniques,
+            candidates,
+            &mut discovered_mime_candidates,
+            &mut promoted_runs,
+            &mut deferred_waves,
+            &mut aggregate,
+        );
+        flush_and_promote_wave(techniques, &mut promoted_runs, &mut aggregate);
+
+        // Wave 2: MIME-dependent techniques unlocked by `file.type`, split into
+        // Wave 2A (fast MIME techniques, run immediately) and heavy MIME techniques
+        // (deferred to the trailing heavy wave alongside audio/shadow-copies/hash).
+        let mut wave2_heavy_mime = Vec::new();
         if !mime_dep_indices.is_empty() && !self.is_shutting_down() {
-            let mut active_mime_indices = Vec::new();
+            let mut wave2_fast_mime = Vec::new();
             for &idx in &mime_dep_indices {
                 if self.technique_cancelled(&techniques[idx])
                     || self.is_technique_cancel_requested(&techniques[idx].job.id)
@@ -1874,65 +2205,100 @@ impl IngestService {
                         None,
                     );
                 } else {
+                    let has_prefix_cap = materialization_prefix_bytes(&id).is_some();
+                    let tier = classify_streaming_wave_tier(&id, &list, has_prefix_cap);
                     candidates.insert(id, list);
-                    active_mime_indices.push(idx);
-                }
-            }
-            if !active_mime_indices.is_empty() {
-                let mut unused = HashMap::new();
-                match opts.staging {
-                    StagingStrategy::PerTechniqueRolling => {
-                        if let Some(dir_root) = root {
-                            self.run_streaming_per_technique(
-                                dir_root,
-                                source,
-                                techniques,
-                                &active_mime_indices,
-                                candidates,
-                                overflow,
-                                &opts,
-                                sink_tx.as_ref(),
-                                None,
-                                &[],
-                                &mime_catalog_matcher,
-                                &mut unused,
-                                &mut promoted_runs,
-                                &mut aggregate,
-                            );
+                    match tier {
+                        StreamingWaveTier::FastTargeted | StreamingWaveTier::FastClassifier => {
+                            wave2_fast_mime.push(idx);
+                        }
+                        StreamingWaveTier::HeavyInProcess | StreamingWaveTier::HeavyExternal => {
+                            wave2_heavy_mime.push(idx);
                         }
                     }
-                    StagingStrategy::SharedRefcounted | StagingStrategy::ZeroCopyDirect => {
-                        let allow_defer_mime =
-                            defer_to_caller.is_some() || active_mime_indices.len() > 1 || !deferred_waves.is_empty();
-                        self.run_streaming_single_pass_fanout(
-                            root,
-                            source,
-                            techniques,
-                            &active_mime_indices,
-                            candidates,
-                            overflow,
-                            &opts,
-                            sink_tx.as_ref(),
-                            None,
-                            &[],
-                            &mime_catalog_matcher,
-                            &mut unused,
-                            &mut promoted_runs,
-                            &mut aggregate,
-                            allow_defer_mime.then_some(&mut deferred_waves),
-                        );
-                    }
                 }
+            }
+            if !wave2_fast_mime.is_empty() {
+                run_wave(
+                    &wave2_fast_mime,
+                    false,
+                    defer_to_caller.is_some()
+                        || !wave2_heavy_mime.is_empty()
+                        || !wave3_heavy_inproc.is_empty()
+                        || !wave3_heavy_external.is_empty()
+                        || wave2_fast_mime.len() > 1,
+                    techniques,
+                    candidates,
+                    &mut discovered_mime_candidates,
+                    &mut promoted_runs,
+                    &mut deferred_waves,
+                    &mut aggregate,
+                );
+                flush_and_promote_wave(techniques, &mut promoted_runs, &mut aggregate);
             }
         }
 
-        // Either hand deferred techniques back to run_production_hybrid (so they wait
-        // until AFTER Phase B specialized techniques & Phase C derived files), or drain
-        // them here in deferral order now that all non-deferred streaming waves finished.
+        // Either hand trailing heavy waves (plus any examiner-deferred techniques) back
+        // to `run_production_hybrid` so Phase B specialized techniques (Registry, USN,
+        // MFT, DPAPI/Keychain, producers) & Phase C derived files finish BEFORE any
+        // multi-hour trailing scan, or execute Wave 3A (bulk in-process) then Wave 3B
+        // (heavy external workers) right here.
         if let Some(caller_deferred) = defer_to_caller {
+            for idx in wave3_heavy_inproc
+                .into_iter()
+                .chain(wave3_heavy_external.into_iter())
+                .chain(wave2_heavy_mime.into_iter())
+            {
+                let id = &techniques[idx].definition.manifest.id;
+                if let Some(list) = candidates.remove(id)
+                    && !list.is_empty()
+                {
+                    deferred_waves.entry(idx).or_default().extend(list);
+                }
+            }
             caller_deferred.extend(deferred_waves);
         } else {
-            while !deferred_waves.is_empty() {
+            // Wave 3A: Bulk in-process full-file scanners (`hash.lookup`, `malware.scanner`,
+            // `image.perceptual`) sharing ONE zero-temp-file E01 pass, completely isolated
+            // from slow external workers.
+            if !wave3_heavy_inproc.is_empty() && !self.is_shutting_down() {
+                run_wave(
+                    &wave3_heavy_inproc,
+                    false,
+                    !wave3_heavy_external.is_empty()
+                        || !wave2_heavy_mime.is_empty()
+                        || !deferred_waves.is_empty()
+                        || wave3_heavy_inproc.len() > 1,
+                    techniques,
+                    candidates,
+                    &mut discovered_mime_candidates,
+                    &mut promoted_runs,
+                    &mut deferred_waves,
+                    &mut aggregate,
+                );
+                flush_and_promote_wave(techniques, &mut promoted_runs, &mut aggregate);
+            }
+
+            // Wave 3B: Heavy external workers (`windows.shadow-copies`, `audio.transcription`,
+            // `object.detection`, etc.) with non-blocking per-slot backpressure spillover.
+            let mut heavy_external_all = wave3_heavy_external;
+            heavy_external_all.extend(wave2_heavy_mime);
+            if !heavy_external_all.is_empty() && !self.is_shutting_down() {
+                run_wave(
+                    &heavy_external_all,
+                    false,
+                    !deferred_waves.is_empty() || heavy_external_all.len() > 1,
+                    techniques,
+                    candidates,
+                    &mut discovered_mime_candidates,
+                    &mut promoted_runs,
+                    &mut deferred_waves,
+                    &mut aggregate,
+                );
+                flush_and_promote_wave(techniques, &mut promoted_runs, &mut aggregate);
+            }
+
+            while !deferred_waves.is_empty() && !self.is_shutting_down() {
                 let mut ordered: Vec<(usize, Vec<TechniqueCandidate>)> =
                     std::mem::take(&mut deferred_waves).into_iter().collect();
                 ordered.sort_by_key(|(idx, _)| self.technique_defer_rank(&techniques[*idx].job.id));
@@ -1977,25 +2343,30 @@ impl IngestService {
                     &mut aggregate,
                     allow_redefer.then_some(&mut deferred_waves),
                 );
+                flush_and_promote_wave(techniques, &mut promoted_runs, &mut aggregate);
             }
         }
 
-        // Drain the async DuckDB sink BEFORE promoting runs so every row is durably committed.
+        // Drain the async DuckDB sink BEFORE any final promotion so every row is durably committed.
         drop(sink_tx);
-        let mut sink_failed = None;
+        let mut sink_failed_global = None;
+        let mut sink_failed_runs = HashMap::new();
         if let Some(sink) = async_sink {
-            if let Err(err) = sink.finish() {
-                tracing::error!(error = %err, "async duckdb sink failed");
-                sink_failed = Some(err.to_string());
-                aggregate.warnings += 1;
+            match sink.finish() {
+                Ok(failed_map) => sink_failed_runs = failed_map,
+                Err(err) => {
+                    tracing::error!(error = %err, "async duckdb sink failed");
+                    sink_failed_global = Some(err.to_string());
+                    aggregate.warnings += 1;
+                }
             }
         }
 
-        // Perform bulk atomic promotion in ONE DuckDB transaction!
+        // Promote any remaining completed runs (typically already promoted per-wave above).
         if opts.bulk_promote && !promoted_runs.is_empty() {
-            if let Some(err_msg) = sink_failed {
-                for (idx, _, _, _) in &promoted_runs {
-                    let t = &mut techniques[*idx];
+            if let Some(err_msg) = sink_failed_global {
+                for (idx, _, _, _) in promoted_runs {
+                    let t = &mut techniques[idx];
                     self.finish_technique(
                         t,
                         "failed",
@@ -2005,65 +2376,104 @@ impl IngestService {
                     );
                 }
             } else {
-                let bulk_args: Vec<(String, String, String)> = promoted_runs
-                    .iter()
-                    .map(|(_, tid, ver, run_id)| (tid.clone(), ver.clone(), run_id.clone()))
-                    .collect();
-                let t0 = Instant::now();
-                match self
-                    .analytics
-                    .promote_artifact_runs_bulk(&source.case_id, &source.id, &bulk_args)
-                {
-                    Ok(watermark) => {
-                        perf_metrics::add_duckdb_promote(t0.elapsed().as_nanos() as u64);
-                        let completed_at = now();
-                        for (idx, _, _, _) in &promoted_runs {
-                            let t = &mut techniques[*idx];
-                            t.run_config.clear_secrets();
-                            let _ = self.control.clear_completed_inputs(&t.run.id);
-                            self.analytics.set_live_run(&t.run, false);
-                            self.publish_nonfatal(
-                                &t.run.case_id,
-                                "ingest.batchCommitted",
-                                &json!({
-                                    "jobId": t.job.id,
-                                    "moduleRunId": t.run.id,
-                                    "techniqueId": t.run.technique_id,
-                                    "dataSourceId": t.run.data_source_id,
-                                    "kind": "artifacts",
-                                    "rows": t.run.artifact_count,
-                                    "watermark": watermark,
-                                    "currentSet": true,
-                                }),
-                            );
-                            t.job.status = "complete".into();
-                            t.job.phase = "complete".into();
-                            t.job.completed_at = Some(completed_at.clone());
-                            t.run.status = "complete".into();
-                            t.run.completed_at = Some(completed_at.clone());
-                            self.persist_technique(t);
-                        }
-                    }
-                    Err(err) => {
-                        let msg = err.to_string();
-                        tracing::error!(error = %msg, "bulk promotion failed");
-                        aggregate.warnings += 1;
-                        for (idx, _, _, _) in &promoted_runs {
-                            let t = &mut techniques[*idx];
-                            self.finish_technique(
-                                t,
-                                "failed",
-                                "artifact-promotion-failed",
-                                "Analysis output was retained for audit but could not become the current result set",
-                                Some(msg.clone()),
-                            );
-                        }
-                    }
-                }
+                self.promote_completed_streaming_runs(
+                    source,
+                    techniques,
+                    promoted_runs,
+                    &sink_failed_runs,
+                    &mut aggregate,
+                );
             }
         }
 
         aggregate
+    }
+
+    fn promote_completed_streaming_runs(
+        &self,
+        source: &DataSourceRecord,
+        techniques: &mut [ScheduledTechnique],
+        promoted_runs: Vec<(usize, String, String, String)>,
+        failed_runs: &HashMap<String, String>,
+        aggregate: &mut TechniqueOutcome,
+    ) {
+        if promoted_runs.is_empty() {
+            return;
+        }
+        let mut healthy = Vec::with_capacity(promoted_runs.len());
+        for entry in promoted_runs {
+            if let Some(err_msg) = failed_runs.get(&entry.3) {
+                let t = &mut techniques[entry.0];
+                aggregate.warnings += 1;
+                self.finish_technique(
+                    t,
+                    "failed",
+                    "artifact-commit-failed",
+                    err_msg,
+                    Some(err_msg.clone()),
+                );
+            } else {
+                healthy.push(entry);
+            }
+        }
+        if healthy.is_empty() {
+            return;
+        }
+        let bulk_args: Vec<(String, String, String)> = healthy
+            .iter()
+            .map(|(_, tid, ver, run_id)| (tid.clone(), ver.clone(), run_id.clone()))
+            .collect();
+        let t0 = Instant::now();
+        match self
+            .analytics
+            .promote_artifact_runs_bulk(&source.case_id, &source.id, &bulk_args)
+        {
+            Ok(watermark) => {
+                perf_metrics::add_duckdb_promote(t0.elapsed().as_nanos() as u64);
+                let completed_at = now();
+                for (idx, _, _, _) in &healthy {
+                    let t = &mut techniques[*idx];
+                    t.run_config.clear_secrets();
+                    let _ = self.control.clear_completed_inputs(&t.run.id);
+                    self.analytics.set_live_run(&t.run, false);
+                    self.publish_nonfatal(
+                        &t.run.case_id,
+                        "ingest.batchCommitted",
+                        &json!({
+                            "jobId": t.job.id,
+                            "moduleRunId": t.run.id,
+                            "techniqueId": t.run.technique_id,
+                            "dataSourceId": t.run.data_source_id,
+                            "kind": "artifacts",
+                            "rows": t.run.artifact_count,
+                            "watermark": watermark,
+                            "currentSet": true,
+                        }),
+                    );
+                    t.job.status = "complete".into();
+                    t.job.phase = "complete".into();
+                    t.job.completed_at = Some(completed_at.clone());
+                    t.run.status = "complete".into();
+                    t.run.completed_at = Some(completed_at.clone());
+                    self.persist_technique(t);
+                }
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                tracing::error!(error = %msg, "bulk promotion failed");
+                aggregate.warnings += 1;
+                for (idx, _, _, _) in &healthy {
+                    let t = &mut techniques[*idx];
+                    self.finish_technique(
+                        t,
+                        "failed",
+                        "artifact-promotion-failed",
+                        "Analysis output was retained for audit but could not become the current result set",
+                        Some(msg.clone()),
+                    );
+                }
+            }
+        }
     }
 
     /// Route B: Each technique owns a persistent streaming worker + bounded rolling staging thread.
@@ -2077,7 +2487,7 @@ impl IngestService {
         candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
         overflow: &HashMap<String, u64>,
         opts: &StreamingOptions,
-        sink_tx: Option<&mpsc::SyncSender<SinkSubmission>>,
+        sink_tx: Option<&mpsc::SyncSender<SinkMessage>>,
         classifier_idx: Option<usize>,
         mime_dep_indices: &[usize],
         mime_catalog_matcher: &PreparedCatalogMatcher<'_, '_>,
@@ -2172,7 +2582,7 @@ impl IngestService {
         matched: Vec<TechniqueCandidate>,
         dropped: u64,
         opts: &StreamingOptions,
-        sink_tx: Option<&mpsc::SyncSender<SinkSubmission>>,
+        sink_tx: Option<&mpsc::SyncSender<SinkMessage>>,
         mime_router: Option<(
             &[usize],
             &PreparedCatalogMatcher<'_, '_>,
@@ -2469,7 +2879,7 @@ impl IngestService {
         candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
         overflow: &HashMap<String, u64>,
         opts: &StreamingOptions,
-        sink_tx: Option<&mpsc::SyncSender<SinkSubmission>>,
+        sink_tx: Option<&mpsc::SyncSender<SinkMessage>>,
         classifier_idx: Option<usize>,
         mime_dep_indices: &[usize],
         mime_catalog_matcher: &PreparedCatalogMatcher<'_, '_>,
@@ -2758,7 +3168,7 @@ impl IngestService {
                     if qualifies { opts.shard_workers } else { 1 }
                 }
             };
-            let chan_depth = if matches!(backend, SlotBackend::InProcess) { 16 } else { 8 };
+            let chan_depth = if matches!(backend, SlotBackend::InProcess) { 16 } else { 24 };
             for _ in 0..shards {
                 let (tx, rx) = mpsc::sync_channel::<StreamEnvelope>(chan_depth);
                 slot_senders[slot_pos].push(tx);
@@ -2958,8 +3368,9 @@ impl IngestService {
             fanout_order.sort_unstable_by(|&a, &b| {
                 let ca = &unique_files[a];
                 let cb = &unique_files[b];
-                extension_priority_bucket(ca)
-                    .cmp(&extension_priority_bucket(cb))
+                size_priority_tier(ca.size)
+                    .cmp(&size_priority_tier(cb.size))
+                    .then_with(|| extension_priority_bucket(ca).cmp(&extension_priority_bucket(cb)))
                     .then_with(|| {
                         locality_file_id_key(&ca.file_id).cmp(&locality_file_id_key(&cb.file_id))
                     })
@@ -2968,7 +3379,6 @@ impl IngestService {
             let unique_files_ref = &unique_files;
             let file_targets_ref = &file_targets;
             let fanout_order_ref = &fanout_order;
-            let slot_senders_ref = &slot_senders;
             let slot_prefix_ref = &slot_prefix;
             let slot_skip_comp_ref = &slot_skip_comp;
             let slot_filename_agnostic_ref = &slot_filename_agnostic;
@@ -2980,6 +3390,11 @@ impl IngestService {
             let slot_cancel_flags_ref = &slot_cancel_flags;
             let slot_defer_flags_ref = &slot_defer_flags;
             let slot_deferred_candidates_ref = &slot_deferred_candidates;
+            let slot_backpressure_spill: Vec<Mutex<Vec<usize>>> = (0..active_indices.len())
+                .map(|_| Mutex::new(Vec::new()))
+                .collect();
+            let slot_backpressure_spill_ref = &slot_backpressure_spill;
+            let allow_backpressure_spill = active_indices.len() > 1;
             let rr_ref = &rr_counters;
             let shared_stage_ref = &shared_stage_root;
             let window_ref = &window;
@@ -2997,6 +3412,693 @@ impl IngestService {
             let shared_image_session_ref = shared_image_session.as_ref();
             let hardlink_deduper = HardlinkStreamDeduper::default();
             let hardlink_deduper_ref = &hardlink_deduper;
+
+            // Shared single-candidate staging + dispatch helper used both by the
+            // parallel fan-out pass and by isolated per-slot backpressure drain threads.
+            let stage_and_dispatch = |stage_tag: &str,
+                                      fidx: usize,
+                                      candidate: &TechniqueCandidate,
+                                      targets: &[usize],
+                                      evidence_root: Option<&EvidenceRoot>,
+                                      parent_cache: &mut HashMap<PathBuf, EvidenceDirectory>,
+                                      spill_on_full: bool,
+                                      all_senders: Option<&[Vec<mpsc::SyncSender<StreamEnvelope>>]>,
+                                      single_senders: Option<&[mpsc::SyncSender<StreamEnvelope>]>| {
+                let any_needs_companions =
+                    targets.iter().any(|&s| !slot_skip_comp_ref[s]);
+                let max_prefix = if targets.iter().all(|&s| slot_prefix_ref[s].is_some())
+                {
+                    targets.iter().filter_map(|&s| slot_prefix_ref[s]).max()
+                } else {
+                    None
+                };
+
+                let stream_dedup_key = if root.is_none()
+                    && candidate.content_path.is_none()
+                {
+                    shared_image_session_ref.and_then(|session| {
+                        coord_ref.image_content.stream_dedup_key_with_session(
+                            &source.case_id,
+                            source,
+                            session,
+                            &candidate.file_id,
+                            candidate.size,
+                        )
+                    })
+                } else {
+                    None
+                };
+
+                let mut in_memory_entry: Option<Arc<InMemoryStreamData>> = None;
+                if root.is_none()
+                    && candidate.content_path.is_none()
+                    && !any_needs_companions
+                    && targets.iter().all(|&s| {
+                        slot_is_inprocess_ref[s]
+                            && slot_inprocess_full_limit_ref[s]
+                                .is_none_or(|lim| candidate.size <= lim as u64)
+                    })
+                {
+                    // Zero-temp-file direct in-memory streaming from EWF/Raw/NTFS!
+                    // Streams each file directly from the in-process chunk cache into
+                    // memory (computing MD5/SHA-1/SHA-256 on the fly and capturing the
+                    // 64 KiB prefix for file.type / extension.mismatch or full image
+                    // bytes <= 16 MiB for perceptual hashing) with ZERO temp files on
+                    // disk and ZERO OS AV scanner overhead.
+                    let t0 = Instant::now();
+                    let mut merged_hash_cfg: Option<InProcessHashConfig> = None;
+                    for &s in targets {
+                        if let Some(cfg) = slot_inprocess_hash_cfg_ref[s].as_ref() {
+                            match merged_hash_cfg.as_mut() {
+                                None => merged_hash_cfg = Some(cfg.clone()),
+                                Some(acc) => {
+                                    acc.has_md5 |= cfg.has_md5;
+                                    acc.has_sha1 |= cfg.has_sha1;
+                                    acc.has_sha256 |= cfg.has_sha256;
+                                    acc.max_input_bytes =
+                                        acc.max_input_bytes.max(cfg.max_input_bytes);
+                                }
+                            }
+                        }
+                    }
+                    let hash_cfg = merged_hash_cfg.as_ref();
+                    let needs_full_capture = targets
+                        .iter()
+                        .any(|&s| slot_inprocess_full_limit_ref[s].is_some());
+                    let mut capture_prefix_len = targets
+                        .iter()
+                        .map(|&s| slot_inprocess_read_bytes_ref[s])
+                        .max()
+                        .unwrap_or(0);
+                    if needs_full_capture {
+                        capture_prefix_len =
+                            capture_prefix_len.max(candidate.size as usize);
+                    }
+                    let want_hash = hash_cfg
+                        .is_some_and(|cfg| candidate.size <= cfg.max_input_bytes);
+                    let max_bytes = if want_hash || needs_full_capture {
+                        None
+                    } else {
+                        Some(candidate.size.min(capture_prefix_len as u64))
+                    };
+                    let mem_cache_key = stream_dedup_key.as_ref().map(|sk| {
+                        InMemoryStreamCacheKey {
+                            stream: sk.clone(),
+                            max_bytes,
+                            capture_prefix_len,
+                            md5: want_hash && hash_cfg.is_some_and(|c| c.has_md5),
+                            sha1: want_hash && hash_cfg.is_some_and(|c| c.has_sha1),
+                            sha256: want_hash
+                                && hash_cfg.is_some_and(|c| c.has_sha256),
+                        }
+                    });
+                    if let Some(ref mk) = mem_cache_key
+                        && let Some(cached) = hardlink_deduper_ref.get_in_memory(mk)
+                    {
+                        in_memory_entry = Some(cached);
+                    } else {
+                        let expected_stream_len =
+                            max_bytes.map_or(candidate.size, |m| candidate.size.min(m));
+                        let mut collector = DirectMemoryCollector::new(
+                            capture_prefix_len,
+                            want_hash.then_some(hash_cfg).flatten(),
+                        );
+                        let streamed = match shared_image_session_ref {
+                            Some(session) => coord_ref
+                                .image_content
+                                .try_stream_direct_with_session(
+                                    &source.case_id,
+                                    source,
+                                    session,
+                                    &candidate.file_id,
+                                    candidate.size,
+                                    max_bytes,
+                                    &mut collector,
+                                ),
+                            None => coord_ref.image_content.try_stream_direct_to(
+                                &source.case_id,
+                                source,
+                                &candidate.file_id,
+                                candidate.size,
+                                max_bytes,
+                                &mut collector,
+                            ),
+                        };
+                        if let Ok(true) = streamed
+                            && collector.total_written == expected_stream_len
+                        {
+                            perf_metrics::add_staging(
+                                t0.elapsed().as_nanos() as u64,
+                                0,
+                                collector.total_written,
+                            );
+                            let entry = Arc::new(collector.finish(candidate.size));
+                            if let Some(mk) = mem_cache_key {
+                                hardlink_deduper_ref
+                                    .put_in_memory(mk, Arc::clone(&entry));
+                            }
+                            in_memory_entry = Some(entry);
+                        }
+                    }
+                }
+
+                let shared_entry: Option<Arc<SharedStagedEntry>> =
+                    if in_memory_entry.is_some() {
+                        None
+                    } else if let (Some(dir_root), Some(ev_root)) = (root, evidence_root) {
+                        // Directory source path!
+                        let needs_prefix_copy = targets.iter().any(|&s| {
+                            prefix_truncation_needed(slot_prefix_ref[s], candidate.size)
+                        });
+                        let use_zero_copy = matches!(
+                            opts.staging,
+                            StagingStrategy::ZeroCopyDirect
+                        ) && candidate.content_path.is_none()
+                            && !needs_prefix_copy;
+
+                        if use_zero_copy {
+                            let t0 = Instant::now();
+                            let Ok(parent) = open_staging_parent_cached(
+                                ev_root,
+                                &candidate.relative_path,
+                                parent_cache,
+                            ) else {
+                                return;
+                            };
+                            let Some(basename) = candidate.relative_path.file_name() else {
+                                return;
+                            };
+                            let Ok(original) =
+                                open_staging_child(ev_root, parent, basename)
+                            else {
+                                return;
+                            };
+                            if original.len() != candidate.size {
+                                return;
+                            }
+                            let direct_path = dir_root.join(&candidate.relative_path);
+                            let mut companions = Vec::new();
+                            if any_needs_companions {
+                                for suffix in ["-wal", "-shm", "-journal"] {
+                                    let mut cname = basename.to_os_string();
+                                    cname.push(suffix);
+                                    if open_staging_child(ev_root, parent, &cname).is_ok() {
+                                        if let Some(p) = direct_path.parent() {
+                                            companions.push(p.join(&cname));
+                                        }
+                                    }
+                                }
+                            }
+                            perf_metrics::add_staging(
+                                t0.elapsed().as_nanos() as u64,
+                                0,
+                                0,
+                            );
+                            Some(Arc::new(SharedStagedEntry {
+                                stage_dir: None,
+                                stage_file: None,
+                                staged_path: direct_path,
+                                companions,
+                                permit: None,
+                            }))
+                        } else {
+                            // Directory shared refcounted staging (copy ONCE!)
+                            window_ref.acquire();
+                            let t0 = Instant::now();
+                            let fdir = shared_stage_ref.join(format!("f-{stage_tag}"));
+                            if fs::create_dir_all(&fdir).is_err() {
+                                window_ref.release();
+                                return;
+                            }
+                            let sname = safe_basename(&candidate.relative_path)
+                                .unwrap_or_else(|_| "input.bin".into());
+                            let spath = fdir.join(sname);
+                            let mut companions = Vec::new();
+                            let mut copied_bytes = 0u64;
+                            let mut copied_files = 0u64;
+                            let mat_size = max_prefix
+                                .map_or(candidate.size, |l| candidate.size.min(l));
+
+                            let ok = if let Some(content_path) = &candidate.content_path {
+                                if max_prefix.is_some() {
+                                    stage_derived_prefix(
+                                        data_dir_ref,
+                                        source,
+                                        content_path,
+                                        candidate.size,
+                                        mat_size,
+                                        &spath,
+                                    )
+                                    .is_ok()
+                                } else if let Ok((resolved, _)) =
+                                    validate_derived_content_path(
+                                        data_dir_ref,
+                                        source,
+                                        content_path,
+                                    )
+                                {
+                                    fs::copy(&resolved, &spath).is_ok()
+                                } else {
+                                    false
+                                }
+                            } else if let Ok(parent) = open_staging_parent_cached(
+                                ev_root,
+                                &candidate.relative_path,
+                                parent_cache,
+                            ) && let Ok(original) = open_staging_child(
+                                ev_root,
+                                parent,
+                                candidate.relative_path.file_name().unwrap_or_default(),
+                            ) {
+                                let c_ok = if max_prefix.is_some() {
+                                    copy_staging_evidence_prefix_checked(
+                                        ev_root,
+                                        &original,
+                                        candidate.size,
+                                        mat_size,
+                                        &spath,
+                                        false,
+                                    )
+                                    .is_ok()
+                                } else {
+                                    copy_staging_evidence(ev_root, &original, &spath).is_ok()
+                                };
+                                if c_ok && any_needs_companions {
+                                    if let Some(base) = candidate.relative_path.file_name() {
+                                        for suffix in ["-wal", "-shm", "-journal"] {
+                                            let mut cname = base.to_os_string();
+                                            cname.push(suffix);
+                                            if let Ok(comp) =
+                                                open_staging_child(ev_root, parent, &cname)
+                                            {
+                                                let ctarget = fdir.join(&cname);
+                                                if copy_staging_evidence(
+                                                    ev_root, &comp, &ctarget,
+                                                )
+                                                .is_ok()
+                                                {
+                                                    let _ = set_read_only(&ctarget);
+                                                    copied_bytes += comp.len();
+                                                    copied_files += 1;
+                                                    companions.push(ctarget);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                c_ok
+                            } else {
+                                false
+                            };
+
+                            if !ok {
+                                let _ = fs::remove_dir_all(&fdir);
+                                window_ref.release();
+                                return;
+                            }
+                            let _ = set_read_only(&spath);
+                            copied_bytes += mat_size;
+                            copied_files += 1;
+                            perf_metrics::add_staging(
+                                t0.elapsed().as_nanos() as u64,
+                                copied_files,
+                                copied_bytes,
+                            );
+                            Some(Arc::new(SharedStagedEntry {
+                                stage_dir: Some(fdir),
+                                stage_file: None,
+                                staged_path: spath,
+                                companions,
+                                permit: Some(window_ref.clone()),
+                            }))
+                        }
+                    } else {
+                        // Disk-image source path: parallel shared single-pass extraction
+                        // with physical NTFS stream deduplication across hard links!
+                        let use_flat_mstage = !any_needs_companions
+                            && targets.iter().all(|&s| slot_filename_agnostic_ref[s]);
+                        let dedup_claim = stream_dedup_key.as_ref().map(|sk| {
+                            hardlink_deduper_ref.claim_staged(sk.clone(), max_prefix)
+                        });
+                        if let Some(StagedDedupClaim::Reuse(existing)) = dedup_claim {
+                            if use_flat_mstage {
+                                Some(existing)
+                            } else {
+                                window_ref.acquire();
+                                let fdir = shared_stage_ref.join(format!("img-{stage_tag}"));
+                                let sname = safe_basename(&candidate.relative_path)
+                                    .unwrap_or_else(|_| "input.bin".into());
+                                let spath = fdir.join(sname);
+                                let linked = fs::create_dir_all(&fdir).is_ok()
+                                    && fs::hard_link(&existing.staged_path, &spath)
+                                        .or_else(|_| {
+                                            fs::copy(&existing.staged_path, &spath).map(|_| ())
+                                        })
+                                        .is_ok();
+                                if !linked {
+                                    let _ = fs::remove_dir_all(&fdir);
+                                    window_ref.release();
+                                    return;
+                                }
+                                let mut companions = Vec::new();
+                                if any_needs_companions {
+                                    if let Ok(img_comps) =
+                                        coord_ref.image_content.sqlite_companions(
+                                            &source.case_id,
+                                            source,
+                                            &candidate.file_id,
+                                        )
+                                    {
+                                        for comp in img_comps {
+                                            let ctarget = fdir.join(&comp.name);
+                                            let comp_res = match shared_image_session_ref {
+                                                Some(session) => coord_ref
+                                                    .image_content
+                                                    .extract_file_with_session(
+                                                        &source.case_id,
+                                                        source,
+                                                        session,
+                                                        &comp.file_id,
+                                                        comp.size,
+                                                        &ctarget,
+                                                    ),
+                                                None => coord_ref.image_content.extract_file(
+                                                    &source.case_id,
+                                                    source,
+                                                    &comp.file_id,
+                                                    comp.size,
+                                                    &ctarget,
+                                                ),
+                                            };
+                                            if comp_res.is_ok() {
+                                                let _ = set_read_only(&ctarget);
+                                                companions.push(ctarget);
+                                            }
+                                        }
+                                    }
+                                }
+                                Some(Arc::new(SharedStagedEntry {
+                                    stage_dir: Some(fdir),
+                                    stage_file: None,
+                                    staged_path: spath,
+                                    companions,
+                                    permit: Some(window_ref.clone()),
+                                }))
+                            }
+                        } else {
+                            let flight_guard = match dedup_claim {
+                                Some(StagedDedupClaim::Extract(g)) => Some(g),
+                                _ => None,
+                            };
+                            window_ref.acquire();
+                            let t0 = Instant::now();
+                            let (fdir_opt, spath) = if use_flat_mstage {
+                                (
+                                    None,
+                                    shared_stage_ref.join(format!("img-{stage_tag}.mstage")),
+                                )
+                            } else {
+                                let fdir = shared_stage_ref.join(format!("img-{stage_tag}"));
+                                if fs::create_dir_all(&fdir).is_err() {
+                                    window_ref.release();
+                                    return;
+                                }
+                                let sname = safe_basename(&candidate.relative_path)
+                                    .unwrap_or_else(|_| "input.bin".into());
+                                let spath = fdir.join(sname);
+                                (Some(fdir), spath)
+                            };
+                            let mut companions = Vec::new();
+                            let mut copied_bytes = 0u64;
+                            let mut copied_files = 0u64;
+                            let mat_size = max_prefix
+                                .map_or(candidate.size, |l| candidate.size.min(l));
+
+                            let ok = if let Some(content_path) = &candidate.content_path {
+                                if max_prefix.is_some() {
+                                    stage_derived_prefix(
+                                        data_dir_ref,
+                                        source,
+                                        content_path,
+                                        candidate.size,
+                                        mat_size,
+                                        &spath,
+                                    )
+                                    .is_ok()
+                                } else if let Ok((resolved, _)) =
+                                    validate_derived_content_path(
+                                        data_dir_ref,
+                                        source,
+                                        content_path,
+                                    )
+                                {
+                                    fs::copy(&resolved, &spath).is_ok()
+                                } else {
+                                    false
+                                }
+                            } else {
+                                let extracted = match (
+                                    shared_image_session_ref,
+                                    max_prefix.is_some(),
+                                ) {
+                                    (Some(session), true) => coord_ref
+                                        .image_content
+                                        .extract_file_prefix_with_session(
+                                            &source.case_id,
+                                            source,
+                                            session,
+                                            &candidate.file_id,
+                                            candidate.size,
+                                            mat_size as usize,
+                                            &spath,
+                                        ),
+                                    (Some(session), false) => coord_ref
+                                        .image_content
+                                        .extract_file_with_session(
+                                            &source.case_id,
+                                            source,
+                                            session,
+                                            &candidate.file_id,
+                                            candidate.size,
+                                            &spath,
+                                        ),
+                                    (None, true) => {
+                                        coord_ref.image_content.extract_file_prefix(
+                                            &source.case_id,
+                                            source,
+                                            &candidate.file_id,
+                                            candidate.size,
+                                            mat_size as usize,
+                                            &spath,
+                                        )
+                                    }
+                                    (None, false) => {
+                                        coord_ref.image_content.extract_file(
+                                            &source.case_id,
+                                            source,
+                                            &candidate.file_id,
+                                            candidate.size,
+                                            &spath,
+                                        )
+                                    }
+                                };
+                                if extracted.is_ok()
+                                    && any_needs_companions
+                                    && let Some(ref fdir) = fdir_opt
+                                {
+                                    if let Ok(img_comps) =
+                                        coord_ref.image_content.sqlite_companions(
+                                            &source.case_id,
+                                            source,
+                                            &candidate.file_id,
+                                        )
+                                    {
+                                        for comp in img_comps {
+                                            let ctarget = fdir.join(&comp.name);
+                                            let comp_res = match shared_image_session_ref {
+                                                Some(session) => coord_ref
+                                                    .image_content
+                                                    .extract_file_with_session(
+                                                        &source.case_id,
+                                                        source,
+                                                        session,
+                                                        &comp.file_id,
+                                                        comp.size,
+                                                        &ctarget,
+                                                    ),
+                                                None => coord_ref.image_content.extract_file(
+                                                    &source.case_id,
+                                                    source,
+                                                    &comp.file_id,
+                                                    comp.size,
+                                                    &ctarget,
+                                                ),
+                                            };
+                                            if comp_res.is_ok() {
+                                                let _ = set_read_only(&ctarget);
+                                                copied_bytes += comp.size;
+                                                copied_files += 1;
+                                                companions.push(ctarget);
+                                            }
+                                        }
+                                    }
+                                }
+                                extracted.is_ok()
+                            };
+
+                            if !ok {
+                                if let Some(ref fdir) = fdir_opt {
+                                    let _ = fs::remove_dir_all(fdir);
+                                } else {
+                                    remove_staged_file(&spath);
+                                }
+                                window_ref.release();
+                                return;
+                            }
+                            if !use_flat_mstage {
+                                let _ = set_read_only(&spath);
+                            }
+                            copied_bytes += mat_size;
+                            copied_files += 1;
+                            perf_metrics::add_staging(
+                                t0.elapsed().as_nanos() as u64,
+                                copied_files,
+                                copied_bytes,
+                            );
+                            let (stage_dir, stage_file) = match fdir_opt {
+                                Some(fdir) => (Some(fdir), None),
+                                None => (None, Some(spath.clone())),
+                            };
+                            let entry = Arc::new(SharedStagedEntry {
+                                stage_dir,
+                                stage_file,
+                                staged_path: spath,
+                                companions,
+                                permit: Some(window_ref.clone()),
+                            });
+                            if let Some(guard) = flight_guard {
+                                guard.finish(Arc::downgrade(&entry));
+                            }
+                            Some(entry)
+                        }
+                    };
+
+                if in_memory_entry.is_none() && shared_entry.is_none() {
+                    return;
+                }
+                let base_meta = base_input_metadata(candidate);
+                let source_path = candidate
+                    .relative_path
+                    .to_string_lossy()
+                    .replace('\\', "/");
+
+                let actual_staged_size = if in_memory_entry.is_some() {
+                    candidate.size
+                } else {
+                    max_prefix.map_or(candidate.size, |l| candidate.size.min(l))
+                };
+                for &slot_pos in targets {
+                    let senders: &[mpsc::SyncSender<StreamEnvelope>] = match (all_senders, single_senders) {
+                        (Some(all), _) => &all[slot_pos],
+                        (None, Some(one)) => one,
+                        (None, None) => &[],
+                    };
+                    if senders.is_empty() {
+                        continue;
+                    }
+                    let seq = rr_ref[slot_pos].fetch_add(1, Ordering::Relaxed);
+                    let shard_tx = &senders[seq % senders.len()];
+                    let mut metadata = base_meta.clone();
+                    if actual_staged_size < candidate.size
+                        && slot_prefix_ref[slot_pos].is_some()
+                    {
+                        metadata.insert(
+                            "materialization".into(),
+                            json!({
+                                "kind": "prefix", "offset": 0, "length": actual_staged_size,
+                                "logical_size": candidate.size,
+                            }),
+                        );
+                    }
+                    let staged_path = shared_entry
+                        .as_ref()
+                        .map(|e| e.staged_path.clone())
+                        .unwrap_or_default();
+                    let companions = if slot_skip_comp_ref[slot_pos] {
+                        Vec::new()
+                    } else {
+                        shared_entry
+                            .as_ref()
+                            .map(|e| e.companions.clone())
+                            .unwrap_or_default()
+                    };
+                    let staged = StagedInput {
+                        input_id: format!("in-{seq:06}"),
+                        worker_run_id: format!(
+                            "{}:stream-{}",
+                            slot_run_ids_ref[slot_pos],
+                            seq % senders.len()
+                        ),
+                        file_id: candidate.file_id.clone(),
+                        source_path: source_path.clone(),
+                        staged_path,
+                        companions,
+                        metadata,
+                        derivation_depth: candidate.derivation_depth,
+                        content_sha256: candidate.content_sha256.clone(),
+                        ancestry_hashes: candidate.ancestry_hashes.clone(),
+                    };
+                    let mut env = StreamEnvelope {
+                        staged,
+                        in_memory: in_memory_entry.clone(),
+                        _lease: shared_entry.clone(),
+                    };
+                    let mut full_spins = 0u32;
+                    loop {
+                        if aborted_ref.load(Ordering::Relaxed)
+                            || slot_cancel_flags_ref[slot_pos]
+                                .as_ref()
+                                .is_some_and(|flag| flag.load(Ordering::Acquire))
+                        {
+                            break;
+                        }
+                        if slot_defer_flags_ref[slot_pos]
+                            .as_ref()
+                            .is_some_and(|flag| flag.load(Ordering::Acquire))
+                        {
+                            slot_deferred_candidates_ref[slot_pos]
+                                .lock()
+                                .unwrap()
+                                .push(candidate.clone());
+                            break;
+                        }
+                        match shard_tx.try_send(env) {
+                            Ok(()) => break,
+                            Err(mpsc::TrySendError::Full(returned)) => {
+                                if spill_on_full && full_spins >= 5 {
+                                    // Never let one slow worker's full channel stall all
+                                    // shared fan-out extractor threads for fast techniques!
+                                    // Drop `returned` immediately (releasing its staging
+                                    // permit once other slots finish) and drain this slow
+                                    // slot on its own isolated feeder thread after fan-out.
+                                    slot_backpressure_spill_ref[slot_pos]
+                                        .lock()
+                                        .unwrap()
+                                        .push(fidx);
+                                    drop(returned);
+                                    break;
+                                }
+                                full_spins = full_spins.saturating_add(1);
+                                env = returned;
+                                thread::sleep(Duration::from_millis(5));
+                            }
+                            Err(mpsc::TrySendError::Disconnected(_)) => break,
+                        }
+                    }
+                }
+            };
+            let stage_and_dispatch_ref = &stage_and_dispatch;
+            let slot_senders_ref = &slot_senders;
 
             thread::scope(|fan_scope| {
                 for _ in 0..fanout_threads {
@@ -3045,699 +4147,102 @@ impl IngestService {
                                 }
                                 active_targets.push(s);
                             }
-                            let targets = active_targets.as_slice();
-                            if targets.is_empty() {
+                            if active_targets.is_empty() {
                                 continue;
                             }
-
-                            let any_needs_companions =
-                                targets.iter().any(|&s| !slot_skip_comp_ref[s]);
-                            let max_prefix = if targets.iter().all(|&s| slot_prefix_ref[s].is_some())
-                            {
-                                targets.iter().filter_map(|&s| slot_prefix_ref[s]).max()
-                            } else {
-                                None
-                            };
-
-                            let stream_dedup_key = if root.is_none()
-                                && candidate.content_path.is_none()
-                            {
-                                shared_image_session_ref.and_then(|session| {
-                                    coord_ref.image_content.stream_dedup_key_with_session(
-                                        &source.case_id,
-                                        source,
-                                        session,
-                                        &candidate.file_id,
-                                        candidate.size,
-                                    )
-                                })
-                            } else {
-                                None
-                            };
-
-                            let mut in_memory_entry: Option<Arc<InMemoryStreamData>> = None;
-                            if root.is_none()
-                                && candidate.content_path.is_none()
-                                && !any_needs_companions
-                                && targets.iter().all(|&s| {
-                                    slot_is_inprocess_ref[s]
-                                        && slot_inprocess_full_limit_ref[s]
-                                            .is_none_or(|lim| candidate.size <= lim as u64)
-                                })
-                            {
-                                // Zero-temp-file direct in-memory streaming from EWF/Raw/NTFS!
-                                // Streams each file directly from the in-process chunk cache into
-                                // memory (computing MD5/SHA-1/SHA-256 on the fly and capturing the
-                                // 64 KiB prefix for file.type / extension.mismatch or full image
-                                // bytes <= 16 MiB for perceptual hashing) with ZERO temp files on
-                                // disk and ZERO OS AV scanner overhead.
-                                let t0 = Instant::now();
-                                let mut merged_hash_cfg: Option<InProcessHashConfig> = None;
-                                for &s in targets {
-                                    if let Some(cfg) = slot_inprocess_hash_cfg_ref[s].as_ref() {
-                                        match merged_hash_cfg.as_mut() {
-                                            None => merged_hash_cfg = Some(cfg.clone()),
-                                            Some(acc) => {
-                                                acc.has_md5 |= cfg.has_md5;
-                                                acc.has_sha1 |= cfg.has_sha1;
-                                                acc.has_sha256 |= cfg.has_sha256;
-                                                acc.max_input_bytes =
-                                                    acc.max_input_bytes.max(cfg.max_input_bytes);
-                                            }
-                                        }
-                                    }
-                                }
-                                let hash_cfg = merged_hash_cfg.as_ref();
-                                let needs_full_capture = targets
-                                    .iter()
-                                    .any(|&s| slot_inprocess_full_limit_ref[s].is_some());
-                                let mut capture_prefix_len = targets
-                                    .iter()
-                                    .map(|&s| slot_inprocess_read_bytes_ref[s])
-                                    .max()
-                                    .unwrap_or(0);
-                                if needs_full_capture {
-                                    capture_prefix_len =
-                                        capture_prefix_len.max(candidate.size as usize);
-                                }
-                                let want_hash = hash_cfg
-                                    .is_some_and(|cfg| candidate.size <= cfg.max_input_bytes);
-                                let max_bytes = if want_hash || needs_full_capture {
-                                    None
-                                } else {
-                                    Some(candidate.size.min(capture_prefix_len as u64))
-                                };
-                                let mem_cache_key = stream_dedup_key.as_ref().map(|sk| {
-                                    InMemoryStreamCacheKey {
-                                        stream: sk.clone(),
-                                        max_bytes,
-                                        capture_prefix_len,
-                                        md5: want_hash && hash_cfg.is_some_and(|c| c.has_md5),
-                                        sha1: want_hash && hash_cfg.is_some_and(|c| c.has_sha1),
-                                        sha256: want_hash
-                                            && hash_cfg.is_some_and(|c| c.has_sha256),
-                                    }
-                                });
-                                if let Some(ref mk) = mem_cache_key
-                                    && let Some(cached) = hardlink_deduper_ref.get_in_memory(mk)
-                                {
-                                    in_memory_entry = Some(cached);
-                                } else {
-                                    let expected_stream_len =
-                                        max_bytes.map_or(candidate.size, |m| candidate.size.min(m));
-                                    let mut collector = DirectMemoryCollector::new(
-                                        capture_prefix_len,
-                                        want_hash.then_some(hash_cfg).flatten(),
-                                    );
-                                    let streamed = match shared_image_session_ref {
-                                        Some(session) => coord_ref
-                                            .image_content
-                                            .try_stream_direct_with_session(
-                                                &source.case_id,
-                                                source,
-                                                session,
-                                                &candidate.file_id,
-                                                candidate.size,
-                                                max_bytes,
-                                                &mut collector,
-                                            ),
-                                        None => coord_ref.image_content.try_stream_direct_to(
-                                            &source.case_id,
-                                            source,
-                                            &candidate.file_id,
-                                            candidate.size,
-                                            max_bytes,
-                                            &mut collector,
-                                        ),
-                                    };
-                                    if let Ok(true) = streamed
-                                        && collector.total_written == expected_stream_len
-                                    {
-                                        perf_metrics::add_staging(
-                                            t0.elapsed().as_nanos() as u64,
-                                            0,
-                                            collector.total_written,
-                                        );
-                                        let entry = Arc::new(collector.finish(candidate.size));
-                                        if let Some(mk) = mem_cache_key {
-                                            hardlink_deduper_ref
-                                                .put_in_memory(mk, Arc::clone(&entry));
-                                        }
-                                        in_memory_entry = Some(entry);
-                                    }
-                                }
-                            }
-
-                            let shared_entry: Option<Arc<SharedStagedEntry>> =
-                                if in_memory_entry.is_some() {
-                                    None
-                                } else if let (Some(dir_root), Some(ev_root)) =
-                                    (root, evidence_root.as_ref())
-                                {
-                                    // Directory source path!
-                                    let needs_prefix_copy = targets.iter().any(|&s| {
-                                        prefix_truncation_needed(slot_prefix_ref[s], candidate.size)
-                                    });
-                                    let use_zero_copy = matches!(
-                                        opts.staging,
-                                        StagingStrategy::ZeroCopyDirect
-                                    ) && candidate.content_path.is_none()
-                                        && !needs_prefix_copy;
-
-                                    if use_zero_copy {
-                                        let t0 = Instant::now();
-                                        let Ok(parent) = open_staging_parent_cached(
-                                            ev_root,
-                                            &candidate.relative_path,
-                                            &mut parent_cache,
-                                        ) else {
-                                            continue;
-                                        };
-                                        let Some(basename) = candidate.relative_path.file_name()
-                                        else {
-                                            continue;
-                                        };
-                                        let Ok(original) =
-                                            open_staging_child(ev_root, parent, basename)
-                                        else {
-                                            continue;
-                                        };
-                                        if original.len() != candidate.size {
-                                            continue;
-                                        }
-                                        let direct_path = dir_root.join(&candidate.relative_path);
-                                        let mut companions = Vec::new();
-                                        if any_needs_companions {
-                                            for suffix in ["-wal", "-shm", "-journal"] {
-                                                let mut cname = basename.to_os_string();
-                                                cname.push(suffix);
-                                                if open_staging_child(ev_root, parent, &cname)
-                                                    .is_ok()
-                                                {
-                                                    if let Some(p) = direct_path.parent() {
-                                                        companions.push(p.join(&cname));
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        perf_metrics::add_staging(
-                                            t0.elapsed().as_nanos() as u64,
-                                            0,
-                                            0,
-                                        );
-                                        Some(Arc::new(SharedStagedEntry {
-                                            stage_dir: None,
-                                            stage_file: None,
-                                            staged_path: direct_path,
-                                            companions,
-                                            permit: None,
-                                        }))
-                                    } else {
-                                        // Directory shared refcounted staging (copy ONCE!)
-                                        window_ref.acquire();
-                                        let t0 = Instant::now();
-                                        let fdir = shared_stage_ref.join(format!("f-{fidx:06}"));
-                                        if fs::create_dir_all(&fdir).is_err() {
-                                            window_ref.release();
-                                            continue;
-                                        }
-                                        let sname = safe_basename(&candidate.relative_path)
-                                            .unwrap_or_else(|_| "input.bin".into());
-                                        let spath = fdir.join(sname);
-                                        let mut companions = Vec::new();
-                                        let mut copied_bytes = 0u64;
-                                        let mut copied_files = 0u64;
-                                        let mat_size = max_prefix
-                                            .map_or(candidate.size, |l| candidate.size.min(l));
-
-                                        let ok = if let Some(content_path) = &candidate.content_path
-                                        {
-                                            if max_prefix.is_some() {
-                                                stage_derived_prefix(
-                                                    data_dir_ref,
-                                                    source,
-                                                    content_path,
-                                                    candidate.size,
-                                                    mat_size,
-                                                    &spath,
-                                                )
-                                                .is_ok()
-                                            } else if let Ok((resolved, _)) =
-                                                validate_derived_content_path(
-                                                    data_dir_ref,
-                                                    source,
-                                                    content_path,
-                                                )
-                                            {
-                                                fs::copy(&resolved, &spath).is_ok()
-                                            } else {
-                                                false
-                                            }
-                                        } else if let Ok(parent) = open_staging_parent_cached(
-                                            ev_root,
-                                            &candidate.relative_path,
-                                            &mut parent_cache,
-                                        ) && let Ok(original) = open_staging_child(
-                                            ev_root,
-                                            parent,
-                                            candidate.relative_path.file_name().unwrap_or_default(),
-                                        ) {
-                                            let c_ok = if max_prefix.is_some() {
-                                                copy_staging_evidence_prefix_checked(
-                                                    ev_root,
-                                                    &original,
-                                                    candidate.size,
-                                                    mat_size,
-                                                    &spath,
-                                                    false,
-                                                )
-                                                .is_ok()
-                                            } else {
-                                                copy_staging_evidence(ev_root, &original, &spath)
-                                                    .is_ok()
-                                            };
-                                            if c_ok && any_needs_companions {
-                                                if let Some(base) =
-                                                    candidate.relative_path.file_name()
-                                                {
-                                                    for suffix in ["-wal", "-shm", "-journal"] {
-                                                        let mut cname = base.to_os_string();
-                                                        cname.push(suffix);
-                                                        if let Ok(comp) = open_staging_child(
-                                                            ev_root, parent, &cname,
-                                                        ) {
-                                                            let ctarget = fdir.join(&cname);
-                                                            if copy_staging_evidence(
-                                                                ev_root, &comp, &ctarget,
-                                                            )
-                                                            .is_ok()
-                                                            {
-                                                                let _ = set_read_only(&ctarget);
-                                                                copied_bytes += comp.len();
-                                                                copied_files += 1;
-                                                                companions.push(ctarget);
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            c_ok
-                                        } else {
-                                            false
-                                        };
-
-                                        if !ok {
-                                            let _ = fs::remove_dir_all(&fdir);
-                                            window_ref.release();
-                                            continue;
-                                        }
-                                        let _ = set_read_only(&spath);
-                                        copied_bytes += mat_size;
-                                        copied_files += 1;
-                                        perf_metrics::add_staging(
-                                            t0.elapsed().as_nanos() as u64,
-                                            copied_files,
-                                            copied_bytes,
-                                        );
-                                        Some(Arc::new(SharedStagedEntry {
-                                            stage_dir: Some(fdir),
-                                            stage_file: None,
-                                            staged_path: spath,
-                                            companions,
-                                            permit: Some(window_ref.clone()),
-                                        }))
-                                    }
-                                } else {
-                                    // Disk-image source path: parallel shared single-pass extraction
-                                    // with physical NTFS stream deduplication across hard links!
-                                    let use_flat_mstage = !any_needs_companions
-                                        && targets
-                                            .iter()
-                                            .all(|&s| slot_filename_agnostic_ref[s]);
-                                    let dedup_claim = stream_dedup_key.as_ref().map(|sk| {
-                                        hardlink_deduper_ref.claim_staged(sk.clone(), max_prefix)
-                                    });
-                                    if let Some(StagedDedupClaim::Reuse(existing)) = dedup_claim {
-                                        if use_flat_mstage {
-                                            // Filename-agnostic hard link: reuse exact staged file
-                                            // with zero disk I/O, zero icat/EWF read, and zero extra permit!
-                                            Some(existing)
-                                        } else {
-                                            window_ref.acquire();
-                                            let fdir =
-                                                shared_stage_ref.join(format!("img-{fidx:06}"));
-                                            let sname = safe_basename(&candidate.relative_path)
-                                                .unwrap_or_else(|_| "input.bin".into());
-                                            let spath = fdir.join(sname);
-                                            let linked = fs::create_dir_all(&fdir).is_ok()
-                                                && fs::hard_link(&existing.staged_path, &spath)
-                                                    .or_else(|_| {
-                                                        fs::copy(&existing.staged_path, &spath)
-                                                            .map(|_| ())
-                                                    })
-                                                    .is_ok();
-                                            if !linked {
-                                                let _ = fs::remove_dir_all(&fdir);
-                                                window_ref.release();
-                                                continue;
-                                            }
-                                            let mut companions = Vec::new();
-                                            if any_needs_companions {
-                                                if let Ok(img_comps) =
-                                                    coord_ref.image_content.sqlite_companions(
-                                                        &source.case_id,
-                                                        source,
-                                                        &candidate.file_id,
-                                                    )
-                                                {
-                                                    for comp in img_comps {
-                                                        let ctarget = fdir.join(&comp.name);
-                                                        let comp_res = match shared_image_session_ref
-                                                        {
-                                                            Some(session) => coord_ref
-                                                                .image_content
-                                                                .extract_file_with_session(
-                                                                    &source.case_id,
-                                                                    source,
-                                                                    session,
-                                                                    &comp.file_id,
-                                                                    comp.size,
-                                                                    &ctarget,
-                                                                ),
-                                                            None => {
-                                                                coord_ref.image_content.extract_file(
-                                                                    &source.case_id,
-                                                                    source,
-                                                                    &comp.file_id,
-                                                                    comp.size,
-                                                                    &ctarget,
-                                                                )
-                                                            }
-                                                        };
-                                                        if comp_res.is_ok() {
-                                                            let _ = set_read_only(&ctarget);
-                                                            companions.push(ctarget);
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            Some(Arc::new(SharedStagedEntry {
-                                                stage_dir: Some(fdir),
-                                                stage_file: None,
-                                                staged_path: spath,
-                                                companions,
-                                                permit: Some(window_ref.clone()),
-                                            }))
-                                        }
-                                    } else {
-                                        let flight_guard = match dedup_claim {
-                                            Some(StagedDedupClaim::Extract(g)) => Some(g),
-                                            _ => None,
-                                        };
-                                        window_ref.acquire();
-                                        let t0 = Instant::now();
-                                        let (fdir_opt, spath) = if use_flat_mstage {
-                                            (
-                                                None,
-                                                shared_stage_ref
-                                                    .join(format!("img-{fidx:06}.mstage")),
-                                            )
-                                        } else {
-                                            let fdir =
-                                                shared_stage_ref.join(format!("img-{fidx:06}"));
-                                            if fs::create_dir_all(&fdir).is_err() {
-                                                window_ref.release();
-                                                continue;
-                                            }
-                                            let sname = safe_basename(&candidate.relative_path)
-                                                .unwrap_or_else(|_| "input.bin".into());
-                                            let spath = fdir.join(sname);
-                                            (Some(fdir), spath)
-                                        };
-                                        let mut companions = Vec::new();
-                                        let mut copied_bytes = 0u64;
-                                        let mut copied_files = 0u64;
-                                        let mat_size = max_prefix
-                                            .map_or(candidate.size, |l| candidate.size.min(l));
-
-                                        let ok = if let Some(content_path) = &candidate.content_path
-                                        {
-                                            if max_prefix.is_some() {
-                                                stage_derived_prefix(
-                                                    data_dir_ref,
-                                                    source,
-                                                    content_path,
-                                                    candidate.size,
-                                                    mat_size,
-                                                    &spath,
-                                                )
-                                                .is_ok()
-                                            } else if let Ok((resolved, _)) =
-                                                validate_derived_content_path(
-                                                    data_dir_ref,
-                                                    source,
-                                                    content_path,
-                                                )
-                                            {
-                                                fs::copy(&resolved, &spath).is_ok()
-                                            } else {
-                                                false
-                                            }
-                                        } else {
-                                            let extracted = match (
-                                                shared_image_session_ref,
-                                                max_prefix.is_some(),
-                                            ) {
-                                                (Some(session), true) => coord_ref
-                                                    .image_content
-                                                    .extract_file_prefix_with_session(
-                                                        &source.case_id,
-                                                        source,
-                                                        session,
-                                                        &candidate.file_id,
-                                                        candidate.size,
-                                                        mat_size as usize,
-                                                        &spath,
-                                                    ),
-                                                (Some(session), false) => coord_ref
-                                                    .image_content
-                                                    .extract_file_with_session(
-                                                        &source.case_id,
-                                                        source,
-                                                        session,
-                                                        &candidate.file_id,
-                                                        candidate.size,
-                                                        &spath,
-                                                    ),
-                                                (None, true) => {
-                                                    coord_ref.image_content.extract_file_prefix(
-                                                        &source.case_id,
-                                                        source,
-                                                        &candidate.file_id,
-                                                        candidate.size,
-                                                        mat_size as usize,
-                                                        &spath,
-                                                    )
-                                                }
-                                                (None, false) => {
-                                                    coord_ref.image_content.extract_file(
-                                                        &source.case_id,
-                                                        source,
-                                                        &candidate.file_id,
-                                                        candidate.size,
-                                                        &spath,
-                                                    )
-                                                }
-                                            };
-                                            if extracted.is_ok()
-                                                && any_needs_companions
-                                                && let Some(ref fdir) = fdir_opt
-                                            {
-                                                if let Ok(img_comps) =
-                                                    coord_ref.image_content.sqlite_companions(
-                                                        &source.case_id,
-                                                        source,
-                                                        &candidate.file_id,
-                                                    )
-                                                {
-                                                    for comp in img_comps {
-                                                        let ctarget = fdir.join(&comp.name);
-                                                        let comp_res = match shared_image_session_ref
-                                                        {
-                                                            Some(session) => coord_ref
-                                                                .image_content
-                                                                .extract_file_with_session(
-                                                                    &source.case_id,
-                                                                    source,
-                                                                    session,
-                                                                    &comp.file_id,
-                                                                    comp.size,
-                                                                    &ctarget,
-                                                                ),
-                                                            None => {
-                                                                coord_ref.image_content.extract_file(
-                                                                    &source.case_id,
-                                                                    source,
-                                                                    &comp.file_id,
-                                                                    comp.size,
-                                                                    &ctarget,
-                                                                )
-                                                            }
-                                                        };
-                                                        if comp_res.is_ok() {
-                                                            let _ = set_read_only(&ctarget);
-                                                            copied_bytes += comp.size;
-                                                            copied_files += 1;
-                                                            companions.push(ctarget);
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            extracted.is_ok()
-                                        };
-
-                                        if !ok {
-                                            if let Some(ref fdir) = fdir_opt {
-                                                let _ = fs::remove_dir_all(fdir);
-                                            } else {
-                                                remove_staged_file(&spath);
-                                            }
-                                            window_ref.release();
-                                            continue;
-                                        }
-                                        if !use_flat_mstage {
-                                            let _ = set_read_only(&spath);
-                                        }
-                                        copied_bytes += mat_size;
-                                        copied_files += 1;
-                                        perf_metrics::add_staging(
-                                            t0.elapsed().as_nanos() as u64,
-                                            copied_files,
-                                            copied_bytes,
-                                        );
-                                        let (stage_dir, stage_file) = match fdir_opt {
-                                            Some(fdir) => (Some(fdir), None),
-                                            None => (None, Some(spath.clone())),
-                                        };
-                                        let entry = Arc::new(SharedStagedEntry {
-                                            stage_dir,
-                                            stage_file,
-                                            staged_path: spath,
-                                            companions,
-                                            permit: Some(window_ref.clone()),
-                                        });
-                                        if let Some(guard) = flight_guard {
-                                            guard.finish(Arc::downgrade(&entry));
-                                        }
-                                        Some(entry)
-                                    }
-                                };
-
-                            if in_memory_entry.is_none() && shared_entry.is_none() {
-                                continue;
-                            }
-                            let base_meta = base_input_metadata(candidate);
-                            let source_path = candidate
-                                .relative_path
-                                .to_string_lossy()
-                                .replace('\\', "/");
-
-                            let actual_staged_size = if in_memory_entry.is_some() {
-                                candidate.size
-                            } else {
-                                max_prefix.map_or(candidate.size, |l| candidate.size.min(l))
-                            };
-                            for &slot_pos in targets {
-                                let senders = &slot_senders_ref[slot_pos];
-                                if senders.is_empty() {
-                                    continue;
-                                }
-                                let seq = rr_ref[slot_pos].fetch_add(1, Ordering::Relaxed);
-                                let shard_tx = &senders[seq % senders.len()];
-                                let mut metadata = base_meta.clone();
-                                // Only attach prefix materialization metadata when the staged
-                                // file on disk is actually truncated to a prefix; when another
-                                // target (such as hash.lookup) materialized the full file,
-                                // claiming a smaller prefix length causes file-type validation
-                                // to fail with a non-recoverable length mismatch.
-                                if actual_staged_size < candidate.size
-                                    && slot_prefix_ref[slot_pos].is_some()
-                                {
-                                    metadata.insert(
-                                        "materialization".into(),
-                                        json!({
-                                            "kind": "prefix", "offset": 0, "length": actual_staged_size,
-                                            "logical_size": candidate.size,
-                                        }),
-                                    );
-                                }
-                                let staged_path = shared_entry
-                                    .as_ref()
-                                    .map(|e| e.staged_path.clone())
-                                    .unwrap_or_default();
-                                let companions = if slot_skip_comp_ref[slot_pos] {
-                                    Vec::new()
-                                } else {
-                                    shared_entry
-                                        .as_ref()
-                                        .map(|e| e.companions.clone())
-                                        .unwrap_or_default()
-                                };
-                                let staged = StagedInput {
-                                    input_id: format!("in-{seq:06}"),
-                                    worker_run_id: format!(
-                                        "{}:stream-{}",
-                                        slot_run_ids_ref[slot_pos],
-                                        seq % senders.len()
-                                    ),
-                                    file_id: candidate.file_id.clone(),
-                                    source_path: source_path.clone(),
-                                    staged_path,
-                                    companions,
-                                    metadata,
-                                    derivation_depth: candidate.derivation_depth,
-                                    content_sha256: candidate.content_sha256.clone(),
-                                    ancestry_hashes: candidate.ancestry_hashes.clone(),
-                                };
-                                let mut env = StreamEnvelope {
-                                    staged,
-                                    in_memory: in_memory_entry.clone(),
-                                    _lease: shared_entry.clone(),
-                                };
-                                loop {
-                                    if aborted_ref.load(Ordering::Relaxed)
-                                        || slot_cancel_flags_ref[slot_pos]
-                                            .as_ref()
-                                            .is_some_and(|flag| flag.load(Ordering::Acquire))
-                                    {
-                                        break;
-                                    }
-                                    if slot_defer_flags_ref[slot_pos]
-                                        .as_ref()
-                                        .is_some_and(|flag| flag.load(Ordering::Acquire))
-                                    {
-                                        slot_deferred_candidates_ref[slot_pos]
-                                            .lock()
-                                            .unwrap()
-                                            .push(candidate.clone());
-                                        break;
-                                    }
-                                    match shard_tx.try_send(env) {
-                                        Ok(()) => break,
-                                        Err(mpsc::TrySendError::Full(returned)) => {
-                                            env = returned;
-                                            thread::sleep(Duration::from_millis(5));
-                                        }
-                                        Err(mpsc::TrySendError::Disconnected(_)) => break,
-                                    }
-                                }
-                            }
+                            // Feed in-process scanners before external workers so a slow
+                            // external channel never delays in-process delivery.
+                            active_targets.sort_unstable_by_key(|&s| {
+                                if slot_is_inprocess_ref[s] { 0u8 } else { 1u8 }
+                            });
+                            let stage_tag = format!("{fidx:06}");
+                            stage_and_dispatch_ref(
+                                &stage_tag,
+                                fidx,
+                                candidate,
+                                &active_targets,
+                                evidence_root.as_ref(),
+                                &mut parent_cache,
+                                allow_backpressure_spill,
+                                Some(slot_senders_ref.as_slice()),
+                                None,
+                            );
                         }
                     });
                 }
             });
 
-            drop(slot_senders);
+            // Immediately close channels for every fast slot that had zero spillover so
+            // fast workers finish right away, while draining any backpressure-spilled
+            // slow slots concurrently on isolated per-slot feeder threads.
+            thread::scope(|drain_scope| {
+                for (slot_pos, senders) in slot_senders.into_iter().enumerate() {
+                    let mut spilled =
+                        std::mem::take(&mut *slot_backpressure_spill[slot_pos].lock().unwrap());
+                    if spilled.is_empty() || aborted_ref.load(Ordering::Acquire) {
+                        drop(senders);
+                        continue;
+                    }
+                    spilled.sort_unstable_by(|&a, &b| {
+                        let ca = &unique_files_ref[a];
+                        let cb = &unique_files_ref[b];
+                        size_priority_tier(ca.size)
+                            .cmp(&size_priority_tier(cb.size))
+                            .then_with(|| {
+                                extension_priority_bucket(ca).cmp(&extension_priority_bucket(cb))
+                            })
+                            .then_with(|| {
+                                locality_file_id_key(&ca.file_id)
+                                    .cmp(&locality_file_id_key(&cb.file_id))
+                            })
+                    });
+                    drain_scope.spawn(move || {
+                        let evidence_root = root.and_then(|r| {
+                            EvidenceRoot::open(r, RootOptions::default()).ok()
+                        });
+                        if root.is_some() && evidence_root.is_none() {
+                            drop(senders);
+                            return;
+                        }
+                        let mut parent_cache = HashMap::<PathBuf, EvidenceDirectory>::new();
+                        let one_target = [slot_pos];
+                        for fidx in spilled {
+                            if aborted_ref.load(Ordering::Relaxed)
+                                || coord_ref.is_shutting_down()
+                                || slot_cancel_flags_ref[slot_pos]
+                                    .as_ref()
+                                    .is_some_and(|flag| flag.load(Ordering::Acquire))
+                            {
+                                break;
+                            }
+                            let candidate = &unique_files_ref[fidx];
+                            if slot_defer_flags_ref[slot_pos]
+                                .as_ref()
+                                .is_some_and(|flag| flag.load(Ordering::Acquire))
+                            {
+                                slot_deferred_candidates_ref[slot_pos]
+                                    .lock()
+                                    .unwrap()
+                                    .push(candidate.clone());
+                                continue;
+                            }
+                            let stage_tag = format!("sp{slot_pos}-{fidx:06}");
+                            stage_and_dispatch_ref(
+                                &stage_tag,
+                                fidx,
+                                candidate,
+                                &one_target,
+                                evidence_root.as_ref(),
+                                &mut parent_cache,
+                                false,
+                                None,
+                                Some(senders.as_slice()),
+                            );
+                        }
+                        drop(senders);
+                    });
+                }
+            });
         });
 
         if needs_shared_dir {
@@ -3811,7 +4316,7 @@ impl IngestService {
         source: &DataSourceRecord,
         technique: &mut ScheduledTechnique,
         rxs: Vec<mpsc::Receiver<StreamEnvelope>>,
-        sink_tx: Option<&mpsc::SyncSender<SinkSubmission>>,
+        sink_tx: Option<&mpsc::SyncSender<SinkMessage>>,
         abort: &Arc<AtomicBool>,
         mime_router: Option<(
             &[usize],
@@ -3919,12 +4424,12 @@ impl IngestService {
                                 let completed_file_ids = std::mem::take(checkpoints);
                                 *oldest = None;
                                 if let Some(tx) = sink_c.as_ref() {
-                                    tx.send(SinkSubmission {
+                                    tx.send(SinkMessage::Submit(SinkSubmission {
                                         batch,
                                         job_id: tech_c.job.id.clone(),
                                         live_run: tech_c.run.clone(),
                                         completed_file_ids,
-                                    })
+                                    }))
                                     .map_err(|_| {
                                         AppError::Unavailable("async duckdb sink closed".into())
                                     })?;
@@ -4158,12 +4663,12 @@ impl IngestService {
                                 let completed_file_ids = std::mem::take(checkpoints);
                                 *oldest = None;
                                 if let Some(tx) = sink_c.as_ref() {
-                                    tx.send(SinkSubmission {
+                                    tx.send(SinkMessage::Submit(SinkSubmission {
                                         batch,
                                         job_id: tech_c.job.id.clone(),
                                         live_run: tech_c.run.clone(),
                                         completed_file_ids,
-                                    })
+                                    }))
                                     .map_err(|_| {
                                         AppError::Unavailable("async duckdb sink closed".into())
                                     })?;
@@ -4368,12 +4873,12 @@ impl IngestService {
                                 let completed_file_ids = std::mem::take(checkpoints);
                                 *oldest = None;
                                 if let Some(tx) = sink_c.as_ref() {
-                                    tx.send(SinkSubmission {
+                                    tx.send(SinkMessage::Submit(SinkSubmission {
                                         batch,
                                         job_id: tech_c.job.id.clone(),
                                         live_run: tech_c.run.clone(),
                                         completed_file_ids,
-                                    })
+                                    }))
                                     .map_err(|_| {
                                         AppError::Unavailable("async duckdb sink closed".into())
                                     })?;
@@ -4551,12 +5056,12 @@ impl IngestService {
                                 let completed_file_ids = std::mem::take(checkpoints);
                                 *oldest = None;
                                 if let Some(tx) = sink_c.as_ref() {
-                                    tx.send(SinkSubmission {
+                                    tx.send(SinkMessage::Submit(SinkSubmission {
                                         batch,
                                         job_id: tech_c.job.id.clone(),
                                         live_run: tech_c.run.clone(),
                                         completed_file_ids,
-                                    })
+                                    }))
                                     .map_err(|_| {
                                         AppError::Unavailable("async duckdb sink closed".into())
                                     })?;
@@ -4715,12 +5220,12 @@ impl IngestService {
                                 let completed_file_ids = std::mem::take(checkpoints);
                                 *oldest = None;
                                 if let Some(tx) = sink_c.as_ref() {
-                                    tx.send(SinkSubmission {
+                                    tx.send(SinkMessage::Submit(SinkSubmission {
                                         batch,
                                         job_id: tech_c.job.id.clone(),
                                         live_run: tech_c.run.clone(),
                                         completed_file_ids,
-                                    })
+                                    }))
                                     .map_err(|_| {
                                         AppError::Unavailable("async duckdb sink closed".into())
                                     })?;
@@ -4949,7 +5454,7 @@ impl IngestService {
         executable: &Path,
         protocol_run_id: &str,
         input_rx: mpsc::Receiver<StreamEnvelope>,
-        sink_tx: Option<&mpsc::SyncSender<SinkSubmission>>,
+        sink_tx: Option<&mpsc::SyncSender<SinkMessage>>,
         shared_progress: Option<&SharedWorkerProgress>,
         mime_router: Option<(
             Option<&Path>,
@@ -5215,12 +5720,12 @@ impl IngestService {
             };
             let completed_file_ids = std::mem::take(checkpoints);
             *oldest = None;
-            tx.send(SinkSubmission {
+            tx.send(SinkMessage::Submit(SinkSubmission {
                 batch,
                 job_id: tech.job.id.clone(),
                 live_run: tech.run.clone(),
                 completed_file_ids,
-            })
+            }))
             .map_err(|_| AppError::Unavailable("async duckdb sink closed".into()))?;
             tech.run.artifact_count += count;
             Ok(())
@@ -6229,5 +6734,93 @@ for line in sys.stdin:
             deduper.claim_staged(key, None),
             StagedDedupClaim::Extract(_)
         ));
+    }
+
+    fn dummy_candidate(id: &str, rel: &str, size: u64) -> TechniqueCandidate {
+        TechniqueCandidate {
+            file_id: id.into(),
+            relative_path: PathBuf::from(rel),
+            size,
+            content_path: None,
+            derivation_depth: 0,
+            content_sha256: None,
+            ancestry_hashes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn wave_tier_classification_isolates_fast_forensics_classifiers_and_heavy_scanners() {
+        let small_ten: Vec<TechniqueCandidate> = (0..10)
+            .map(|i| dummy_candidate(&format!("f:{i}"), &format!("Windows/Prefetch/APP{i}.pf"), 32_768))
+            .collect();
+        assert_eq!(
+            classify_streaming_wave_tier("org.martyrdom.windows.prefetch", &small_ten, false),
+            StreamingWaveTier::FastTargeted
+        );
+        assert_eq!(
+            classify_streaming_wave_tier("org.martyrdom.browser.state", &small_ten, false),
+            StreamingWaveTier::FastTargeted
+        );
+        // Tiny hash.lookup runs stay in FastTargeted (zero extra wave overhead on small sources)
+        assert_eq!(
+            classify_streaming_wave_tier("org.martyrdom.hash.lookup", &small_ten, false),
+            StreamingWaveTier::FastTargeted
+        );
+        // Large hash.lookup / malware.scanner go to HeavyInProcess so they never block file.type
+        let large_bulk: Vec<TechniqueCandidate> = (0..3_000)
+            .map(|i| dummy_candidate(&format!("b:{i}"), &format!("bin/file{i}.dll"), 65_536))
+            .collect();
+        assert_eq!(
+            classify_streaming_wave_tier("org.martyrdom.file.type", &large_bulk, true),
+            StreamingWaveTier::FastClassifier
+        );
+        assert_eq!(
+            classify_streaming_wave_tier("org.martyrdom.extension.mismatch", &large_bulk, true),
+            StreamingWaveTier::FastClassifier
+        );
+        assert_eq!(
+            classify_streaming_wave_tier("org.martyrdom.hash.lookup", &large_bulk, false),
+            StreamingWaveTier::HeavyInProcess
+        );
+        assert_eq!(
+            classify_streaming_wave_tier("org.martyrdom.malware.scanner", &large_bulk, false),
+            StreamingWaveTier::HeavyInProcess
+        );
+        // Explicit slow external workers always isolate into HeavyExternal even with few files
+        assert_eq!(
+            classify_streaming_wave_tier("org.martyrdom.audio.transcription", &small_ten, false),
+            StreamingWaveTier::HeavyExternal
+        );
+        assert_eq!(
+            classify_streaming_wave_tier("org.martyrdom.windows.shadow-copies", &small_ten, false),
+            StreamingWaveTier::HeavyExternal
+        );
+        // Uncapped giant single file (> 512 MiB) pushes an otherwise small technique to HeavyExternal
+        let giant_file = vec![dummy_candidate("g:1", "System Volume Information/vss.bin", 700 * 1024 * 1024)];
+        assert_eq!(
+            classify_streaming_wave_tier("org.martyrdom.custom.parser", &giant_file, false),
+            StreamingWaveTier::HeavyExternal
+        );
+    }
+
+    #[test]
+    fn fanout_priority_orders_small_forensic_files_before_media_and_giant_files() {
+        let evtx = dummy_candidate("img:1:100", "Windows/System32/winevt/Logs/Security.evtx", 2 * 1024 * 1024);
+        let history = dummy_candidate("img:1:200", "Users/Alice/AppData/Local/Google/Chrome/History", 512 * 1024);
+        let wav = dummy_candidate("img:1:50", "Windows/Media/chimes.wav", 256 * 1024);
+        let giant_evtx = dummy_candidate("img:1:10", "Windows/System32/winevt/Logs/Huge.evtx", 300 * 1024 * 1024);
+
+        fn key(c: &TechniqueCandidate) -> (u8, u8, (u64, &str)) {
+            (
+                size_priority_tier(c.size),
+                extension_priority_bucket(c),
+                locality_file_id_key(&c.file_id),
+            )
+        }
+        // Small structured forensic artifact beats extensionless, which beats audio/video,
+        // and all small files beat multi-hundred-MB giant files regardless of extension/inode.
+        assert!(key(&evtx) < key(&history));
+        assert!(key(&history) < key(&wav));
+        assert!(key(&wav) < key(&giant_evtx));
     }
 }
