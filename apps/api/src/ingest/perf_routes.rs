@@ -477,6 +477,7 @@ fn is_explicit_slow_external_technique(id: &str) -> bool {
         id,
         "org.martyrdom.audio.transcription"
             | "org.martyrdom.windows.shadow-copies"
+            | "org.martyrdom.windows.mft"
             | "org.martyrdom.object.detection"
             | "org.martyrdom.yara.analyzer"
             | "org.martyrdom.keyword.search"
@@ -491,6 +492,8 @@ fn is_bulk_fullfile_inprocess_technique(id: &str) -> bool {
         "org.martyrdom.hash.lookup"
             | "org.martyrdom.malware.scanner"
             | "org.martyrdom.image.perceptual"
+            | "org.martyrdom.encryption.detection"
+            | "org.martyrdom.picture.analyzer"
     )
 }
 
@@ -2273,9 +2276,12 @@ impl IngestService {
         flush_and_promote_wave(techniques, &mut promoted_runs, &mut aggregate);
 
         // Wave 2: MIME-dependent techniques unlocked by `file.type`, split into
-        // Wave 2A (fast MIME techniques, run immediately) and heavy MIME techniques
-        // (deferred to the trailing heavy wave alongside audio/shadow-copies/hash).
-        let mut wave2_heavy_mime = Vec::new();
+        // Wave 2A (fast MIME techniques, run immediately), heavy in-process MIME
+        // techniques (merged into Wave 3A so they share ONE zero-temp-file pass with
+        // hash.lookup / malware.scanner / image.perceptual), and heavy external MIME
+        // techniques (deferred to Wave 3B).
+        let mut wave2_heavy_mime_inproc = Vec::new();
+        let mut wave2_heavy_mime_external = Vec::new();
         if !mime_dep_indices.is_empty() && !self.is_shutting_down() {
             let mut wave2_fast_mime = Vec::new();
             for &idx in &mime_dep_indices {
@@ -2330,8 +2336,11 @@ impl IngestService {
                         StreamingWaveTier::FastTargeted | StreamingWaveTier::FastClassifier => {
                             wave2_fast_mime.push(idx);
                         }
-                        StreamingWaveTier::HeavyInProcess | StreamingWaveTier::HeavyExternal => {
-                            wave2_heavy_mime.push(idx);
+                        StreamingWaveTier::HeavyInProcess => {
+                            wave2_heavy_mime_inproc.push(idx);
+                        }
+                        StreamingWaveTier::HeavyExternal => {
+                            wave2_heavy_mime_external.push(idx);
                         }
                     }
                 }
@@ -2341,7 +2350,8 @@ impl IngestService {
                     &wave2_fast_mime,
                     false,
                     defer_to_caller.is_some()
-                        || !wave2_heavy_mime.is_empty()
+                        || !wave2_heavy_mime_inproc.is_empty()
+                        || !wave2_heavy_mime_external.is_empty()
                         || !wave3_heavy_inproc.is_empty()
                         || !wave3_heavy_external.is_empty()
                         || wave2_fast_mime.len() > 1,
@@ -2364,8 +2374,9 @@ impl IngestService {
         if let Some(caller_deferred) = defer_to_caller {
             for idx in wave3_heavy_inproc
                 .into_iter()
+                .chain(wave2_heavy_mime_inproc.into_iter())
                 .chain(wave3_heavy_external.into_iter())
-                .chain(wave2_heavy_mime.into_iter())
+                .chain(wave2_heavy_mime_external.into_iter())
             {
                 let id = &techniques[idx].definition.manifest.id;
                 if let Some(list) = candidates.remove(id)
@@ -2377,14 +2388,15 @@ impl IngestService {
             caller_deferred.extend(deferred_waves);
         } else {
             // Wave 3A: Bulk in-process full-file scanners (`hash.lookup`, `malware.scanner`,
-            // `image.perceptual`) sharing ONE zero-temp-file E01 pass, completely isolated
-            // from slow external workers.
+            // `image.perceptual`, `encryption.detection`, `picture.analyzer`) sharing ONE
+            // zero-temp-file E01 pass, completely isolated from slow external workers.
+            wave3_heavy_inproc.extend(wave2_heavy_mime_inproc);
             if !wave3_heavy_inproc.is_empty() && !self.is_shutting_down() {
                 run_wave(
                     &wave3_heavy_inproc,
                     false,
                     !wave3_heavy_external.is_empty()
-                        || !wave2_heavy_mime.is_empty()
+                        || !wave2_heavy_mime_external.is_empty()
                         || !deferred_waves.is_empty()
                         || wave3_heavy_inproc.len() > 1,
                     techniques,
@@ -2398,9 +2410,9 @@ impl IngestService {
             }
 
             // Wave 3B: Heavy external workers (`windows.shadow-copies`, `audio.transcription`,
-            // `object.detection`, etc.) with non-blocking per-slot backpressure spillover.
+            // `windows.mft`, `object.detection`, etc.) with non-blocking spillover.
             let mut heavy_external_all = wave3_heavy_external;
-            heavy_external_all.extend(wave2_heavy_mime);
+            heavy_external_all.extend(wave2_heavy_mime_external);
             if !heavy_external_all.is_empty() && !self.is_shutting_down() {
                 run_wave(
                     &heavy_external_all,
@@ -3086,6 +3098,16 @@ impl IngestService {
                     SlotBackend::InProcess
                 } else if id == "org.martyrdom.image.perceptual"
                     && manifest_exe.as_deref() == Some("martyrdom-perceptual-hashing")
+                {
+                    inproc_full_limit = Some(PERCEPTUAL_INMEMORY_MAX_BYTES);
+                    SlotBackend::InProcess
+                } else if id == "org.martyrdom.encryption.detection"
+                    && manifest_exe.as_deref() == Some("martyrdom-encryption-detection")
+                {
+                    inproc_full_limit = Some(PERCEPTUAL_INMEMORY_MAX_BYTES);
+                    SlotBackend::InProcess
+                } else if id == "org.martyrdom.picture.analyzer"
+                    && manifest_exe.as_deref() == Some("martyrdom-picture-analyzer")
                 {
                     inproc_full_limit = Some(PERCEPTUAL_INMEMORY_MAX_BYTES);
                     SlotBackend::InProcess
@@ -5483,6 +5505,378 @@ impl IngestService {
                     }
                 });
             }
+            "org.martyrdom.encryption.detection" => {
+                let parse_cfg = martyrdom_encryption_detection::ParseConfig::from_json(&config_json)
+                    .map_err(|e| AppError::Unavailable(e.to_string()))?;
+                let parse_cfg_ref = &parse_cfg;
+
+                thread::scope(|scope| {
+                    for rx in rxs {
+                        let coord = self.clone();
+                        let tech_c = tech_template.clone();
+                        let sink_c = sink_tx.cloned();
+                        let proc_c = &total_processed;
+                        let rej_c = &total_rejected;
+                        let arts_c = &total_artifacts;
+                        let warn_c = &total_warnings;
+                        let err_c = &first_error;
+                        let abort_c = abort.clone();
+                        scope.spawn(move || {
+                            let mut pending_rows: Vec<ArtifactRecord> = Vec::new();
+                            let mut pending_checkpoints: Vec<String> = Vec::new();
+                            let mut pending_oldest: Option<Instant> = None;
+
+                            let flush_rows = |rows: &mut Vec<ArtifactRecord>,
+                                              checkpoints: &mut Vec<String>,
+                                              oldest: &mut Option<Instant>|
+                             -> AppResult<()> {
+                                if rows.is_empty() && checkpoints.is_empty() {
+                                    return Ok(());
+                                }
+                                let count = rows.len() as u64;
+                                let seq = coord
+                                    .artifact_batch_sequence
+                                    .fetch_add(1, Ordering::AcqRel);
+                                let batch = ArtifactBatch {
+                                    case_id: source.case_id.clone(),
+                                    source_id: source.id.clone(),
+                                    rows: std::mem::take(rows),
+                                    batch_sequence: seq,
+                                    module_run_id: Some(tech_c.run.id.clone()),
+                                    technique_id: Some(tech_c.run.technique_id.clone()),
+                                };
+                                let completed_file_ids = std::mem::take(checkpoints);
+                                *oldest = None;
+                                if let Some(tx) = sink_c.as_ref() {
+                                    tx.send(SinkMessage::Submit(SinkSubmission {
+                                        batch,
+                                        job_id: tech_c.job.id.clone(),
+                                        live_run: tech_c.run.clone(),
+                                        completed_file_ids,
+                                    }))
+                                    .map_err(|_| {
+                                        AppError::Unavailable("async duckdb sink closed".into())
+                                    })?;
+                                } else {
+                                    if !batch.rows.is_empty() {
+                                        let t0 = Instant::now();
+                                        let commit = coord.analytics.append_artifact_batch(&batch)?;
+                                        perf_metrics::add_duckdb_append(
+                                            t0.elapsed().as_nanos() as u64,
+                                        );
+                                        if commit.rows > 0 {
+                                            perf_metrics::record_first_artifact();
+                                        }
+                                    }
+                                    if !completed_file_ids.is_empty() {
+                                        coord
+                                            .control
+                                            .record_completed_inputs(&tech_c.run.id, &completed_file_ids)?;
+                                    }
+                                }
+                                arts_c.fetch_add(count, Ordering::Relaxed);
+                                Ok(())
+                            };
+
+                            while let Ok(env) = rx.recv() {
+                                let _ = first_input_ref.set(Instant::now());
+                                if abort_c.load(Ordering::Relaxed)
+                                    || coord.is_shutting_down()
+                                    || coord.technique_cancelled(&tech_c)
+                                {
+                                    abort_c.store(true, Ordering::Release);
+                                    break;
+                                }
+                                let staged = &env.staged;
+                                let input_msg = martyrdom_encryption_detection::InputMessage {
+                                    input_id: staged.input_id.clone(),
+                                    object_id: Some(json!(staged.file_id)),
+                                    staged_path: staged.staged_path.clone(),
+                                    companions: staged.companions.clone(),
+                                    metadata: staged.metadata.clone(),
+                                };
+                                let mut sink =
+                                    martyrdom_encryption_detection::CollectingSink::default();
+                                let parse_result = if let Some(mem) = env.in_memory.as_ref()
+                                    && mem.prefix.len() as u64 == mem.logical_size
+                                {
+                                    martyrdom_encryption_detection::analyze_input_bytes(
+                                        &input_msg,
+                                        &mem.prefix,
+                                        parse_cfg_ref,
+                                        &abort_c,
+                                        &mut sink,
+                                    )
+                                } else {
+                                    martyrdom_encryption_detection::analyze_input(
+                                        &input_msg,
+                                        parse_cfg_ref,
+                                        &abort_c,
+                                        &mut sink,
+                                    )
+                                };
+                                match parse_result {
+                                    Ok(_) => {
+                                        warn_c.fetch_add(
+                                            sink.warnings.len() as u64,
+                                            Ordering::Relaxed,
+                                        );
+                                        for art in sink.artifacts {
+                                            let frame = json!({
+                                                "type": "artifact",
+                                                "input_id": staged.input_id,
+                                                "artifact": art,
+                                            });
+                                            if validate_artifact_payload(
+                                                &frame,
+                                                &tech_c.definition.manifest.outputs,
+                                            )
+                                            .is_ok()
+                                                && let Ok(record) = normalize_artifact(
+                                                    source, &tech_c, staged, &frame,
+                                                )
+                                            {
+                                                if pending_rows.is_empty() {
+                                                    pending_oldest = Some(Instant::now());
+                                                }
+                                                pending_rows.push(record);
+                                            }
+                                        }
+                                        proc_c.fetch_add(1, Ordering::Relaxed);
+                                        maybe_persist_ref(&coord);
+                                    }
+                                    Err(_) => {
+                                        warn_c.fetch_add(
+                                            (sink.warnings.len() as u64).saturating_add(1),
+                                            Ordering::Relaxed,
+                                        );
+                                        proc_c.fetch_add(1, Ordering::Relaxed);
+                                        rej_c.fetch_add(1, Ordering::Relaxed);
+                                        maybe_persist_ref(&coord);
+                                    }
+                                }
+                                if pending_checkpoints.is_empty() && pending_oldest.is_none() {
+                                    pending_oldest = Some(Instant::now());
+                                }
+                                pending_checkpoints.push(staged.file_id.clone());
+                                if pending_rows.len() >= 1_000
+                                    || pending_checkpoints.len() >= 1_000
+                                    || pending_oldest
+                                        .is_some_and(|t| t.elapsed() >= LIVE_ARTIFACT_BATCH_AGE)
+                                {
+                                    if let Err(err) = flush_rows(
+                                        &mut pending_rows,
+                                        &mut pending_checkpoints,
+                                        &mut pending_oldest,
+                                    ) {
+                                        let mut g = err_c.lock().unwrap();
+                                        if g.is_none() {
+                                            *g = Some(err.to_string());
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Err(err) = flush_rows(
+                                &mut pending_rows,
+                                &mut pending_checkpoints,
+                                &mut pending_oldest,
+                            ) {
+                                let mut g = err_c.lock().unwrap();
+                                if g.is_none() {
+                                    *g = Some(err.to_string());
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+            "org.martyrdom.picture.analyzer" => {
+                let parse_cfg = martyrdom_picture_analyzer::ParseConfig::from_json(&config_json)
+                    .map_err(|e| AppError::Unavailable(e.to_string()))?;
+                let parse_cfg_ref = &parse_cfg;
+
+                thread::scope(|scope| {
+                    for rx in rxs {
+                        let coord = self.clone();
+                        let tech_c = tech_template.clone();
+                        let sink_c = sink_tx.cloned();
+                        let proc_c = &total_processed;
+                        let rej_c = &total_rejected;
+                        let arts_c = &total_artifacts;
+                        let warn_c = &total_warnings;
+                        let err_c = &first_error;
+                        let abort_c = abort.clone();
+                        scope.spawn(move || {
+                            let mut pending_rows: Vec<ArtifactRecord> = Vec::new();
+                            let mut pending_checkpoints: Vec<String> = Vec::new();
+                            let mut pending_oldest: Option<Instant> = None;
+
+                            let flush_rows = |rows: &mut Vec<ArtifactRecord>,
+                                              checkpoints: &mut Vec<String>,
+                                              oldest: &mut Option<Instant>|
+                             -> AppResult<()> {
+                                if rows.is_empty() && checkpoints.is_empty() {
+                                    return Ok(());
+                                }
+                                let count = rows.len() as u64;
+                                let seq = coord
+                                    .artifact_batch_sequence
+                                    .fetch_add(1, Ordering::AcqRel);
+                                let batch = ArtifactBatch {
+                                    case_id: source.case_id.clone(),
+                                    source_id: source.id.clone(),
+                                    rows: std::mem::take(rows),
+                                    batch_sequence: seq,
+                                    module_run_id: Some(tech_c.run.id.clone()),
+                                    technique_id: Some(tech_c.run.technique_id.clone()),
+                                };
+                                let completed_file_ids = std::mem::take(checkpoints);
+                                *oldest = None;
+                                if let Some(tx) = sink_c.as_ref() {
+                                    tx.send(SinkMessage::Submit(SinkSubmission {
+                                        batch,
+                                        job_id: tech_c.job.id.clone(),
+                                        live_run: tech_c.run.clone(),
+                                        completed_file_ids,
+                                    }))
+                                    .map_err(|_| {
+                                        AppError::Unavailable("async duckdb sink closed".into())
+                                    })?;
+                                } else {
+                                    if !batch.rows.is_empty() {
+                                        let t0 = Instant::now();
+                                        let commit = coord.analytics.append_artifact_batch(&batch)?;
+                                        perf_metrics::add_duckdb_append(
+                                            t0.elapsed().as_nanos() as u64,
+                                        );
+                                        if commit.rows > 0 {
+                                            perf_metrics::record_first_artifact();
+                                        }
+                                    }
+                                    if !completed_file_ids.is_empty() {
+                                        coord
+                                            .control
+                                            .record_completed_inputs(&tech_c.run.id, &completed_file_ids)?;
+                                    }
+                                }
+                                arts_c.fetch_add(count, Ordering::Relaxed);
+                                Ok(())
+                            };
+
+                            while let Ok(env) = rx.recv() {
+                                let _ = first_input_ref.set(Instant::now());
+                                if abort_c.load(Ordering::Relaxed)
+                                    || coord.is_shutting_down()
+                                    || coord.technique_cancelled(&tech_c)
+                                {
+                                    abort_c.store(true, Ordering::Release);
+                                    break;
+                                }
+                                let staged = &env.staged;
+                                let input_msg = martyrdom_picture_analyzer::InputMessage {
+                                    input_id: staged.input_id.clone(),
+                                    object_id: Some(json!(staged.file_id)),
+                                    staged_path: staged.staged_path.clone(),
+                                    companions: staged.companions.clone(),
+                                    metadata: staged.metadata.clone(),
+                                };
+                                let mut sink =
+                                    martyrdom_picture_analyzer::CollectingSink::default();
+                                let parse_result = if let Some(mem) = env.in_memory.as_ref()
+                                    && mem.prefix.len() as u64 == mem.logical_size
+                                {
+                                    martyrdom_picture_analyzer::parse_input_bytes(
+                                        &input_msg,
+                                        &mem.prefix,
+                                        parse_cfg_ref,
+                                        abort_c.clone(),
+                                        &mut sink,
+                                    )
+                                } else {
+                                    martyrdom_picture_analyzer::parse_input(
+                                        &input_msg,
+                                        parse_cfg_ref,
+                                        abort_c.clone(),
+                                        &mut sink,
+                                    )
+                                };
+                                match parse_result {
+                                    Ok(_) => {
+                                        warn_c.fetch_add(
+                                            sink.warnings.len() as u64,
+                                            Ordering::Relaxed,
+                                        );
+                                        for art in sink.artifacts {
+                                            let frame = json!({
+                                                "type": "artifact",
+                                                "input_id": staged.input_id,
+                                                "artifact": art,
+                                            });
+                                            if validate_artifact_payload(
+                                                &frame,
+                                                &tech_c.definition.manifest.outputs,
+                                            )
+                                            .is_ok()
+                                                && let Ok(record) = normalize_artifact(
+                                                    source, &tech_c, staged, &frame,
+                                                )
+                                            {
+                                                if pending_rows.is_empty() {
+                                                    pending_oldest = Some(Instant::now());
+                                                }
+                                                pending_rows.push(record);
+                                            }
+                                        }
+                                        proc_c.fetch_add(1, Ordering::Relaxed);
+                                        maybe_persist_ref(&coord);
+                                    }
+                                    Err(_) => {
+                                        warn_c.fetch_add(
+                                            (sink.warnings.len() as u64).saturating_add(1),
+                                            Ordering::Relaxed,
+                                        );
+                                        proc_c.fetch_add(1, Ordering::Relaxed);
+                                        rej_c.fetch_add(1, Ordering::Relaxed);
+                                        maybe_persist_ref(&coord);
+                                    }
+                                }
+                                if pending_checkpoints.is_empty() && pending_oldest.is_none() {
+                                    pending_oldest = Some(Instant::now());
+                                }
+                                pending_checkpoints.push(staged.file_id.clone());
+                                if pending_rows.len() >= 1_000
+                                    || pending_checkpoints.len() >= 500
+                                    || pending_oldest
+                                        .is_some_and(|t| t.elapsed() >= LIVE_ARTIFACT_BATCH_AGE)
+                                {
+                                    if let Err(err) = flush_rows(
+                                        &mut pending_rows,
+                                        &mut pending_checkpoints,
+                                        &mut pending_oldest,
+                                    ) {
+                                        let mut g = err_c.lock().unwrap();
+                                        if g.is_none() {
+                                            *g = Some(err.to_string());
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Err(err) = flush_rows(
+                                &mut pending_rows,
+                                &mut pending_checkpoints,
+                                &mut pending_oldest,
+                            ) {
+                                let mut g = err_c.lock().unwrap();
+                                if g.is_none() {
+                                    *g = Some(err.to_string());
+                                }
+                            }
+                        });
+                    }
+                });
+            }
             _ => {
                 return Err(AppError::Internal(format!(
                     "unsupported in-process technique '{tech_id}'"
@@ -6917,6 +7311,14 @@ for line in sys.stdin:
             classify_streaming_wave_tier("org.martyrdom.malware.scanner", &large_bulk, false),
             StreamingWaveTier::HeavyInProcess
         );
+        assert_eq!(
+            classify_streaming_wave_tier("org.martyrdom.encryption.detection", &large_bulk, false),
+            StreamingWaveTier::HeavyInProcess
+        );
+        assert_eq!(
+            classify_streaming_wave_tier("org.martyrdom.picture.analyzer", &large_bulk, false),
+            StreamingWaveTier::HeavyInProcess
+        );
         // Explicit slow external workers always isolate into HeavyExternal even with few files
         assert_eq!(
             classify_streaming_wave_tier("org.martyrdom.audio.transcription", &small_ten, false),
@@ -6924,6 +7326,10 @@ for line in sys.stdin:
         );
         assert_eq!(
             classify_streaming_wave_tier("org.martyrdom.windows.shadow-copies", &small_ten, false),
+            StreamingWaveTier::HeavyExternal
+        );
+        assert_eq!(
+            classify_streaming_wave_tier("org.martyrdom.windows.mft", &small_ten, false),
             StreamingWaveTier::HeavyExternal
         );
         // Uncapped giant single file (> 512 MiB) pushes an otherwise small technique to HeavyExternal

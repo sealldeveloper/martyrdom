@@ -19,4 +19,4 @@ pub use model::{
     Artifact, InputMessage, MetadataBlock, PLUGIN_ID, PLUGIN_VERSION, ParseConfig, ParseStats,
     PluginError, Provenance, Warning,
 };
-pub use parser::{ArtifactSink, CollectingSink, parse_input};
+pub use parser::{ArtifactSink, CollectingSink, parse_input, parse_input_bytes};

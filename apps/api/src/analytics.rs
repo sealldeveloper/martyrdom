@@ -124,8 +124,6 @@ CREATE TABLE IF NOT EXISTS artifacts (
     technique_id VARCHAR,
     is_current BOOLEAN NOT NULL DEFAULT TRUE
 );
-CREATE INDEX IF NOT EXISTS idx_artifacts_case_type_id ON artifacts(case_id, artifact_type, id);
-CREATE INDEX IF NOT EXISTS idx_artifacts_source_id ON artifacts(data_source_id, id);
 
 CREATE TABLE IF NOT EXISTS current_artifact_runs (
     case_id VARCHAR NOT NULL,
@@ -723,7 +721,12 @@ impl DuckDbAnalyticsStore {
             if let Some(parent) = self.path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            *anchor = Some(Connection::open(&self.path)?);
+            let conn = Connection::open(&self.path)?;
+            // Raise DuckDB WAL auto-checkpoint threshold from the tiny 16 MB default
+            // so bulk streaming ingestion does not stall on full-database checkpoints
+            // every ~15k artifact rows.
+            let _ = conn.execute_batch("SET checkpoint_threshold='512MB';");
+            *anchor = Some(conn);
         }
         // try_clone opens a separate DuckDB connection to the already-open
         // database instance, not a shared connection or transaction. Reads
@@ -1212,16 +1215,18 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
              ALTER TABLE files ADD COLUMN IF NOT EXISTS ancestry_hashes_json VARCHAR DEFAULT '[]';
              ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS module_run_id VARCHAR;
              ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS technique_id VARCHAR;
-             ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS is_current BOOLEAN DEFAULT TRUE;
-             CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(module_run_id,id);",
+             ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS is_current BOOLEAN DEFAULT TRUE;",
         )?;
-        // Indexing is_current turns promotion into a delete/reinsert of every
-        // affected artifact in DuckDB. Retain the stable case/type, source,
-        // run and primary-key indexes; retire only the mutable artifact indexes
-        // and unused mixed-case file ART indexes that amplify bulk inserts.
+        // Secondary composite VARCHAR ART indexes on `artifacts` turn every
+        // Appender batch, UPDATE is_current promotion, and WAL checkpoint into
+        // multi-index radix tree rewrites and gigabytes of DB/RAM bloat.
+        // Retain PRIMARY KEY(id) and rely on DuckDB's columnar zone-map scans.
         connection.execute_batch(
             "DROP INDEX IF EXISTS idx_artifacts_current_scope;
              DROP INDEX IF EXISTS idx_artifacts_technique_current;
+             DROP INDEX IF EXISTS idx_artifacts_case_type_id;
+             DROP INDEX IF EXISTS idx_artifacts_source_id;
+             DROP INDEX IF EXISTS idx_artifacts_run;
              DROP INDEX IF EXISTS idx_files_case_parent_name;
              DROP INDEX IF EXISTS idx_files_source_path;
              DROP INDEX IF EXISTS idx_files_case_name_source;
@@ -1722,16 +1727,61 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                 }
                 appender.flush()?;
             }
-            // Split demotion and promotion into two zone-map-pushable UPDATEs:
-            // 1) Demote only currently-visible rows (`is_current = TRUE`) so DuckDB
-            //    skips all historical `is_current = FALSE` row groups via zone maps.
-            connection.execute(
-                "UPDATE artifacts SET is_current = FALSE \
+            // Split demotion and promotion into zone-map-pushable UPDATEs bounded by
+            // exact ULID `module_run_id` ranges so DuckDB skips unrelated row groups:
+            // 1) Look up exact previously-promoted `module_run_id`s from `current_artifact_runs`
+            //    and demote only that exact ULID range (plus any legacy NULL-run rows if present).
+            let mut old_run_ids: Vec<String> = Vec::new();
+            {
+                let mut stmt = connection.prepare(
+                    "SELECT DISTINCT c.module_run_id \
+                     FROM current_artifact_runs c \
+                     INNER JOIN bulk_promote_runs p ON p.technique_id = c.technique_id \
+                     WHERE c.case_id = ? AND c.data_source_id = ? \
+                       AND c.module_run_id <> p.module_run_id",
+                )?;
+                let mut rows = stmt.query(params![case_id, source_id])?;
+                while let Some(row) = rows.next()? {
+                    old_run_ids.push(row.get(0)?);
+                }
+            }
+            if !old_run_ids.is_empty() {
+                let old_min = old_run_ids.iter().map(String::as_str).min().unwrap();
+                let old_max = old_run_ids.iter().map(String::as_str).max().unwrap();
+                connection.execute_batch(
+                    "CREATE TEMP TABLE bulk_demote_runs (module_run_id VARCHAR)",
+                )?;
+                {
+                    let mut appender = connection.appender("bulk_demote_runs")?;
+                    for old_id in &old_run_ids {
+                        appender.append_row(params![old_id])?;
+                    }
+                    appender.flush()?;
+                }
+                connection.execute(
+                    "UPDATE artifacts SET is_current = FALSE \
+                     WHERE case_id = ? AND data_source_id = ? AND is_current = TRUE \
+                       AND module_run_id >= ? AND module_run_id <= ? \
+                       AND module_run_id IN (SELECT module_run_id FROM bulk_demote_runs)",
+                    params![case_id, source_id, old_min, old_max],
+                )?;
+            }
+            let has_legacy_null_run: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM artifacts \
                  WHERE case_id = ? AND data_source_id = ? AND is_current = TRUE \
-                   AND COALESCE(technique_id, parser_id) IN (SELECT technique_id FROM bulk_promote_runs) \
-                   AND (module_run_id IS NULL OR module_run_id NOT IN (SELECT module_run_id FROM bulk_promote_runs))",
+                   AND module_run_id IS NULL LIMIT 1)",
                 params![case_id, source_id],
+                |row| row.get(0),
             )?;
+            if has_legacy_null_run {
+                connection.execute(
+                    "UPDATE artifacts SET is_current = FALSE \
+                     WHERE case_id = ? AND data_source_id = ? AND is_current = TRUE \
+                       AND module_run_id IS NULL \
+                       AND COALESCE(technique_id, parser_id) IN (SELECT technique_id FROM bulk_promote_runs)",
+                    params![case_id, source_id],
+                )?;
+            }
             // 2) Promote only the newly written ULID `module_run_id` range so DuckDB
             //    skips all older row groups via min/max zone maps on `module_run_id`.
             if let (Some(min_id), Some(max_id)) = (min_run_id, max_run_id) {

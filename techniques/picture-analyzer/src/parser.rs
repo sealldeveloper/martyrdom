@@ -85,15 +85,41 @@ pub fn parse_input(
         });
     }
     let bytes = read_bounded(input, metadata.len(), config, &cancelled, sink)?;
+    parse_image_bytes(input, &bytes, metadata.len(), config, &cancelled, sink)
+}
+
+/// Zero-temp-file in-memory variant of [`parse_input`] for complete file bytes.
+pub fn parse_input_bytes(
+    input: &InputMessage,
+    bytes: &[u8],
+    config: &ParseConfig,
+    cancelled: Arc<AtomicBool>,
+    sink: &mut dyn ArtifactSink,
+) -> Result<ParseStats, PluginError> {
     check_cancelled(&cancelled)?;
-    let mut container = inspect(&bytes, config.max_xmp_bytes).ok_or_else(|| {
+    let file_size = bytes.len() as u64;
+    if file_size > config.max_input_bytes {
+        return Err(PluginError::InputTooLarge {
+            actual: file_size,
+            limit: config.max_input_bytes,
+        });
+    }
+    parse_image_bytes(input, bytes, file_size, config, &cancelled, sink)
+}
+
+fn parse_image_bytes(
+    input: &InputMessage,
+    bytes: &[u8],
+    file_size: u64,
+    config: &ParseConfig,
+    cancelled: &AtomicBool,
+    sink: &mut dyn ArtifactSink,
+) -> Result<ParseStats, PluginError> {
+    check_cancelled(cancelled)?;
+    let mut container = inspect(bytes, config.max_xmp_bytes).ok_or_else(|| {
         PluginError::UnsupportedInput("file signature is not a supported image container".into())
     })?;
-    sink.progress(
-        metadata.len(),
-        Some(metadata.len()),
-        "Image container identified",
-    )?;
+    sink.progress(file_size, Some(file_size), "Image container identified")?;
 
     let timezone_offset =
         metadata_timezone_offset(input).or(config.default_timezone_offset_minutes);
@@ -107,23 +133,23 @@ pub fn parse_input(
             | ImageFormat::Avif
     );
     let exif = if supports_exif {
-        exif_metadata::parse(&bytes, config.max_text_bytes, timezone_offset)
+        exif_metadata::parse(bytes, config.max_text_bytes, timezone_offset)
     } else {
         MetadataResult::default()
     };
-    check_cancelled(&cancelled)?;
+    check_cancelled(cancelled)?;
     let xmp = xmp::parse_packets(
         &container.xmp_packets,
         config.max_text_bytes,
         timezone_offset,
     );
-    check_cancelled(&cancelled)?;
+    check_cancelled(cancelled)?;
     let iptc = iptc::parse_packets(
         &container.iptc_packets,
         config.max_text_bytes,
         timezone_offset,
     );
-    check_cancelled(&cancelled)?;
+    check_cancelled(cancelled)?;
 
     let mut stats = ParseStats {
         bytes_read: bytes.len() as u64,
@@ -169,7 +195,7 @@ pub fn parse_input(
     let source = source_path(input);
     let mut attributes = Map::new();
     attributes.insert("source_path".into(), Value::String(source.clone()));
-    attributes.insert("file_size".into(), Value::from(metadata.len()));
+    attributes.insert("file_size".into(), Value::from(file_size));
     attributes.insert(
         "container_format".into(),
         Value::String(container.format.name().into()),
@@ -290,11 +316,7 @@ pub fn parse_input(
         stats.artifacts += 1;
     }
     stats.formats.insert(container.format.name().to_owned(), 1);
-    sink.progress(
-        metadata.len(),
-        Some(metadata.len()),
-        "Image metadata parsed",
-    )?;
+    sink.progress(file_size, Some(file_size), "Image metadata parsed")?;
     Ok(stats)
 }
 
@@ -490,5 +512,60 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<(), PluginError> {
         Err(PluginError::Cancelled)
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    #[test]
+    fn parse_input_bytes_matches_parse_input_for_png() {
+        // Minimal valid 1x1 PNG header + IHDR + IEND.
+        let png: Vec<u8> = vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, // signature
+            0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R', // IHDR length + type
+            0x00, 0x00, 0x00, 0x01, // width = 1
+            0x00, 0x00, 0x00, 0x01, // height = 1
+            0x08, 0x02, 0x00, 0x00, 0x00, // 8-bit RGB
+            0x90, 0x77, 0x53, 0xDE, // CRC
+            0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', // IEND
+            0xAE, 0x42, 0x60, 0x82, // CRC
+        ];
+        let mut fixture = NamedTempFile::new().unwrap();
+        fixture.write_all(&png).unwrap();
+        let config = ParseConfig::default();
+        let input = InputMessage {
+            input_id: "img-1".into(),
+            object_id: Some(Value::from(7)),
+            staged_path: fixture.path().to_path_buf(),
+            companions: Vec::new(),
+            metadata: Map::from_iter([(
+                "source_path".into(),
+                Value::String("/evidence/pixel.png".into()),
+            )]),
+        };
+        let mut file_sink = CollectingSink::default();
+        let file_stats =
+            parse_input(&input, &config, Arc::new(AtomicBool::new(false)), &mut file_sink).unwrap();
+        let mut mem_sink = CollectingSink::default();
+        let mem_stats = parse_input_bytes(
+            &input,
+            &png,
+            &config,
+            Arc::new(AtomicBool::new(false)),
+            &mut mem_sink,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&file_stats).unwrap(),
+            serde_json::to_value(&mem_stats).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&file_sink.artifacts).unwrap(),
+            serde_json::to_value(&mem_sink.artifacts).unwrap()
+        );
     }
 }

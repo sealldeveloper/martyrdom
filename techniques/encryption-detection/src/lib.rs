@@ -9,7 +9,7 @@ mod detectors;
 mod entropy;
 mod model;
 
-pub use analyzer::{ArtifactSink, CollectingSink, analyze_input};
+pub use analyzer::{ArtifactSink, CollectingSink, analyze_input, analyze_input_bytes};
 pub use model::{
     Artifact, ByteRange, DETECTOR_VERSION, EntropyRegion, InputMessage, PLUGIN_ID, PLUGIN_VERSION,
     ParseConfig, ParseStats, PluginError, Provenance, Warning,

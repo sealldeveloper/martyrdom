@@ -89,6 +89,93 @@ pub fn analyze_input(
         config.specialized_scan_bytes,
         cancelled,
     )?;
+    analyze_segments_with_entropy(
+        input,
+        file_size,
+        &prefix,
+        &tail,
+        tail_offset,
+        config,
+        cancelled,
+        sink,
+        |sink| {
+            entropy::analyze(&mut file, file_size, config, cancelled, |completed, total| {
+                sink.progress(
+                    completed,
+                    Some(total),
+                    "Sampling bounded regions for byte entropy",
+                )
+            })
+        },
+    )
+}
+
+/// Zero-temp-file in-memory variant of [`analyze_input`] for complete file bytes.
+pub fn analyze_input_bytes(
+    input: &InputMessage,
+    bytes: &[u8],
+    config: &ParseConfig,
+    cancelled: &AtomicBool,
+    sink: &mut dyn ArtifactSink,
+) -> Result<ParseStats, PluginError> {
+    check_cancelled(cancelled)?;
+    let mut stats = ParseStats::default();
+    if config.skip_known_good && is_known_good(&input.metadata) {
+        stats.skipped_known_good = 1;
+        return Ok(stats);
+    }
+    if !config.analyze_slack && is_slack(&input.metadata) {
+        stats.skipped_slack = 1;
+        return Ok(stats);
+    }
+
+    let file_size = bytes.len() as u64;
+    let budget = config.specialized_scan_bytes;
+    let prefix_length = bytes.len().min(budget);
+    let prefix = &bytes[..prefix_length];
+    let (tail, tail_offset) = if file_size <= prefix_length as u64 {
+        (&[][..], file_size)
+    } else {
+        let tail_offset = file_size
+            .saturating_sub(budget as u64)
+            .max(prefix_length as u64);
+        let tail_start = usize::try_from(tail_offset).unwrap_or(bytes.len()).min(bytes.len());
+        (&bytes[tail_start..], tail_offset)
+    };
+    analyze_segments_with_entropy(
+        input,
+        file_size,
+        prefix,
+        tail,
+        tail_offset,
+        config,
+        cancelled,
+        sink,
+        |sink| {
+            entropy::analyze_slice(bytes, config, cancelled, |completed, total| {
+                sink.progress(
+                    completed,
+                    Some(total),
+                    "Sampling bounded regions for byte entropy",
+                )
+            })
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn analyze_segments_with_entropy(
+    input: &InputMessage,
+    file_size: u64,
+    prefix: &[u8],
+    tail: &[u8],
+    tail_offset: u64,
+    config: &ParseConfig,
+    cancelled: &AtomicBool,
+    sink: &mut dyn ArtifactSink,
+    compute_entropy: impl FnOnce(&mut dyn ArtifactSink) -> Result<EntropyAnalysis, PluginError>,
+) -> Result<ParseStats, PluginError> {
+    let mut stats = ParseStats::default();
     stats.bytes_read += (prefix.len() + tail.len()) as u64;
     sink.progress(
         stats.bytes_read,
@@ -97,8 +184,8 @@ pub fn analyze_input(
     )?;
 
     let scan = ScanSegments {
-        prefix: &prefix,
-        tail: &tail,
+        prefix,
+        tail,
         tail_offset,
     };
     let detections = detectors::detect(&scan);
@@ -127,7 +214,7 @@ pub fn analyze_input(
         return Ok(stats);
     }
 
-    if config.suppress_known_compressed && detectors::is_known_compressed(&prefix) {
+    if config.suppress_known_compressed && detectors::is_known_compressed(prefix) {
         stats.suppressed_compressed = 1;
         return Ok(stats);
     }
@@ -135,19 +222,7 @@ pub fn analyze_input(
         return Ok(stats);
     }
 
-    let entropy = entropy::analyze(
-        &mut file,
-        file_size,
-        config,
-        cancelled,
-        |completed, total| {
-            sink.progress(
-                completed,
-                Some(total),
-                "Sampling bounded regions for byte entropy",
-            )
-        },
-    )?;
+    let entropy = compute_entropy(sink)?;
     stats.bytes_read += entropy.sampled_bytes;
     stats.sampled_bytes = entropy.sampled_bytes;
     stats.regions_examined = entropy.regions_examined;
@@ -534,6 +609,41 @@ mod tests {
         .unwrap();
         assert_eq!(stats.suppressed_compressed, 1);
         assert!(sink.artifacts.is_empty());
+    }
+
+    #[test]
+    fn analyze_input_bytes_matches_analyze_input() {
+        let mut fixture = NamedTempFile::new().unwrap();
+        let bytes: Vec<u8> = (0..131_072)
+            .map(|index| pseudo_random(index as u64))
+            .collect();
+        fixture.write_all(&bytes).unwrap();
+        let config = ParseConfig::from_json(&json!({
+            "minimumEntropy": 7.0,
+            "regionBytes": 4096,
+            "maxSampleBytes": 65536
+        }))
+        .unwrap();
+        let msg = input(fixture.path(), "/evidence/vault.bin");
+        let mut file_sink = CollectingSink::default();
+        let file_stats =
+            analyze_input(&msg, &config, &AtomicBool::new(false), &mut file_sink).unwrap();
+        let mut mem_sink = CollectingSink::default();
+        let mem_stats =
+            analyze_input_bytes(&msg, &bytes, &config, &AtomicBool::new(false), &mut mem_sink)
+                .unwrap();
+        assert_eq!(
+            serde_json::to_value(&file_stats).unwrap(),
+            serde_json::to_value(&mem_stats).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&file_sink.artifacts).unwrap(),
+            serde_json::to_value(&mem_sink.artifacts).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&file_sink.warnings).unwrap(),
+            serde_json::to_value(&mem_sink.warnings).unwrap()
+        );
     }
 
     fn pseudo_random(mut value: u64) -> u8 {

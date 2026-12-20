@@ -1,5 +1,4 @@
 use std::{
-    fs::File,
     io::{Read, Seek, SeekFrom},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -16,8 +15,8 @@ pub struct EntropyAnalysis {
     pub sampled_ranges: Vec<ByteRange>,
 }
 
-pub fn analyze(
-    file: &mut File,
+pub fn analyze<R: Read + Seek>(
+    file: &mut R,
     file_size: u64,
     config: &ParseConfig,
     cancelled: &AtomicBool,
@@ -62,6 +61,70 @@ pub fn analyze(
             }
             consumed += read;
             sampled_bytes += read as u64;
+        }
+        progress((index + 1) as u64, ranges.len() as u64)?;
+    }
+
+    Ok(EntropyAnalysis {
+        entropy: round_entropy(entropy_from_histogram(&histogram, sampled_bytes)),
+        sampled_bytes,
+        regions_examined: ranges.len() as u64,
+        high_entropy_regions,
+        reported_regions,
+        sampled_ranges: ranges,
+    })
+}
+
+pub fn analyze_slice(
+    bytes: &[u8],
+    config: &ParseConfig,
+    cancelled: &AtomicBool,
+    mut progress: impl FnMut(u64, u64) -> Result<(), PluginError>,
+) -> Result<EntropyAnalysis, PluginError> {
+    let file_size = bytes.len() as u64;
+    let ranges = sample_ranges(file_size, config);
+    let mut histogram = [0_u64; 256];
+    let mut sampled_bytes = 0_u64;
+    let mut high_entropy_regions = 0_u64;
+    let mut reported_regions = Vec::new();
+    let region_chunk = config.region_bytes.max(1);
+
+    for (index, range) in ranges.iter().enumerate() {
+        check_cancelled(cancelled)?;
+        let start = usize::try_from(range.offset)
+            .unwrap_or(bytes.len())
+            .min(bytes.len());
+        let wanted = usize::try_from(range.length)
+            .unwrap_or(bytes.len())
+            .min(bytes.len().saturating_sub(start));
+        let mut consumed = 0_usize;
+        while consumed < wanted {
+            check_cancelled(cancelled)?;
+            let read_len = (wanted - consumed).min(region_chunk);
+            let slice = &bytes[start + consumed..start + consumed + read_len];
+            if slice.is_empty() {
+                break;
+            }
+            let mut region_histogram = [0_u64; 256];
+            for &byte in slice {
+                region_histogram[byte as usize] += 1;
+            }
+            for (global, &local) in histogram.iter_mut().zip(&region_histogram) {
+                *global += local;
+            }
+            let region_entropy = entropy_from_histogram(&region_histogram, slice.len() as u64);
+            if region_entropy >= config.minimum_entropy {
+                high_entropy_regions += 1;
+                if reported_regions.len() < config.max_reported_regions {
+                    reported_regions.push(EntropyRegion {
+                        offset: range.offset + consumed as u64,
+                        length: slice.len() as u64,
+                        entropy: round_entropy(region_entropy),
+                    });
+                }
+            }
+            consumed += slice.len();
+            sampled_bytes += slice.len() as u64;
         }
         progress((index + 1) as u64, ranges.len() as u64)?;
     }
@@ -161,6 +224,7 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<(), PluginError> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::fs::File;
     use std::io::Write;
     use tempfile::NamedTempFile;
 
