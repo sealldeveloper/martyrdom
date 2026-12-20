@@ -1014,6 +1014,10 @@ fn optional_technique_preflight(
         "org.martyrdom.keyword.search" => {
             "Keyword search requires configured keyword lists or built-in lists"
         }
+        "org.martyrdom.archive.password-recovery"
+        | "org.martyrdom.archive.sevenzip-recovery" => {
+            "Archive password recovery requires configured candidate passwords or wordlists"
+        }
         _ => return Ok(None),
     };
     // The coordinator adds a selector limit even without analyst settings.

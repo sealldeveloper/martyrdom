@@ -2965,25 +2965,46 @@ impl TskImageContentReader {
                 "unallocated range no longer matches the TSK catalog".into(),
             ));
         }
-        let spec = resolve_image(&self.data_dir, source)?;
-        let invocation = TskBlockInvocation {
-            segments: spec.segments,
-            image_type: spec.tsk_image_type.map(str::to_owned),
-            sector_size: verified.sector_size,
-            filesystem_offset_sectors: verified.filesystem_offset / verified.sector_size,
-            block_address: verified.block_address,
-            block_count: verified.block_count,
-            block_size: verified.block_size,
+        let spec = self.resolve_image_for_read(source)?;
+        let start_byte = verified
+            .block_address
+            .checked_mul(verified.block_size)
+            .and_then(|off| verified.filesystem_offset.checked_add(off));
+        let direct_done = if let Some(cache) = &self.direct_reader
+            && !crate::image::is_ad1(&spec.primary)
+            && !crate::image::is_zip(&spec.primary)
+            && let Some(start_byte) = start_byte
+        {
+            cache.try_extract_raw_range_to(
+                &spec.segments,
+                spec.tsk_image_type,
+                start_byte,
+                range.length,
+                target,
+            )?
+        } else {
+            false
         };
-        if let Err(error) = self.runner.extract_blocks_to(
-            &self.blkcat_program,
-            &invocation,
-            target,
-            range.length,
-            self.timeout,
-        ) {
-            let _ = fs::remove_file(target);
-            return Err(error);
+        if !direct_done {
+            let invocation = TskBlockInvocation {
+                segments: spec.segments,
+                image_type: spec.tsk_image_type.map(str::to_owned),
+                sector_size: verified.sector_size,
+                filesystem_offset_sectors: verified.filesystem_offset / verified.sector_size,
+                block_address: verified.block_address,
+                block_count: verified.block_count,
+                block_size: verified.block_size,
+            };
+            if let Err(error) = self.runner.extract_blocks_to(
+                &self.blkcat_program,
+                &invocation,
+                target,
+                range.length,
+                self.timeout,
+            ) {
+                let _ = fs::remove_file(target);
+                return Err(error);
+            }
         }
         let metadata = fs::symlink_metadata(target)?;
         if metadata.file_type().is_symlink()

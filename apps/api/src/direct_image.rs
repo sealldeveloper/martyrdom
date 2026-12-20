@@ -2009,6 +2009,9 @@ impl DirectImageCache {
                 .fetch_add(1, Ordering::Relaxed);
             return Ok(false);
         };
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(AppError::Io)?;
+        }
         let mut file = File::create(target).map_err(AppError::Io)?;
         match ntfs.stream_file_slice(
             &opened.backend,
@@ -2127,6 +2130,9 @@ impl DirectImageCache {
                 .fetch_add(1, Ordering::Relaxed);
             return Ok(false);
         };
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(AppError::Io)?;
+        }
         let mut file = File::create(target).map_err(AppError::Io)?;
         match ntfs.stream_file_slice(
             &opened.backend,
@@ -2254,6 +2260,59 @@ impl DirectImageCache {
             length,
             writer,
         )
+    }
+
+    /// Streams a raw byte range `[start_byte .. start_byte + length]` directly
+    /// from the open Raw/EWF disk image into `target`, eliminating sequential
+    /// `blkcat` process spawns during unallocated space carving.
+    pub(crate) fn try_extract_raw_range_to(
+        &self,
+        segments: &[PathBuf],
+        image_type: Option<&str>,
+        start_byte: u64,
+        length: u64,
+        target: &Path,
+    ) -> AppResult<bool> {
+        let Some(opened) = self.get_or_open(segments, image_type) else {
+            self.stats
+                .fallback_open_image
+                .fetch_add(1, Ordering::Relaxed);
+            return Ok(false);
+        };
+        let Some(end_byte) = start_byte.checked_add(length) else {
+            return Ok(false);
+        };
+        if end_byte > opened.backend.len() {
+            return Ok(false);
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(AppError::Io)?;
+        }
+        let mut file = File::create(target).map_err(AppError::Io)?;
+        let mut buf = vec![0u8; STREAM_BUF_BYTES.min(length.max(1) as usize)];
+        let mut cursor = start_byte;
+        let mut remaining = length;
+        while remaining > 0 {
+            let take = (remaining as usize).min(buf.len());
+            if opened.backend.read_exact(cursor, &mut buf[..take]).is_err()
+                || file.write_all(&buf[..take]).is_err()
+            {
+                drop(file);
+                let _ = std::fs::remove_file(target);
+                self.stats.fallback_io.fetch_add(1, Ordering::Relaxed);
+                return Ok(false);
+            }
+            cursor += take as u64;
+            remaining -= take as u64;
+        }
+        if file.flush().is_err() {
+            drop(file);
+            let _ = std::fs::remove_file(target);
+            self.stats.fallback_io.fetch_add(1, Ordering::Relaxed);
+            return Ok(false);
+        }
+        self.stats.direct_hits.fetch_add(1, Ordering::Relaxed);
+        Ok(true)
     }
 }
 
