@@ -561,9 +561,6 @@ impl NativeCore {
         source_id: &str,
         job_id: &str,
     ) -> AppResult<AnalysisJobActionResponse> {
-        let _admission = self
-            .runtime
-            .block_on(self.state.deletion.admission.clone().lock_owned());
         cancel_analysis_job_command(&self.state, case_id, source_id, job_id)
     }
 
@@ -573,9 +570,6 @@ impl NativeCore {
         source_id: &str,
         job_id: &str,
     ) -> AppResult<AnalysisJobActionResponse> {
-        let _admission = self
-            .runtime
-            .block_on(self.state.deletion.admission.clone().lock_owned());
         cancel_technique_job_command(&self.state, case_id, source_id, job_id)
     }
 
@@ -585,9 +579,6 @@ impl NativeCore {
         source_id: &str,
         job_id: &str,
     ) -> AppResult<AnalysisJobActionResponse> {
-        let _admission = self
-            .runtime
-            .block_on(self.state.deletion.admission.clone().lock_owned());
         defer_technique_job_command(&self.state, case_id, source_id, job_id)
     }
 

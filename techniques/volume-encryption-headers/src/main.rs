@@ -18,7 +18,7 @@ use std::{
 use zeroize::{Zeroize, Zeroizing};
 
 const PROTOCOL: &str = "martyrdom.plugin/v1";
-const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_INBOUND_FRAME_BYTES: usize = 64 * 1024;
 const MAX_OUTBOUND_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INPUTS: usize = 10_000;

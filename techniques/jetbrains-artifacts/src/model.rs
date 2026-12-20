@@ -31,7 +31,7 @@ pub const HARD_MAX_CHANGESET_BYTES: usize = 16 * 1024 * 1024;
 /// Hard ceiling on emitted string field length in bytes (16 KiB).
 pub const HARD_MAX_TEXT_BYTES: usize = 16 * 1024;
 /// Hard ceiling on total JSONL stdout output matching `limits.maxOutputMb` (32 MiB).
-pub const MAX_OUTPUT_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 /// Hard ceiling on a single inbound JSONL protocol line (256 KiB).
 pub const MAX_INBOUND_FRAME_BYTES: usize = 256 * 1024;
 

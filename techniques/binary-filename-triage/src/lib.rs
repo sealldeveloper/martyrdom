@@ -273,15 +273,27 @@ pub fn parse_input(
 ) -> Result<ParseStats, PluginError> {
     check_cancelled(cancelled)?;
     let source_path = resolve_source_path(input)?;
-    let (prefix, file_size) = read_prefix_bounded(
+    let (prefix, staged_size) = read_prefix_bounded(
         &input.staged_path,
         config.max_input_bytes,
         config.header_read_bytes,
     )?;
+    let file_size = input
+        .metadata
+        .get("size")
+        .and_then(Value::as_u64)
+        .unwrap_or(staged_size);
     let bytes_read = prefix.len() as u64;
     check_cancelled(cancelled)?;
 
-    let prefix_sha256 = hex::encode(Sha256::digest(&prefix));
+    // Compute prefix SHA-256 lazily only when an artifact is actually emitted
+    // so clean non-binary files (e.g. .js/.bat/.ps1) incur zero hashing overhead.
+    let mut prefix_sha256_cache: Option<String> = None;
+    let mut prefix_sha256 = || -> String {
+        prefix_sha256_cache
+            .get_or_insert_with(|| hex::encode(Sha256::digest(&prefix)))
+            .clone()
+    };
     let basename = path_basename(&source_path).to_owned();
     let mut emitted = 0u64;
 
@@ -342,7 +354,7 @@ pub fn parse_input(
                 operation: "bounded 64 KiB PE header triage".into(),
                 parser: PLUGIN_ID.into(),
                 parser_version: PLUGIN_VERSION.into(),
-                sha256: prefix_sha256.clone(),
+                sha256: prefix_sha256(),
                 line_start: None,
                 line_end: None,
             },
@@ -384,7 +396,7 @@ pub fn parse_input(
                 operation: "bounded 64 KiB ELF header triage".into(),
                 parser: PLUGIN_ID.into(),
                 parser_version: PLUGIN_VERSION.into(),
-                sha256: prefix_sha256.clone(),
+                sha256: prefix_sha256(),
                 line_start: None,
                 line_end: None,
             },
@@ -419,7 +431,7 @@ pub fn parse_input(
                 operation: "bounded 64 KiB Mach-O header triage".into(),
                 parser: PLUGIN_ID.into(),
                 parser_version: PLUGIN_VERSION.into(),
-                sha256: prefix_sha256.clone(),
+                sha256: prefix_sha256(),
                 line_start: None,
                 line_end: None,
             },
@@ -451,7 +463,7 @@ pub fn parse_input(
                 operation: "suspicious filename and masquerading triage".into(),
                 parser: PLUGIN_ID.into(),
                 parser_version: PLUGIN_VERSION.into(),
-                sha256: prefix_sha256.clone(),
+                sha256: prefix_sha256(),
                 line_start: None,
                 line_end: None,
             },

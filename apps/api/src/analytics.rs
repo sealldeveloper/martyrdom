@@ -358,9 +358,17 @@ pub trait AnalyticsStore: Send + Sync {
     ) -> AppResult<u64> {
         Ok(0)
     }
+    fn prune_failed_runs_artifacts(
+        &self,
+        _case_id: &str,
+        _source_id: &str,
+        _module_run_ids: &[String],
+    ) -> AppResult<u64> {
+        Ok(0)
+    }
     /// Rebuilds current-result pointers from durable successful module-run
     /// history. Used at startup for migrations and crash reconciliation.
-    fn reconcile_artifact_runs(&self, runs: &[ModuleRunRecord]) -> AppResult<()>;
+    fn reconcile_artifact_runs(&self, runs: &[ModuleRunRecord]) -> AppResult<bool>;
     /// Returns the visible, latest-successful artifact count for a source.
     fn current_artifact_count(&self, case_id: &str, source_id: &str) -> AppResult<u64>;
     /// Reads every source's visible count in one pass for startup reconciliation.
@@ -952,15 +960,14 @@ impl DuckDbAnalyticsStore {
         let _ = std::fs::remove_file(&compact_path);
         let _ = std::fs::remove_file(&compact_wal);
 
-        let (dead_rows, file_bytes, should_rebuild) = {
+        let (dead_rows, file_bytes, compaction_sig, should_rebuild) = {
             let connection = self.connect()?;
             let dead_rows: u64 = if active_run_ids.is_empty() {
-                connection
-                    .query_row(
-                        "SELECT COUNT(*) FROM artifacts WHERE COALESCE(is_current, FALSE) = FALSE",
-                        [],
-                        |row| Ok(row.get::<_, i64>(0)?.max(0) as u64),
-                    )?
+                connection.query_row(
+                    "SELECT COUNT(*) FROM artifacts WHERE COALESCE(is_current, FALSE) = FALSE",
+                    [],
+                    |row| Ok(row.get::<_, i64>(0)?.max(0) as u64),
+                )?
             } else {
                 connection.execute_batch(
                     "CREATE TEMP TABLE __martyrdom_active_runs (module_run_id VARCHAR)",
@@ -984,21 +991,51 @@ impl DuckDbAnalyticsStore {
                 count
             };
             let file_bytes = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
-            let total_rows: u64 = connection
-                .query_row(
-                    "SELECT (SELECT COUNT(*) FROM files) \
-                          + (SELECT COUNT(*) FROM artifacts) \
-                          + (SELECT COUNT(*) FROM derived_relationships)",
-                    [],
-                    |row| Ok(row.get::<_, i64>(0)?.max(0) as u64),
-                )
-                .unwrap_or(0);
-            let live_rows = total_rows.saturating_sub(dead_rows);
-            let expected_max_bytes = live_rows
-                .saturating_mul(2048)
-                .saturating_add(min_file_bytes / 2);
-            let should_rebuild = dead_rows >= bulk_prune_row_threshold
-                || (file_bytes >= min_file_bytes && file_bytes > expected_max_bytes);
+            let mut compaction_sig: Option<String> = None;
+            let should_rebuild = if dead_rows >= bulk_prune_row_threshold {
+                true
+            } else if file_bytes >= min_file_bytes {
+                // Only run bloat-only compaction when DuckDB actually has
+                // substantial reclaimable free blocks (>= 25% of total blocks
+                // and >= min_file_bytes / 2). Checking `pragma_database_size()`
+                // is O(1) metadata and prevents multi-GB dense live workspaces
+                // from copying the entire DB on every app startup.
+                let free_block_bloat = connection
+                    .query_row(
+                        "SELECT block_size, total_blocks, free_blocks FROM pragma_database_size() LIMIT 1",
+                        [],
+                        |row| {
+                            Ok((
+                                row.get::<_, i64>(0)?.max(0) as u64,
+                                row.get::<_, i64>(1)?.max(0) as u64,
+                                row.get::<_, i64>(2)?.max(0) as u64,
+                            ))
+                        },
+                    )
+                    .ok()
+                    .is_some_and(|(block_size, total_blocks, free_blocks)| {
+                        total_blocks > 0
+                            && free_blocks.saturating_mul(4) >= total_blocks
+                            && free_blocks.saturating_mul(block_size) >= min_file_bytes / 2
+                    });
+                if free_block_bloat {
+                    let sig = format!("{file_bytes}:{dead_rows}");
+                    let already_skipped = connection
+                        .query_row(
+                            "SELECT value FROM analytics_meta WHERE key = 'compaction_skip_sig'",
+                            [],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .ok()
+                        .is_some_and(|prev| prev == sig);
+                    compaction_sig = Some(sig);
+                    !already_skipped
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
             if !should_rebuild {
                 if dead_rows == 0 {
                     return Ok((0, false));
@@ -1052,7 +1089,7 @@ impl DuckDbAnalyticsStore {
                     }
                 };
             }
-            (dead_rows, file_bytes, should_rebuild)
+            (dead_rows, file_bytes, compaction_sig, should_rebuild)
         };
         debug_assert!(should_rebuild);
 
@@ -1154,6 +1191,13 @@ impl DuckDbAnalyticsStore {
             if dead_rows == 0 && compact_bytes.saturating_mul(10) >= file_bytes.saturating_mul(9) {
                 let _ = std::fs::remove_file(&compact_path);
                 let _ = std::fs::remove_file(&compact_wal);
+                if let Some(sig) = compaction_sig.as_deref() {
+                    let _ = connection.execute(
+                        "INSERT INTO analytics_meta(key, value) VALUES('compaction_skip_sig', ?) \
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        [sig],
+                    );
+                }
                 return Ok((0, false));
             }
             compact_bytes
@@ -2531,7 +2575,46 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         Ok(deleted as u64)
     }
 
-    fn reconcile_artifact_runs(&self, runs: &[ModuleRunRecord]) -> AppResult<()> {
+    fn prune_failed_runs_artifacts(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        module_run_ids: &[String],
+    ) -> AppResult<u64> {
+        if module_run_ids.is_empty() {
+            return Ok(0);
+        }
+        if module_run_ids.len() == 1 {
+            return self.prune_failed_run_artifacts(case_id, source_id, &module_run_ids[0]);
+        }
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| AppError::Internal("analytics writer lock poisoned".into()))?;
+        let connection = self.connect()?;
+        connection.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS __martyrdom_prune_runs (module_run_id VARCHAR); \
+             DELETE FROM __martyrdom_prune_runs;",
+        )?;
+        {
+            let mut appender = connection.appender("__martyrdom_prune_runs")?;
+            for run_id in module_run_ids {
+                appender.append_row(params![run_id])?;
+            }
+            appender.flush()?;
+        }
+        let deleted = connection.execute(
+            "DELETE FROM artifacts \
+             WHERE case_id = ? AND data_source_id = ? \
+               AND COALESCE(is_current, FALSE) = FALSE \
+               AND module_run_id IN (SELECT module_run_id FROM __martyrdom_prune_runs)",
+            params![case_id, source_id],
+        )?;
+        let _ = connection.execute_batch("DROP TABLE IF EXISTS __martyrdom_prune_runs");
+        Ok(deleted as u64)
+    }
+
+    fn reconcile_artifact_runs(&self, runs: &[ModuleRunRecord]) -> AppResult<bool> {
         let _guard = self
             .writer
             .lock()
@@ -2590,7 +2673,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                 })
             })
         {
-            return Ok(());
+            return Ok(false);
         }
 
         connection.execute_batch("BEGIN TRANSACTION")?;
@@ -2635,7 +2718,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         match result {
             Ok(()) => {
                 connection.execute_batch("COMMIT")?;
-                Ok(())
+                Ok(true)
             }
             Err(error) => {
                 let _ = connection.execute_batch("ROLLBACK");
@@ -5975,7 +6058,7 @@ impl AnalyticsStore for ClickHouseAnalyticsStore {
     ) -> AppResult<BatchCommit> {
         self.unavailable()
     }
-    fn reconcile_artifact_runs(&self, _: &[ModuleRunRecord]) -> AppResult<()> {
+    fn reconcile_artifact_runs(&self, _: &[ModuleRunRecord]) -> AppResult<bool> {
         self.unavailable()
     }
     fn current_artifact_count(&self, _: &str, _: &str) -> AppResult<u64> {
@@ -12804,6 +12887,41 @@ mod tests {
             .unwrap();
         assert_eq!(superseded, 2);
         assert_eq!(store.current_artifact_count("CASE1", "SRC1").unwrap(), 1);
+
+        // A dense live DB with >2 KiB/row payloads and 0 dead rows must NOT
+        // trigger a wasted rebuild-compaction on subsequent restarts.
+        let dense_run = "01MA0000000000000000000013";
+        let dense_rows: Vec<_> = (0..400u64)
+            .map(|i| mk_row(&format!("DENSE_{i}"), "org.martyrdom.dense", 500_000 + i))
+            .collect();
+        store
+            .append_mixed_artifact_batches(&[ArtifactBatch {
+                case_id: "CASE1".into(),
+                source_id: "SRC1".into(),
+                rows: dense_rows,
+                batch_sequence: seq + 2,
+                module_run_id: Some(dense_run.into()),
+                technique_id: Some("org.martyrdom.dense".into()),
+            }])
+            .unwrap();
+        store
+            .promote_artifact_runs_bulk(
+                "CASE1",
+                "SRC1",
+                &[("org.martyrdom.dense".into(), "1.0.0".into(), dense_run.into())],
+            )
+            .unwrap();
+        store.connect().unwrap().execute_batch("CHECKPOINT;").unwrap();
+        let dense_bytes = std::fs::metadata(&db_path).unwrap().len();
+        assert!(dense_bytes > 512 * 1024, "expected > 512 KiB dense live DB");
+        let (pruned_dense, compacted_dense) = store
+            .prune_and_compact_startup_with_thresholds(&active, 128 * 1024, 500)
+            .unwrap();
+        assert_eq!(pruned_dense, 0);
+        assert!(
+            !compacted_dense,
+            "dense live DB with 0 dead rows must not rebuild-compact on startup"
+        );
     }
 
     #[test]

@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 use crate::{Error, Input, Observation, Stats, parse_json_unique, parse_with_limit, source_profile_name};
 const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_FRAME: usize = 64 * 1024;
-const MAX_OUTPUT: u64 = 1024 * 1024;
+const MAX_OUTPUT: u64 = (i64::MAX - 1) as u64;
 const MAX_INPUT: u64 = 1024 * 1024;
 const MAX_INPUTS: usize = 10_000;
 

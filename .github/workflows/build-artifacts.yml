@@ -160,11 +160,14 @@ jobs:
           # One immutable entry per dependency set, not a full upload per run.
           key: >-
             gui-v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.cache-compiler.outputs.native }}-${{ steps.cache-compiler.outputs.gui }}-${{ hashFiles(
-            'apps/api/Cargo.toml', 'techniques/deleted-file-recovery/Cargo.toml', 'techniques/macos-activity/Cargo.toml',
+            'apps/api/Cargo.toml', 'techniques/deleted-file-recovery/Cargo.toml',
+            'techniques/encryption-detection/Cargo.toml', 'techniques/extension-mismatch/Cargo.toml',
+            'techniques/file-type/Cargo.toml', 'techniques/macos-activity/Cargo.toml',
+            'techniques/picture-analyzer/Cargo.toml', 'techniques/steganography/Cargo.toml',
             'crates/martyrdom-accounts/Cargo.toml', 'crates/martyrdom-core/Cargo.toml',
             'crates/martyrdom-evidence/Cargo.toml', 'crates/martyrdom-outbox/Cargo.toml',
             'crates/martyrdom-registry-view/Cargo.toml', 'crates/martyrdom-source-summary/Cargo.toml',
-            'crates/martyrdom-windows-dpapi/Cargo.toml',
+            'crates/martyrdom-windows-dpapi/Cargo.toml', 'crates/martyrdom-workbench/Cargo.toml',
             'crates/martyrdom-tsk-worker/Cargo.lock', 'crates/martyrdom-tsk-worker/Cargo.toml') }}
           # Both caches use the same native compiler, image and path identity.
           restore-keys: |

@@ -480,7 +480,7 @@ impl SqliteControlStore {
     /// coordinator does not resume in-memory queues from a previous process.
     #[allow(dead_code)]
     pub(crate) fn interrupt_orphaned_jobs(&self) -> AppResult<()> {
-        self.interrupt_non_resumable_orphaned_jobs(&[])
+        self.interrupt_non_resumable_orphaned_jobs(&[]).map(|_| ())
     }
 
     /// Finds every replayable analysis run that was still `queued` or `running`
@@ -568,27 +568,28 @@ impl SqliteControlStore {
     pub(crate) fn interrupt_non_resumable_orphaned_jobs(
         &self,
         keep_parent_job_ids: &[String],
-    ) -> AppResult<()> {
+    ) -> AppResult<usize> {
         self.with_connection(|db| {
             let tx = db.transaction()?;
             let at = now();
             let reason =
                 "Interrupted: the previous application session ended before this job finished.";
             let keep: HashSet<&str> = keep_parent_job_ids.iter().map(String::as_str).collect();
+            let mut affected = 0usize;
             if keep.is_empty() {
-                tx.execute(
+                affected += tx.execute(
                     "UPDATE data_sources SET status=CASE WHEN status='analyzing' THEN 'ready' ELSE 'failed' END,
                         updated_at=? WHERE status IN ('analyzing','ingesting','indexing') AND EXISTS (
                         SELECT 1 FROM jobs j WHERE j.case_id=data_sources.case_id AND j.data_source_id=data_sources.id
                         AND j.status IN ('queued','running'))",
                     [&at],
                 )?;
-                tx.execute(
+                affected += tx.execute(
                     "UPDATE module_runs SET status='failed',message=?1,error=?1,completed_at=?2
                      WHERE status IN ('queued','running')",
                     params![reason, at],
                 )?;
-                tx.execute(
+                affected += tx.execute(
                     "UPDATE jobs SET status='failed',phase='interrupted',message=?1,error=?1,completed_at=?2
                      WHERE status IN ('queued','running')",
                     params![reason, at],
@@ -604,7 +605,7 @@ impl SqliteControlStore {
                         [id],
                     )?;
                 }
-                tx.execute(
+                affected += tx.execute(
                     "UPDATE data_sources SET status=CASE WHEN status='analyzing' THEN 'ready' ELSE 'failed' END,
                         updated_at=? WHERE status IN ('analyzing','ingesting','indexing') AND EXISTS (
                         SELECT 1 FROM jobs j WHERE j.case_id=data_sources.case_id AND j.data_source_id=data_sources.id
@@ -613,7 +614,7 @@ impl SqliteControlStore {
                         AND COALESCE(j.parent_job_id,'') NOT IN (SELECT job_id FROM keep_resumable_parents))",
                     [&at],
                 )?;
-                tx.execute(
+                affected += tx.execute(
                     "UPDATE module_runs SET status='failed',message=?1,error=?1,completed_at=?2
                      WHERE status IN ('queued','running')
                        AND job_id NOT IN (
@@ -623,7 +624,7 @@ impl SqliteControlStore {
                        )",
                     params![reason, at],
                 )?;
-                tx.execute(
+                affected += tx.execute(
                     "UPDATE jobs SET status='failed',phase='interrupted',message=?1,error=?1,completed_at=?2
                      WHERE status IN ('queued','running')
                        AND id NOT IN (SELECT job_id FROM keep_resumable_parents)
@@ -639,7 +640,7 @@ impl SqliteControlStore {
                 tx.execute_batch("DROP TABLE IF EXISTS keep_resumable_parents;")?;
             }
             tx.commit()?;
-            Ok(())
+            Ok(affected)
         })
     }
 

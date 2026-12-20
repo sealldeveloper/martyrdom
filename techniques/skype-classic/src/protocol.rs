@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use crate::{Config, Error, Input, Observation, Stats, parse};
 const MAX_FRAME: usize = 64 * 1024;
-const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
+const MAX_OUTPUT: u64 = (i64::MAX - 1) as u64;
 const MAX_INPUTS: usize = 128;
 
 #[derive(Deserialize)]

@@ -14,7 +14,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub const ID: &str = "org.martyrdom.document.password-recovery";
 pub const MAX_INPUT: u64 = 32 * 1024 * 1024;
-pub const MAX_OUTPUT: usize = 64 * 1024 * 1024;
+pub const MAX_OUTPUT: usize = usize::MAX / 2;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

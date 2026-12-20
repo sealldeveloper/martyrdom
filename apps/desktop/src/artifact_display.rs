@@ -3504,6 +3504,7 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                 field("source_artifact").unwrap_or(""),
                 field("search_count")
                     .or(field("run_count"))
+                    .or_else(value)
                     .unwrap_or(""),
             )
         }
@@ -3553,7 +3554,8 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
             field("entry_type").unwrap_or(""),
         ),
         "media.playback_history" => (
-            field("location")
+            field("media_path")
+                .or(field("location"))
                 .or(field("mrl"))
                 .or(field("filename_hash"))
                 .or_else(title)
@@ -3561,6 +3563,7 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
             field("player").unwrap_or(""),
             field("start_seconds")
                 .or(field("playback_position_ms"))
+                .or_else(value)
                 .unwrap_or(""),
         ),
         "media.library_item" => {
@@ -3577,9 +3580,11 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
         "vm.configuration" => {
             last = field("memory_raw")
                 .or(field("config_kind"))
+                .or_else(value)
                 .unwrap_or("");
             (
-                field("display_name")
+                field("vm_name")
+                    .or(field("display_name"))
                     .or(field("name"))
                     .or(field("config_path"))
                     .or_else(title)
@@ -3622,6 +3627,9 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
             (
                 field("tool").or_else(title).unwrap_or(file),
                 field("tunnel_name")
+                    .or(field("tunnel_id"))
+                    .or(field("server_endpoint"))
+                    .or_else(|| a["settings"]["tunnel_name"].as_str().and_then(text))
                     .or(field("config_format"))
                     .unwrap_or(""),
                 has_token,
@@ -3636,7 +3644,11 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
             )
         }
         "macos.recent_item" => (
-            field("name").or(field("url")).or_else(title).unwrap_or(file),
+            field("item_name")
+                .or(field("name"))
+                .or(field("url"))
+                .or_else(title)
+                .unwrap_or(file),
             field("list_category")
                 .or(field("source_artifact"))
                 .unwrap_or(""),
@@ -3680,6 +3692,9 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                 field("value")
                     .or(field("physical_path"))
                     .or(field("binding_information"))
+                    .or_else(|| a["bindings"][0]["binding_information"].as_str().and_then(text))
+                    .or_else(|| a["virtual_directories"][0]["physical_path"].as_str().and_then(text))
+                    .or_else(value)
                     .unwrap_or(""),
             )
         }

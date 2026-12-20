@@ -72,11 +72,21 @@ fn resolve_uid<'a>(objects: &'a [Value], val: &'a Value) -> Option<&'a Value> {
 }
 
 fn resolve_string(objects: &[Value], val: &Value) -> Option<String> {
+    resolve_string_bounded(objects, val, 0)
+}
+
+fn resolve_string_bounded(objects: &[Value], val: &Value, depth: u8) -> Option<String> {
+    if depth > 8 {
+        return None;
+    }
     let target = resolve_uid(objects, val)?;
     match target {
         Value::String(s) if s != "$null" && !s.is_empty() => Some(s.clone()),
         Value::Dictionary(d) => {
-            if let Some(ns) = d.get("NS.string").and_then(|v| resolve_string(objects, v)) {
+            if let Some(ns) = d
+                .get("NS.string")
+                .and_then(|v| resolve_string_bounded(objects, v, depth + 1))
+            {
                 return Some(ns);
             }
             None
@@ -86,12 +96,19 @@ fn resolve_string(objects: &[Value], val: &Value) -> Option<String> {
 }
 
 fn resolve_data<'a>(objects: &'a [Value], val: &'a Value) -> Option<&'a [u8]> {
+    resolve_data_bounded(objects, val, 0)
+}
+
+fn resolve_data_bounded<'a>(objects: &'a [Value], val: &'a Value, depth: u8) -> Option<&'a [u8]> {
+    if depth > 8 {
+        return None;
+    }
     let target = resolve_uid(objects, val)?;
     match target {
         Value::Data(bytes) => Some(bytes.as_slice()),
         Value::Dictionary(d) => {
             if let Some(inner) = d.get("NS.data") {
-                return resolve_data(objects, inner);
+                return resolve_data_bounded(objects, inner, depth + 1);
             }
             None
         }

@@ -84,7 +84,8 @@ impl AppState {
                 resumable_jobs.push(candidate);
             }
         }
-        sqlite_control.interrupt_non_resumable_orphaned_jobs(&keep_parent_ids)?;
+        let interrupted_orphans =
+            sqlite_control.interrupt_non_resumable_orphaned_jobs(&keep_parent_ids)?;
         let active_run_ids: HashSet<String> = resumable_jobs
             .iter()
             .flat_map(|item| item.runs.iter())
@@ -107,27 +108,41 @@ impl AppState {
                 durable_sources.push(source);
             }
         }
-        analytics.reconcile_artifact_runs(&durable_module_runs)?;
-        let _ = analytics.prune_and_compact_startup(&active_run_ids)?;
-        // One grouped analytics scan avoids reopening DuckDB and recounting
-        // artifacts separately for every source in a multi-source case.
-        let current_counts = if durable_sources.len() > 1 {
-            Some(analytics.current_artifact_counts()?)
-        } else {
-            None
-        };
-        for mut source in durable_sources {
-            let current_count = match &current_counts {
-                Some(counts) => counts
-                    .get(&(source.case_id.clone(), source.id.clone()))
-                    .copied()
-                    .unwrap_or(0),
-                None => analytics.current_artifact_count(&source.case_id, &source.id)?,
+        let runs_reconciled = analytics.reconcile_artifact_runs(&durable_module_runs)?;
+        let pruned_rows = analytics.prune_and_compact_startup(&active_run_ids)?;
+        let analytics_bytes = std::fs::metadata(&config.analytics_db)
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        // On a clean restart with a large (>= 256 MiB) analytics DB where no
+        // jobs were interrupted/resumed and no artifact runs changed, SQLite
+        // source counts are already up to date; skip a full-table DuckDB scan
+        // so the case list loads immediately.
+        let needs_count_reconciliation = analytics_bytes < 256 * 1024 * 1024
+            || interrupted_orphans > 0
+            || !resumable_jobs.is_empty()
+            || runs_reconciled
+            || pruned_rows > 0;
+        if needs_count_reconciliation {
+            // One grouped analytics scan avoids reopening DuckDB and recounting
+            // artifacts separately for every source in a multi-source case.
+            let current_counts = if durable_sources.len() > 1 {
+                Some(analytics.current_artifact_counts()?)
+            } else {
+                None
             };
-            if source.artifact_count != current_count {
-                source.artifact_count = current_count;
-                source.updated_at = now();
-                control.update_source(&source)?;
+            for mut source in durable_sources {
+                let current_count = match &current_counts {
+                    Some(counts) => counts
+                        .get(&(source.case_id.clone(), source.id.clone()))
+                        .copied()
+                        .unwrap_or(0),
+                    None => analytics.current_artifact_count(&source.case_id, &source.id)?,
+                };
+                if source.artifact_count != current_count {
+                    source.artifact_count = current_count;
+                    source.updated_at = now();
+                    control.update_source(&source)?;
+                }
             }
         }
         let events = Arc::new(EventBus::new(
@@ -438,34 +453,53 @@ fn acquire_instance_locks(config: &Config) -> AppResult<Vec<File>> {
     let data_dir = normalize_storage_path(&config.data_dir)?;
     let control_db = normalize_storage_path(&config.control_db)?;
     let analytics_db = normalize_storage_path(&config.analytics_db)?;
-    let candidates = [
+    let mut unique_paths = Vec::new();
+    let mut seen = HashSet::new();
+    for lock_path in [
         data_dir.join(".martyrdom.lock"),
         database_lock_path(&control_db),
         database_lock_path(&analytics_db),
-    ];
-    let mut seen = HashSet::new();
-    let mut locks = Vec::new();
-    for lock_path in candidates {
-        if !seen.insert(lock_path.clone()) {
-            continue;
+    ] {
+        if seen.insert(lock_path.clone()) {
+            unique_paths.push(lock_path);
         }
-        if let Some(parent) = lock_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .open(&lock_path)?;
-        file.try_lock().map_err(|error| {
-            AppError::Conflict(format!(
-                "another Martyrdom process owns {}: {error}",
-                lock_path.display()
-            ))
-        })?;
-        locks.push(file);
     }
-    Ok(locks)
+    // Briefly retry lock acquisition (up to ~1.5s) so a fast close-and-reopen
+    // succeeds seamlessly while the exiting process finishes flushing DuckDB
+    // and releasing its workspace locks.
+    const MAX_ATTEMPTS: usize = 15;
+    for attempt in 0..MAX_ATTEMPTS {
+        let mut locks = Vec::with_capacity(unique_paths.len());
+        let mut conflict: Option<AppError> = None;
+        for lock_path in &unique_paths {
+            if let Some(parent) = lock_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let file = OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .open(lock_path)?;
+            if let Err(error) = file.try_lock() {
+                conflict = Some(AppError::Conflict(format!(
+                    "another Martyrdom process owns {}: {error}",
+                    lock_path.display()
+                )));
+                break;
+            }
+            locks.push(file);
+        }
+        if let Some(err) = conflict {
+            drop(locks);
+            if attempt + 1 < MAX_ATTEMPTS {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                continue;
+            }
+            return Err(err);
+        }
+        return Ok(locks);
+    }
+    unreachable!("loop always returns on final attempt")
 }
 
 fn reconcile_file_batch_outbox(

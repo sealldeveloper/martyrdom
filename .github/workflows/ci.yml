@@ -60,29 +60,6 @@ jobs:
       - name: Test
         run: cargo test --all-targets --locked
 
-  launcher:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    env:
-      CARGO_INCREMENTAL: '0'
-      RUSTFLAGS: ${{ matrix.os == 'ubuntu-latest' && '-C link-arg=-fuse-ld=lld' || '' }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/launcher
-      - name: Install lld linker on Linux
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y lld
-      - name: Format and test launcher
-        run: python scripts/verify_packages.py run --group launcher --action fmt --action test
-
   standalone-crates:
     needs: inventory
     runs-on: ubuntu-latest

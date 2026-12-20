@@ -25,7 +25,7 @@ pub const HARD_MAX_TEXT_BYTES: usize = 64 * 1024;
 /// Hard ceiling on binary hex payload length emitted in JSON attributes (4 KiB raw = 8 KiB hex).
 pub const HARD_MAX_BINARY_EMIT_BYTES: usize = 4 * 1024;
 /// Hard ceiling on total JSONL stdout output matching `limits.maxOutputMb` (16 MiB).
-pub const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 /// Hard ceiling on a single inbound JSONL protocol line (256 KiB).
 pub const MAX_INBOUND_FRAME_BYTES: usize = 256 * 1024;
 

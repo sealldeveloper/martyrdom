@@ -2121,6 +2121,7 @@ fn startup_trace(stage: &str) {
 
 fn run_core(
     inspector_rx: Receiver<Command>,
+    control_rx: Receiver<Command>,
     navigation_rx: Receiver<(navigation::Scope, u64)>,
     rx: Receiver<Command>,
     tx: Sender<Event>,
@@ -2230,6 +2231,54 @@ fn run_core(
             }
         })
         .expect("start inspector reader");
+    // Job cancellation and deferral must take effect immediately and never queue
+    // behind multi-second DuckDB queries running on the main core worker.
+    let control_core = core.clone();
+    let control_tx = tx.clone();
+    let control_ctx = ctx.clone();
+    thread::Builder::new()
+        .name("martyrdom-job-control".into())
+        .spawn(move || {
+            for cmd in control_rx {
+                let event = match cmd {
+                    Command::CancelAnalysis {
+                        case_id,
+                        source_id,
+                        job_id,
+                    } => Event::AnalysisCancelled {
+                        result: control_core
+                            .cancel_analysis_job(&case_id, &source_id, &job_id)
+                            .map_err(|e| e.to_string()),
+                        case_id,
+                    },
+                    Command::CancelTechnique {
+                        case_id,
+                        source_id,
+                        job_id,
+                    } => Event::TechniqueAction {
+                        message: "Technique cancellation requested.",
+                        result: control_core
+                            .cancel_technique_job(&case_id, &source_id, &job_id)
+                            .map_err(|e| e.to_string()),
+                        case_id,
+                    },
+                    Command::DeferTechnique {
+                        case_id,
+                        source_id,
+                        job_id,
+                    } => Event::TechniqueAction {
+                        message: "Technique moved later in queue.",
+                        result: control_core
+                            .defer_technique_job(&case_id, &source_id, &job_id)
+                            .map_err(|e| e.to_string()),
+                        case_id,
+                    },
+                    _ => unreachable!("not a job control command"),
+                };
+                send_event(&control_tx, &control_ctx, event);
+            }
+        })
+        .expect("start job control worker");
     // Large sorted pages must not starve source navigation. Coalesce changes
     // on a single independent reader, retaining the coordinator's read leases.
     let reader = core.clone();
@@ -3263,6 +3312,7 @@ struct Desktop {
     case_list: CaseListState,
     navigation: navigation::Navigation,
     inspector_tx: mpsc::SyncSender<Command>,
+    control_tx: mpsc::SyncSender<Command>,
     line_starts: VecDeque<(u64, usize)>,
     background_files: Option<u64>,
     background_artifacts: Option<u64>,
@@ -3321,6 +3371,8 @@ struct Desktop {
     allow_unflushed_exit: bool,
     last_preference_write: Instant,
     sources_verified: bool,
+    sources_error: Option<String>,
+    pending_open_case_retry: Option<String>,
     pending_source_scope: Option<SourceRef>,
     pending_explorer_source: Option<SourceRef>,
     pending_file: Option<Selection>,
@@ -3571,6 +3623,7 @@ impl Desktop {
         let (commands, rx) = mpsc::sync_channel(64);
         document::warmup(&ctx);
         let (inspector_tx, inspector_rx) = mpsc::sync_channel(16);
+        let (control_tx, control_rx) = mpsc::sync_channel(32);
         let (navigation_tx, navigation_rx) = mpsc::sync_channel(8);
         let (tx, events) = mpsc::channel();
         let hex_generation = Arc::new(AtomicU64::new(0));
@@ -3584,6 +3637,7 @@ impl Desktop {
             .spawn(move || {
                 run_core(
                     inspector_rx,
+                    control_rx,
                     navigation_rx,
                     rx,
                     tx,
@@ -3605,6 +3659,7 @@ impl Desktop {
             navigation: Default::default(),
             navigation_tx,
             inspector_tx,
+            control_tx,
             line_starts: VecDeque::new(),
             background_files: None,
             background_artifacts: None,
@@ -3661,6 +3716,8 @@ impl Desktop {
             allow_unflushed_exit: false,
             last_preference_write: Instant::now() - Duration::from_secs(2),
             sources_verified: false,
+            sources_error: None,
+            pending_open_case_retry: None,
             pending_source_scope: None,
             pending_explorer_source: None,
             pending_file: None,
@@ -3940,6 +3997,9 @@ impl Desktop {
             | Command::ParseDocument(..)
             | Command::Preview(_)
             | Command::Wifi(..) => &self.inspector_tx,
+            Command::CancelAnalysis { .. }
+            | Command::CancelTechnique { .. }
+            | Command::DeferTechnique { .. } => &self.control_tx,
             _ => &self.commands,
         };
         match queue.try_send(command) {
@@ -4352,6 +4412,9 @@ impl Desktop {
         self.abi_session.invalidate_snapshot();
         self.invalidate_evidence();
         self.active_case = None;
+        self.sources_verified = false;
+        self.sources_error = None;
+        self.pending_open_case_retry = None;
         self.sources = Arc::default();
         self.jobs.clear();
         self.latest_techniques = None;
@@ -4711,13 +4774,23 @@ impl Desktop {
                 load_failed = true;
             }
         }
+        if let Some(case_id) = self.pending_open_case_retry.clone() {
+            if self.active_case.as_deref() != Some(case_id.as_str()) || self.sources_verified {
+                self.pending_open_case_retry = None;
+            } else if !self.preferences_loading && self.online && self.dispatch(Command::OpenCase(case_id)) {
+                self.pending_open_case_retry = None;
+            }
+        }
         if load_failed {
             self.preferences_loading = false;
             self.pending_preference_load = None;
             self.sources_verified = false;
+            self.sources_error = None;
             self.sources = Arc::default();
             if let Some(case_id) = self.active_case.clone() {
-                self.dispatch(Command::OpenCase(case_id));
+                if !self.dispatch(Command::OpenCase(case_id.clone())) {
+                    self.pending_open_case_retry = Some(case_id);
+                }
             }
         }
         // Preference I/O is non-critical; never freeze navigation if the
@@ -4728,9 +4801,12 @@ impl Desktop {
             self.preferences_loading = false;
             self.pending_preference_load = None;
             self.sources_verified = false;
+            self.sources_error = None;
             self.sources = Arc::default();
             if let Some(case_id) = self.active_case.clone() {
-                self.dispatch(Command::OpenCase(case_id));
+                if !self.dispatch(Command::OpenCase(case_id.clone())) {
+                    self.pending_open_case_retry = Some(case_id);
+                }
             }
         }
         while let Ok(reply) = self.preference_replies.try_recv() {
@@ -4756,8 +4832,11 @@ impl Desktop {
                     // Current source metadata must be re-read after applying
                     // a saved scope; no page is queried against unverified IDs.
                     self.sources_verified = false;
+                    self.sources_error = None;
                     self.sources = Arc::default();
-                    self.dispatch(Command::OpenCase(case_id));
+                    if !self.dispatch(Command::OpenCase(case_id.clone())) {
+                        self.pending_open_case_retry = Some(case_id);
+                    }
                 }
                 PreferenceReply::Removed { case_id, success } => {
                     if let Some(index) = self.removal_inflight.iter().position(|id| id == &case_id)
@@ -4963,6 +5042,8 @@ impl Desktop {
         self.hex_search_value.clear();
         self.active_case = Some(id.clone());
         self.sources_verified = false;
+        self.sources_error = None;
+        self.pending_open_case_retry = None;
         self.pending_source_scope = None;
         self.pending_explorer_source = None;
         self.pending_file = None;
@@ -6415,6 +6496,8 @@ impl Desktop {
                             retain_current_folders(&mut self.folders, &self.sources, &sources);
                             self.sources = Arc::new(sources);
                             self.sources_verified = true;
+                            self.sources_error = None;
+                            self.pending_open_case_retry = None;
                             if source_identity_changed {
                                 self.progress_view.clear();
                                 self.web_artifact_tree_view.clear();
@@ -6477,6 +6560,7 @@ impl Desktop {
                         }
                         Err(e) => {
                             self.sources_verified = false;
+                            self.sources_error = Some(e.clone());
                             self.registry_view.clear();
                             self.web_artifact_tree_view.clear();
                             self.deleted_files_view.clear();
@@ -8249,6 +8333,7 @@ impl Desktop {
         }
         let (commands, rx) = mpsc::sync_channel(64);
         let (inspector_tx, inspector_rx) = mpsc::sync_channel(16);
+        let (control_tx, control_rx) = mpsc::sync_channel(32);
         let (navigation_tx, navigation_rx) = mpsc::sync_channel(8);
         let (tx, events) = mpsc::channel();
         let worker_hex_generation = Arc::clone(&self.hex_generation);
@@ -8260,6 +8345,7 @@ impl Desktop {
             .spawn(move || {
                 run_core(
                     inspector_rx,
+                    control_rx,
                     navigation_rx,
                     rx,
                     tx,
@@ -8274,6 +8360,7 @@ impl Desktop {
             self.commands = commands;
             self.events = events;
             self.inspector_tx = inspector_tx;
+            self.control_tx = control_tx;
             self.navigation_tx = navigation_tx;
             self.worker_failed = false;
             self.error = None;
@@ -10543,6 +10630,25 @@ impl Desktop {
                             0.,
                         ),
                     }
+                    return;
+                }
+                if let Some(err) = self.sources_error.clone() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space((ui.available_height() * 0.4 - 40.).max(0.));
+                        ui.heading("Could not load case workspace");
+                        ui.add_space(6.);
+                        ui.label(RichText::new(err).color(theme::MUTED));
+                        ui.add_space(10.);
+                        if self.online
+                            && let Some(case_id) = self.active_case.clone()
+                            && ui.button("Retry").clicked()
+                        {
+                            self.sources_error = None;
+                            if !self.dispatch(Command::OpenCase(case_id.clone())) {
+                                self.pending_open_case_retry = Some(case_id);
+                            }
+                        }
+                    });
                     return;
                 }
                 if self.preferences_loading || !self.sources_verified {

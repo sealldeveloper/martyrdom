@@ -4,7 +4,7 @@ use serde_json::{json, Map, Value};
 use std::{io::{self, BufRead, BufReader, BufWriter, Write}, path::PathBuf, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc}, thread};
 use zeroize::Zeroizing;
 const MAX_FRAME: usize = 64 * 1024;
-const MAX_OUTPUT: usize = 8 * 1024 * 1024;
+const MAX_OUTPUT: usize = usize::MAX / 2;
 #[derive(Deserialize)]
 #[serde(tag="type", rename_all="lowercase")]
 enum Command {

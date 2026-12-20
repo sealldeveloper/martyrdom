@@ -46,7 +46,10 @@ def _load_package(path: Path, group: str) -> Package:
 
 
 def discover() -> list[Package]:
-    candidates: list[tuple[Path, str]] = [(ROOT / "apps" / "launcher", "launcher")]
+    candidates: list[tuple[Path, str]] = []
+    launcher_dir = ROOT / "apps" / "launcher"
+    if (launcher_dir / "Cargo.toml").is_file():
+        candidates.append((launcher_dir, "launcher"))
     candidates.extend((path.parent, "crates") for path in sorted((ROOT / "crates").glob("*/Cargo.toml")))
     candidates.extend((path.parent, "techniques") for path in sorted((ROOT / "techniques").glob("*/Cargo.toml")))
     packages = sorted(_load_package(path, group) for path, group in candidates)

@@ -483,6 +483,11 @@ fn is_explicit_slow_external_technique(id: &str) -> bool {
             | "org.martyrdom.keyword.search"
             | "org.martyrdom.archive.password-recovery"
             | "org.martyrdom.archive.sevenzip-recovery"
+            | "org.martyrdom.archive.backup-container-recovery"
+            | "org.martyrdom.document.password-recovery"
+            | "org.martyrdom.document.pdf-password-recovery"
+            | "org.martyrdom.apple.dmg-recovery"
+            | "org.martyrdom.file.binary-filename-triage"
     )
 }
 
@@ -1532,7 +1537,9 @@ impl IngestService {
         for (&orig_idx, updated) in streamable_indices.iter().zip(streamable_subset.into_iter()) {
             techniques[orig_idx] = updated;
         }
-        if self.is_shutting_down() {
+        if self.is_shutting_down()
+            || techniques.first().is_some_and(|t| self.technique_cancelled(t))
+        {
             return aggregate;
         }
 
@@ -1591,7 +1598,9 @@ impl IngestService {
         for (&orig_idx, updated) in specialized_indices.iter().zip(specialized_subset.into_iter()) {
             techniques[orig_idx] = updated;
         }
-        if self.is_shutting_down() {
+        if self.is_shutting_down()
+            || techniques.first().is_some_and(|t| self.technique_cancelled(t))
+        {
             return aggregate;
         }
 
@@ -2151,7 +2160,10 @@ impl IngestService {
                         promoted_runs: &mut Vec<(usize, String, String, String)>,
                         deferred_waves: &mut HashMap<usize, Vec<TechniqueCandidate>>,
                         aggregate: &mut TechniqueOutcome| {
-            if wave_indices.is_empty() || self.is_shutting_down() {
+            if wave_indices.is_empty()
+                || self.is_shutting_down()
+                || techniques.first().is_some_and(|t| self.technique_cancelled(t))
+            {
                 return;
             }
             let wave_classifier = if is_classifier_wave { classifier_idx } else { None };
@@ -2291,7 +2303,10 @@ impl IngestService {
         // techniques (deferred to Wave 3B).
         let mut wave2_heavy_mime_inproc = Vec::new();
         let mut wave2_heavy_mime_external = Vec::new();
-        if !mime_dep_indices.is_empty() && !self.is_shutting_down() {
+        if !mime_dep_indices.is_empty()
+            && !self.is_shutting_down()
+            && !techniques.first().is_some_and(|t| self.technique_cancelled(t))
+        {
             let mut wave2_fast_mime = Vec::new();
             for &idx in &mime_dep_indices {
                 if self.technique_cancelled(&techniques[idx])
@@ -2400,7 +2415,10 @@ impl IngestService {
             // `image.perceptual`, `encryption.detection`, `picture.analyzer`) sharing ONE
             // zero-temp-file E01 pass, completely isolated from slow external workers.
             wave3_heavy_inproc.extend(wave2_heavy_mime_inproc);
-            if !wave3_heavy_inproc.is_empty() && !self.is_shutting_down() {
+            if !wave3_heavy_inproc.is_empty()
+                && !self.is_shutting_down()
+                && !techniques.first().is_some_and(|t| self.technique_cancelled(t))
+            {
                 run_wave(
                     &wave3_heavy_inproc,
                     false,
@@ -2422,7 +2440,10 @@ impl IngestService {
             // `windows.mft`, `object.detection`, etc.) with non-blocking spillover.
             let mut heavy_external_all = wave3_heavy_external;
             heavy_external_all.extend(wave2_heavy_mime_external);
-            if !heavy_external_all.is_empty() && !self.is_shutting_down() {
+            if !heavy_external_all.is_empty()
+                && !self.is_shutting_down()
+                && !techniques.first().is_some_and(|t| self.technique_cancelled(t))
+            {
                 run_wave(
                     &heavy_external_all,
                     false,
@@ -2437,7 +2458,10 @@ impl IngestService {
                 flush_and_promote_wave(techniques, &mut promoted_runs, &mut aggregate);
             }
 
-            while !deferred_waves.is_empty() && !self.is_shutting_down() {
+            while !deferred_waves.is_empty()
+                && !self.is_shutting_down()
+                && !techniques.first().is_some_and(|t| self.technique_cancelled(t))
+            {
                 let mut ordered: Vec<(usize, Vec<TechniqueCandidate>)> =
                     std::mem::take(&mut deferred_waves).into_iter().collect();
                 ordered.sort_by_key(|(idx, _)| self.technique_defer_rank(&techniques[*idx].job.id));

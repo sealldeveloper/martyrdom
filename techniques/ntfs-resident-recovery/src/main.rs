@@ -15,7 +15,7 @@ use std::{
 };
 
 const MAX_FRAME: u64 = 64 * 1024;
-const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+const MAX_OUTPUT: usize = usize::MAX / 2;
 const OUTPUT_BUFFER_CAPACITY: usize = 64 * 1024;
 const MAX_RETAINED_ENCODED_CAPACITY: usize = 64 * 1024;
 

@@ -21,7 +21,7 @@ use zeroize::{Zeroize, Zeroizing};
 pub const ID: &str = "org.martyrdom.document.pdf-password-recovery";
 pub const MAX_INPUT: u64 = 128 * 1024 * 1024;
 pub const MIN_INPUT: u64 = 8;
-pub const MAX_OUTPUT: usize = 128 * 1024 * 1024;
+pub const MAX_OUTPUT: usize = usize::MAX / 2;
 pub const MAX_DECOMPRESSED_STREAM: usize = 64 * 1024 * 1024;
 pub const MAX_PROTOCOL_OUTPUT: u64 = 64 * 1024 * 1024;
 

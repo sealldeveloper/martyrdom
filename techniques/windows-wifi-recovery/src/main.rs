@@ -14,7 +14,7 @@ use std::{
     thread,
 };
 const PROTOCOL: &str = "martyrdom.plugin/v1";
-const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
+const MAX_OUTPUT: u64 = (i64::MAX - 1) as u64;
 const MAX_FRAME: usize = 64 * 1024;
 const STDOUT_BUFFER_BYTES: usize = 64 * 1024;
 const MAX_RETAINED_ENCODED_BYTES: usize = 64 * 1024;

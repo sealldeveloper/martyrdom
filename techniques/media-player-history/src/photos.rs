@@ -189,14 +189,31 @@ fn copy_bounded(
 
 fn sqlite_immutable_uri(path: &Path) -> String {
     let raw = path.to_string_lossy();
-    let mut encoded = String::with_capacity(raw.len() + 24);
+    let normalized = raw.replace('\\', "/");
+    let mut encoded = String::with_capacity(normalized.len() + 32);
     encoded.push_str("file:");
-    for b in raw.bytes() {
+    // Windows drive paths ("C:/...") must be prefixed with "///" for SQLite URI.
+    if normalized.len() >= 2
+        && normalized.as_bytes()[0].is_ascii_alphabetic()
+        && normalized.as_bytes()[1] == b':'
+    {
+        encoded.push_str("///");
+    }
+    for b in normalized.bytes() {
         match b {
-            b'?' => encoded.push_str("%3F"),
-            b'#' => encoded.push_str("%23"),
-            b'%' => encoded.push_str("%25"),
-            _ => encoded.push(b as char),
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+            | b'/'
+            | b':' => encoded.push(b as char),
+            _ => {
+                use std::fmt::Write;
+                let _ = write!(&mut encoded, "%{b:02X}");
+            }
         }
     }
     encoded.push_str("?immutable=1");

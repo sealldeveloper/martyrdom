@@ -45,7 +45,7 @@ pub const DEFAULT_MAX_RECORDS: usize = 50_000;
 pub const HARD_MAX_RECORDS: usize = 200_000;
 pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 16 * 1024;
 pub const HARD_MAX_MESSAGE_BYTES: usize = 16 * 1024;
-pub const MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_SHORT_FIELD_BYTES: usize = 1_024;
 const MAX_TOKEN_FIELD_BYTES: usize = 4_096;
 

@@ -7,7 +7,7 @@ use std::{
 };
 
 const MAX_COMMAND: u64 = 1024 * 1024;
-const MAX_OUTPUT: usize = 32 * 1024 * 1024;
+const MAX_OUTPUT: usize = usize::MAX / 2;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]

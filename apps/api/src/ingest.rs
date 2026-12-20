@@ -2108,12 +2108,26 @@ impl IngestService {
         reason: &str,
     ) {
         self.refresh_job(&mut job);
+        let mut runs_to_prune = Vec::new();
         for mut technique in self.unfinished_techniques(techniques) {
+            if technique.run.artifact_count > 0 {
+                runs_to_prune.push(technique.run.id.clone());
+                // Zero out before finish_technique so we batch-prune in a single
+                // DuckDB pass instead of N separate full-table scans.
+                technique.run.artifact_count = 0;
+            }
             self.finish_technique(&mut technique, "cancelled", "cancelled", reason, None);
             self.remove_technique_stage_root_by_ids(
                 &technique.run.case_id,
                 &technique.run.data_source_id,
                 &technique.run.id,
+            );
+        }
+        if !runs_to_prune.is_empty() {
+            let _ = self.analytics.prune_failed_runs_artifacts(
+                &job.case_id,
+                &job.data_source_id,
+                &runs_to_prune,
             );
         }
         job.status = "cancelled".into();
@@ -2138,13 +2152,25 @@ impl IngestService {
     ) {
         let message = error.to_string();
         self.refresh_job(&mut job);
+        let mut runs_to_prune = Vec::new();
         for mut technique in self.unfinished_techniques(techniques) {
+            if technique.run.artifact_count > 0 {
+                runs_to_prune.push(technique.run.id.clone());
+                technique.run.artifact_count = 0;
+            }
             self.finish_technique(
                 &mut technique,
                 "failed",
                 "analysis-failed",
                 "Analysis failed before this technique completed",
                 Some(message.clone()),
+            );
+        }
+        if !runs_to_prune.is_empty() {
+            let _ = self.analytics.prune_failed_runs_artifacts(
+                &job.case_id,
+                &job.data_source_id,
+                &runs_to_prune,
             );
         }
         job.status = "failed".into();
@@ -17437,7 +17463,9 @@ impl IngestService {
                 &technique.run.data_source_id,
                 &[(technique.run.technique_id.clone(), technique.run.id.clone())],
             );
-        } else if matches!(technique.run.status.as_str(), "failed" | "cancelled") {
+        } else if matches!(technique.run.status.as_str(), "failed" | "cancelled")
+            && technique.run.artifact_count > 0
+        {
             let _ = self.analytics.prune_failed_run_artifacts(
                 &technique.run.case_id,
                 &technique.run.data_source_id,
@@ -23316,8 +23344,11 @@ fn windows_artifact_display(
             (title.clone(), if value.is_empty() { title } else { value })
         }
         "media.playback_history" | "media.library_item" => {
-            let title = first_string(attributes, &["location", "mrl", "file_name", "filename_hash"])
-                .unwrap_or_else(|| "Media item".into());
+            let title = first_string(
+                attributes,
+                &["media_path", "location", "mrl", "file_name", "filename_hash"],
+            )
+            .unwrap_or_else(|| "Media item".into());
             let mut parts = Vec::new();
             if let Some(player) = first_string(attributes, &["player"]) {
                 parts.push(player);
@@ -23325,11 +23356,19 @@ fn windows_artifact_display(
             if let Some(folder) = first_string(attributes, &["folder_path"]) {
                 parts.push(folder);
             }
+            if let Some(secs) = attributes.get("start_seconds").and_then(serde_json::Value::as_f64) {
+                parts.push(format!("{secs:.1}s"));
+            } else if let Some(ms) = attributes
+                .get("playback_position_ms")
+                .and_then(serde_json::Value::as_i64)
+            {
+                parts.push(format!("{}s", ms / 1000));
+            }
             let value = parts.join(" · ");
             (title.clone(), if value.is_empty() { title } else { value })
         }
         "vm.configuration" => {
-            let title = first_string(attributes, &["display_name", "name", "config_path"])
+            let title = first_string(attributes, &["vm_name", "display_name", "name", "config_path"])
                 .unwrap_or_else(|| "VM configuration".into());
             let mut parts = Vec::new();
             if let Some(hv) = first_string(attributes, &["hypervisor"]) {
@@ -23386,13 +23425,21 @@ fn windows_artifact_display(
             (title.clone(), if value.is_empty() { title } else { value })
         }
         "network.tunnel_config" => {
-            let title = first_string(attributes, &["tool", "tunnel_name"])
+            let nested_name = attributes
+                .get("settings")
+                .and_then(|s| s.get("tunnel_name"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let title = first_string(attributes, &["tool", "tunnel_name", "tunnel_id"])
+                .or_else(|| nested_name.clone())
                 .unwrap_or_else(|| "Tunnel config".into());
             let mut parts = Vec::new();
             if let Some(fmt) = first_string(attributes, &["config_format"]) {
                 parts.push(fmt);
             }
-            if let Some(name) = first_string(attributes, &["tunnel_name"]) {
+            if let Some(name) = first_string(attributes, &["tunnel_name", "tunnel_id", "server_endpoint"]).or(nested_name) {
                 parts.push(name);
             }
             if attributes
@@ -23419,8 +23466,11 @@ fn windows_artifact_display(
             (title.clone(), if value.is_empty() { title } else { value })
         }
         "macos.recent_item" | "macos.dock_item" => {
-            let title = first_string(attributes, &["name", "file_label", "bundle_identifier", "url"])
-                .unwrap_or_else(|| "macOS recent item".into());
+            let title = first_string(
+                attributes,
+                &["item_name", "name", "file_label", "bundle_identifier", "url"],
+            )
+            .unwrap_or_else(|| "macOS recent item".into());
             let mut parts = Vec::new();
             if let Some(cat) = first_string(attributes, &["list_category", "section", "source_artifact"]) {
                 parts.push(cat);
