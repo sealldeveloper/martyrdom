@@ -383,7 +383,7 @@ mod tests {
         assert!(matches!(parse_input(&input, &ParseConfig { max_input_bytes: MAX_PHYSICAL_BYTES }, cancel.clone(), &mut CollectingSink::default()), Err(PluginError::UnsupportedInput)));
         input.metadata.remove("materialization");
         fs::write(file.path(), vec![b'x'; 65_537]).unwrap();
-        assert!(matches!(parse_input(&input, &ParseConfig { max_input_bytes: MAX_PHYSICAL_BYTES }, cancel.clone(), &mut CollectingSink::default()), Err(PluginError::InputLimit)));
+        assert!(matches!(parse_input(&input, &ParseConfig { max_input_bytes: 65_536 }, cancel.clone(), &mut CollectingSink::default()), Err(PluginError::InputLimit)));
         #[cfg(unix)] {
             use std::os::unix::fs::symlink;
             let temp = tempfile::tempdir().unwrap();

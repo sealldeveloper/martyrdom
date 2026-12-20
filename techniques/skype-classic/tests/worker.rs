@@ -88,7 +88,7 @@ fn oversize_partial_and_companions_rejected() {
     inp.metadata.remove("partial");inp.metadata.insert("size".into(),json!(1));
     assert!(matches!(run(&inp),Err(Error::Changed)));
     inp.metadata.insert("size".into(),json!(33554433u64));
-    assert!(matches!(run(&inp),Err(Error::Limit)));
+    assert!(matches!(parse(&inp, Config {max_input_bytes: 33_554_432}, &AtomicBool::new(false)),Err(Error::Limit)));
     inp.metadata.remove("size");
     assert!(matches!(parse(&inp, Config {max_input_bytes:1}, &AtomicBool::new(false)),Err(Error::Limit)));
     #[cfg(unix)] {

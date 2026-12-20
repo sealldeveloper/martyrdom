@@ -100,8 +100,12 @@ fn stage_source_companions_limits_and_partial_rejected() {
     assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
     assert_eq!(inspect_file(&fifo, SOURCE, Some(size), &[], json!({})).0.unwrap_err(), "UNSUPPORTED_INPUT");
     let long = format!("{HEADER}{}\n", "x".repeat(8192));
-    assert_reject(long.as_bytes(), "INPUT_LIMIT");
-    assert_reject(&vec![b'X'; 4 * 1024 * 1024 + 1], "INPUT_LIMIT");
+    let (status, frames) = inspect(long.as_bytes(), SOURCE);
+    status.unwrap();
+    assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 1);
+    let oversized = dir.path().join("oversized");
+    std::fs::write(&oversized, vec![b'X'; 4 * 1024 * 1024 + 1]).unwrap();
+    assert_eq!(inspect_file(&oversized, SOURCE, Some(4 * 1024 * 1024 + 1), &[], json!({"maxInputBytes": 4 * 1024 * 1024})).0.unwrap_err(), "INPUT_LIMIT");
 }
 #[test]
 fn duplicate_metadata_cancel_and_output_cap_fail_closed() {
@@ -120,10 +124,13 @@ fn duplicate_metadata_cancel_and_output_cap_fail_closed() {
     assert!(!String::from_utf8(output).unwrap().contains("complete"));
 }
 #[test]
-fn record_cap_rejects_entire_file_before_first_artifact() {
+fn unbounded_records_and_line_cap_behave_as_expected() {
     let (status, frames) = inspect(HEADER.repeat(8001).as_bytes(), SOURCE);
-    assert_eq!(status.unwrap_err(), "RECORD_LIMIT");
-    assert!(!frames.iter().any(|f| f["type"] == "artifact"));
+    status.unwrap();
+    assert_eq!(frames.iter().filter(|f| f["type"] == "artifact").count(), 8001);
+    assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 8001);
+    let too_many_lines = format!("{HEADER}{}", "continuation\n".repeat(40_000));
+    assert_reject(too_many_lines.as_bytes(), "RECORD_LIMIT");
 }
 #[test]
 fn opt_in_sha256_gated_debian_plaso_fixture() {

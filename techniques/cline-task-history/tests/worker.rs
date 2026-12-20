@@ -121,12 +121,15 @@ fn companions_partial_declared_size_limits_and_symlink_fail_closed() {
     let link = dir.path().join("link"); std::os::unix::fs::symlink(&file, &link).unwrap();
     assert_eq!(inspect_file(&link, SOURCE, Some(sample().len() as u64), json!({}), &[]).0.unwrap_err(), "UNSUPPORTED_INPUT");
     let big = dir.path().join("oversize"); std::fs::write(&big, vec![b'X'; 8_388_609]).unwrap();
-    assert_eq!(inspect_file(&big, SOURCE, Some(8_388_609), json!({}), &[]).0.unwrap_err(), "INPUT_LIMIT");
+    assert_eq!(inspect_file(&big, SOURCE, Some(8_388_609), json!({"maxInputBytes": 8_388_608}), &[]).0.unwrap_err(), "INPUT_LIMIT");
 }
 #[test]
 fn count_caps_and_protocol_output_ceiling() {
     let mut messages = vec![json!({"role":"user","content":"x"}); 2049];
-    assert_eq!(inspect(&serde_json::to_vec(&messages).unwrap(), SOURCE).0.unwrap_err(), "RECORD_LIMIT");
+    let (status, frames) = inspect(&serde_json::to_vec(&messages).unwrap(), SOURCE);
+    status.unwrap();
+    assert_eq!(artifacts(&frames).len(), 2049);
+    assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 2049);
     messages.truncate(1);
     messages[0]["content"] = json!(vec![json!({"type":"text","text":"x"}); 513]);
     assert_eq!(inspect(&serde_json::to_vec(&messages).unwrap(), SOURCE).0.unwrap_err(), "RECORD_LIMIT");

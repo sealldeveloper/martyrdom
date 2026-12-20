@@ -135,14 +135,19 @@ fn duplicate_keys_cancel_caps_and_invalid_size_fail_closed() {
     assert_eq!(run_protocol_with_limit(Cursor::new(input.into_bytes()), &mut output, 75).unwrap_err().code(), "OUTPUT_LIMIT");
     assert!(!String::from_utf8(output).unwrap().contains("complete"));
     let very_long = format!("03/02-12:34:56.123456 1 INFO {}\n", "x".repeat(8192));
-    assert_reject(very_long.as_bytes(), "INPUT_LIMIT");
-    assert_reject(&vec![b'X'; 4 * 1024 * 1024 + 1], "INPUT_LIMIT");
+    let (status, frames) = inspect(very_long.as_bytes(), SOURCE);
+    status.unwrap();
+    assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 1);
+    let oversized = dir.path().join("oversized");
+    std::fs::write(&oversized, vec![b'X'; 4 * 1024 * 1024 + 1]).unwrap();
+    assert_eq!(inspect_file(&oversized, SOURCE, Some(4 * 1024 * 1024 + 1), &[], json!({"maxInputBytes": 4 * 1024 * 1024})).0.unwrap_err(), "INPUT_LIMIT");
 }
 #[test]
 fn record_cap_and_unknown_log_gap_reject_whole_file() {
     let (status, frames) = inspect(HEADER.repeat(8001).as_bytes(), SOURCE);
-    assert_eq!(status.unwrap_err(), "RECORD_LIMIT");
-    assert!(!frames.iter().any(|f| f["type"] == "artifact"));
+    status.unwrap();
+    assert_eq!(frames.iter().filter(|f| f["type"] == "artifact").count(), 8001);
+    assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 8001);
     assert_reject(format!("{HEADER}<log gap - out of logging memory at this point>\r\n").as_bytes(), "MALFORMED_MEGA_LOG");
     let too_many_lines = format!("{HEADER}{}", "----------------------------- program start -----------------------------\n".repeat(40_000));
     assert_reject(too_many_lines.as_bytes(), "RECORD_LIMIT");

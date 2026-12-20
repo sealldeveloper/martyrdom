@@ -5,17 +5,21 @@ use std::io::Cursor;
 use martyrdom_dropbox_profile::protocol::run_protocol;
 use serde_json::{Value, json};
 
-fn inspect(content: &[u8], source: &str, companions: Vec<String>) -> (Result<(), String>, Vec<Value>) {
+fn inspect_with_config(content: &[u8], source: &str, companions: Vec<String>, config: Value) -> (Result<(), String>, Vec<Value>) {
     let temp = tempfile::tempdir().unwrap();
     let staged = temp.path().join("staged-opaque");
     std::fs::write(&staged, content).unwrap();
-    let commands = [json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"fixture","config":{}}),
+    let commands = [json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"fixture","config":config}),
         json!({"type":"input","input_id":"synthetic","staged_path":staged,"companions":companions,
             "metadata":{"source_path":source,"size":content.len()}}), json!({"type":"finish"})];
     let stream = commands.iter().map(|value| format!("{value}\n")).collect::<String>();
     let mut result = Vec::new();
     let outcome = run_protocol(Cursor::new(stream.into_bytes()), &mut result).map_err(|e| e.code().to_owned());
     (outcome, String::from_utf8(result).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect())
+}
+
+fn inspect(content: &[u8], source: &str, companions: Vec<String>) -> (Result<(), String>, Vec<Value>) {
+    inspect_with_config(content, source, companions, json!({}))
 }
 
 #[test]
@@ -89,7 +93,12 @@ fn rejects_companions_and_oversized_file_fatally_without_completion() {
     assert_eq!(status.unwrap_err(), "UNSUPPORTED_INPUT");
     assert_eq!(frames.last().unwrap()["code"], "UNSUPPORTED_INPUT");
     assert!(!frames.iter().any(|frame| frame["type"] == "complete"));
-    let (status, frames) = inspect(&vec![b'x';65537], "home/test/.dropbox/info.json", vec![]);
+    let (status, frames) = inspect_with_config(
+        &vec![b'x';65537],
+        "home/test/.dropbox/info.json",
+        vec![],
+        json!({"maxInputBytes": 65536}),
+    );
     assert_eq!(status.unwrap_err(), "INPUT_LIMIT");
     assert_eq!(frames.last().unwrap()["code"], "INPUT_LIMIT");
 }

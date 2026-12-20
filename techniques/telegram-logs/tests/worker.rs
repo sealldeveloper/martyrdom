@@ -102,7 +102,7 @@ fn strict_source_size_and_nofollow_gate() {
     assert_eq!(inspect_file(&link, SOURCE, None, json!({}), &[]).0.unwrap_err(), "UNSUPPORTED_INPUT");
     let big = dir.path().join("oversized");
     std::fs::write(&big, vec![0; 1024 * 1024 + 1]).unwrap();
-    assert_eq!(inspect_file(&big, SOURCE, None, json!({}), &[]).0.unwrap_err(), "INPUT_LIMIT");
+    assert_eq!(inspect_file(&big, SOURCE, None, json!({"maxInputBytes": 1024 * 1024}), &[]).0.unwrap_err(), "INPUT_LIMIT");
 }
 
 #[test]
@@ -112,8 +112,8 @@ fn oversized_line_and_line_count_reject_before_any_event() {
     long_line.extend(std::iter::repeat_n(b'X', 8192));
     long_line.push(b'\n');
     let (result, frames) = inspect(&long_line, SOURCE);
-    assert_eq!(result.unwrap_err(), "RECORD_LIMIT");
-    assert!(!frames.iter().any(|f| f["type"] == "artifact"));
+    result.unwrap();
+    assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 3);
 
     let mut many_lines = sample();
     for _ in 0..10_001 { many_lines.extend_from_slice(b"[2024.01.01 01:01:01] private\n"); }

@@ -89,7 +89,11 @@ fn rejects_whole_file_on_invalid_second_line_duplicate_keys_and_truncation() {
     }
     let mut invalid = SAMPLE.as_bytes().to_vec(); invalid.extend(b"\xff\n"); reject(&invalid, "MALFORMED_ZOOM_QOS");
     let mut nul = SAMPLE.as_bytes().to_vec(); nul.extend(b"\0\n"); reject(&nul, "MALFORMED_ZOOM_QOS");
-    reject(format!("{SAMPLE}{}\n", "x".repeat(16 * 1024)).as_bytes(), "INPUT_LIMIT");
+    reject(format!("{SAMPLE}{}\n", "x".repeat(16 * 1024)).as_bytes(), "MALFORMED_ZOOM_QOS");
+    let long_valid = format!("{{\"timeStamp\":1717654324777,\"audio\":{{\"recvInfo\":{{\"latency\":\"5ms\"}}}},\"pad\":\"{}\"}}\n", "x".repeat(16 * 1024));
+    let (status, frames) = inspect(format!("{SAMPLE}{long_valid}").as_bytes());
+    status.unwrap();
+    assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 2);
     let (status, frames) = inspect(SAMPLE.repeat(8001).as_bytes());
     status.unwrap();
     assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 8001);

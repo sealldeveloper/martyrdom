@@ -141,7 +141,7 @@ fn noncanonical_source_does_not_read_file_and_input_limits_fail() {
     assert_eq!(inspect_file(&link, PLAIN_SOURCE, None, &[], json!({})).0.unwrap_err(), "UNSUPPORTED_INPUT");
     let oversized = temp.path().join("oversized");
     std::fs::write(&oversized, vec![0; 5 * 1024 * 1024 + 1]).unwrap();
-    assert_eq!(inspect_file(&oversized, PLAIN_SOURCE, None, &[], json!({})).0.unwrap_err(), "INPUT_LIMIT");
+    assert_eq!(inspect_file(&oversized, PLAIN_SOURCE, None, &[], json!({"maxInputBytes": 5 * 1024 * 1024})).0.unwrap_err(), "INPUT_LIMIT");
     assert_eq!(inspect(&document(&record(b""), false), GZIP_SOURCE).0.unwrap_err(), "MALFORMED_ODL");
     assert_eq!(inspect(&document(&record(b""), true), PLAIN_SOURCE).0.unwrap_err(), "MALFORMED_ODL");
 }
@@ -170,13 +170,14 @@ fn cancellation_and_output_cap_never_emit_successful_completion() {
 }
 
 #[test]
-fn record_cap_rejects_entire_input_before_partial_output() {
+fn emits_more_than_ten_thousand_records_without_cap() {
     let mut records = Vec::new();
     let item = record(b"");
     for _ in 0..10_001 { records.extend_from_slice(&item); }
     let (status, frames) = inspect(&document(&records, false), PLAIN_SOURCE);
-    assert_eq!(status.unwrap_err(), "RECORD_LIMIT");
-    assert_eq!(frames.len(), 2);
+    status.unwrap();
+    assert_eq!(frames.iter().filter(|f| f["type"] == "artifact").count(), 10_001);
+    assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 10_001);
 }
 
 #[test]

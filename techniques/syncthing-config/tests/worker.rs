@@ -86,7 +86,7 @@ fn non_config_locations_and_companions_are_rejected_without_reading() {
 fn malicious_and_ambiguous_xml_never_emits_partial_results() {
     let prefix = "<configuration version=\"37\"><folder id=\"ok\" path=\"~/ok\"/>";
     let deep = format!("<configuration version=\"37\">{}{}", "<x>".repeat(33), "</x>".repeat(33)) + "</configuration>";
-    let overflow = format!("<configuration version=\"37\">{}</configuration>", "<x/>".repeat(50_001));
+    let overflow = format!("<configuration version=\"37\"><folder id=\"ok\" path=\"~/ok\"/>{}</configuration>", "<x/>".repeat(50_001));
     let folders = format!("<configuration version=\"37\">{}</configuration>", "<folder id=\"f\" path=\"~\"/>".repeat(129));
     for invalid in [
         format!("{prefix}<gui><apikey>SECRET_PARTIAL_SENTINEL</apikey></gui>"),
@@ -96,11 +96,13 @@ fn malicious_and_ambiguous_xml_never_emits_partial_results() {
         format!("{prefix}<folder id=\"x\" id=\"y\" path=\"~\"/></configuration>"),
         "<configuration version=\"38\"><folder id=\"x\" path=\"~\"/></configuration>".into(),
         "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><configuration version=\"37\"/>".into(),
-        deep, overflow, folders, "<configuration version=\"37\"><folder path=\"~\"/></configuration>".into(),
+        deep, folders, "<configuration version=\"37\"><folder path=\"~\"/></configuration>".into(),
     ] {
         let (text, ok) = run(invalid.as_bytes(), SOURCE);
         assert!(!ok && !text.contains("\"type\":\"artifact\"") && !text.contains("SECRET_"), "invalid input must be atomic and private");
     }
+    let (text, ok) = run(overflow.as_bytes(), SOURCE);
+    assert!(ok && text.contains("\"folder_id\":\"ok\""), "many benign XML events should succeed without arbitrary event cap");
 }
 #[test]
 fn physical_limits_metadata_and_symlink_fail_closed() {

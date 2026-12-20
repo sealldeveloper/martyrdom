@@ -115,15 +115,19 @@ fn cap_config_companions_symlink_and_inconsistent_size_rejected() {
     let link = dir.path().join("link"); std::os::unix::fs::symlink(&file, &link).unwrap();
     assert_eq!(inspect_file(&link, SOURCE, None, json!({}), &[]).0.unwrap_err(), "UNSUPPORTED_INPUT");
     let oversized = dir.path().join("big"); std::fs::write(&oversized, vec![0_u8; 1_048_577]).unwrap();
-    assert_eq!(inspect_file(&oversized, SOURCE, None, json!({}), &[]).0.unwrap_err(), "INPUT_LIMIT");
+    assert_eq!(inspect_file(&oversized, SOURCE, None, json!({"maxInputBytes": 1_048_576}), &[]).0.unwrap_err(), "INPUT_LIMIT");
 }
 
 #[test]
 fn hard_line_and_file_limits_reject_without_partial_output() {
     let mut long = sample(); long.extend(vec![b'X'; 8193]); long.push(b'\n');
     let (result, frames) = inspect(&long, SOURCE);
-    assert_eq!(result.unwrap_err(), "RECORD_LIMIT");
+    assert_eq!(result.unwrap_err(), "MALFORMED_MIRC_LOG");
     assert!(!frames.iter().any(|frame| frame["type"] == "artifact"));
+    let mut long_valid = sample(); long_valid.extend_from_slice(b"*** "); long_valid.extend(vec![b'X'; 8193]); long_valid.push(b'\n');
+    let (result, frames) = inspect(&long_valid, SOURCE);
+    result.unwrap();
+    assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 1);
     let mut lines = sample();
     for _ in 0..10_001 { lines.extend_from_slice(b"*** status\n"); }
     let (result, frames) = inspect(&lines, SOURCE);

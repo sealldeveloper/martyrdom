@@ -14,6 +14,7 @@ use std::{io::{Cursor, Read}, sync::{Arc, atomic::AtomicBool}};
 const FIRST_BLOCK: usize = 256;
 const HEADER_SIZE: usize = 56;
 const RECORD_SIGNATURE: &[u8; 8] = b"\xcc\xdd\xee\xff\0\0\0\0";
+const MAX_COMPRESSION_RATIO: u64 = 100;
 
 pub trait ArtifactSink {
     fn artifact(&mut self, artifact: Artifact) -> Result<(), PluginError>;
@@ -129,6 +130,10 @@ fn matches_scope(value: &str) -> bool {
 }
 
 fn expand(compressed: &[u8], cancelled: &AtomicBool) -> Result<Vec<u8>, PluginError> {
+    let ratio_limit = (compressed.len() as u64)
+        .saturating_mul(MAX_COMPRESSION_RATIO)
+        .max(64 * 1024);
+    let max_expanded = (MAX_EXPANDED_BYTES as u64).min(ratio_limit) as usize;
     let mut decoder = GzDecoder::new(Cursor::new(compressed));
     let mut data = Vec::new();
     let mut buffer = [0_u8; 8192];
@@ -136,7 +141,7 @@ fn expand(compressed: &[u8], cancelled: &AtomicBool) -> Result<Vec<u8>, PluginEr
         check_cancelled(cancelled)?;
         let amount = decoder.read(&mut buffer).map_err(|_| PluginError::Malformed)?;
         if amount == 0 { break; }
-        if data.len().saturating_add(amount) > MAX_EXPANDED_BYTES { return Err(PluginError::ExpandedLimit); }
+        if data.len().saturating_add(amount) > max_expanded { return Err(PluginError::ExpandedLimit); }
         data.extend_from_slice(&buffer[..amount]);
     }
     if decoder.into_inner().position() != compressed.len() as u64 { return Err(PluginError::Malformed); }

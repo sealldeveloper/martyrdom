@@ -72,8 +72,14 @@ fn whole_file_fail_closed_malformed_prefix_and_truncation() {
         let mut invalid = SAMPLE.as_bytes().to_vec(); invalid.extend(tail);
         reject(&invalid, "MALFORMED_OPENCODE_LOG");
     }
-    reject(format!("{SAMPLE}{}\n", "x".repeat(16 * 1024)).as_bytes(), "INPUT_LIMIT");
-    reject(SAMPLE.repeat(60_001).as_bytes(), "RECORD_LIMIT");
+    reject(format!("{SAMPLE}{}\n", "x".repeat(16 * 1024)).as_bytes(), "MALFORMED_OPENCODE_LOG");
+    let long_valid = format!("timestamp=2026-07-06T21:08:22.134Z level=INFO run=ff8c8021 {}\n", "x".repeat(16 * 1024));
+    let (status, frames) = inspect(format!("{SAMPLE}{long_valid}").as_bytes());
+    status.unwrap();
+    assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 2);
+    let (status, frames) = inspect(SAMPLE.repeat(60_001).as_bytes());
+    status.unwrap();
+    assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 60_001);
 }
 #[test]
 fn rejects_lookalikes_metadata_companions_symlinks_and_unsafe_ids() {
