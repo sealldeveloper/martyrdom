@@ -264,6 +264,25 @@ pub trait AnalyticsStore: Send + Sync {
         }
         Ok(commits)
     }
+    /// Coalesced multi-technique artifact commit that defers `UPDATE files` MIME
+    /// projections to an explicit `apply_file_type_projections` bulk pass (used by
+    /// `AsyncArtifactSink` during Wave 1 so 50+ mid-run flushes don't repeatedly
+    /// rewrite the `files` table in DuckDB MVCC).
+    fn append_mixed_artifact_batches_deferred_mime(
+        &self,
+        batches: &[ArtifactBatch],
+    ) -> AppResult<Vec<BatchCommit>> {
+        self.append_mixed_artifact_batches(batches)
+    }
+    /// Applies a deduplicated bulk batch of trusted `file.type` MIME detections
+    /// `(case_id, source_id, file_id, mime_type, confidence, parser_id, parser_version)`
+    /// to `files` and `registry_hive_candidates` in one transaction.
+    fn apply_file_type_projections(
+        &self,
+        _projections: &[(String, String, String, String, i64, String, String)],
+    ) -> AppResult<()> {
+        Ok(())
+    }
     fn set_live_run(&self, _run: &ModuleRunRecord, _visible: bool) {}
     /// Atomically replaces the visible artifact set for one technique only after
     /// its coordinator run has completed successfully.
@@ -787,6 +806,227 @@ impl DuckDbAnalyticsStore {
             params![source_id, kind, to_i64(sequence)],
             |row| Ok(row.get::<_, i64>(0)?.max(0) as u64),
         ).optional()?)
+    }
+
+    fn append_mixed_artifact_batches_inner(
+        &self,
+        batches: &[ArtifactBatch],
+        defer_mime_projection: bool,
+    ) -> AppResult<Vec<BatchCommit>> {
+        let non_empty: Vec<&ArtifactBatch> = batches.iter().filter(|b| !b.rows.is_empty()).collect();
+        if non_empty.is_empty() {
+            let wm = self.watermark();
+            return Ok(batches
+                .iter()
+                .map(|_| BatchCommit {
+                    watermark: wm,
+                    rows: 0,
+                    duplicate: false,
+                    receipt: None,
+                })
+                .collect());
+        }
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| AppError::Internal("analytics writer lock poisoned".into()))?;
+        let connection = self.connect()?;
+        connection.execute_batch("BEGIN TRANSACTION")?;
+        let result = (|| -> AppResult<(u64, Vec<BatchCommit>)> {
+            let mut duplicate_watermarks: Vec<Option<u64>> = vec![None; batches.len()];
+            let mut seen_in_call: HashMap<(&str, u64), usize> = HashMap::new();
+            let mut active: Vec<(usize, &ArtifactBatch)> = Vec::with_capacity(non_empty.len());
+            for (idx, batch) in batches.iter().enumerate() {
+                if batch.rows.is_empty() {
+                    continue;
+                }
+                if let Some(existing_wm) = self.existing_batch(
+                    &connection,
+                    &batch.source_id,
+                    "artifacts",
+                    batch.batch_sequence,
+                )? {
+                    duplicate_watermarks[idx] = Some(existing_wm);
+                    continue;
+                }
+                if seen_in_call
+                    .insert((batch.source_id.as_str(), batch.batch_sequence), idx)
+                    .is_some()
+                {
+                    duplicate_watermarks[idx] = Some(self.watermark());
+                    continue;
+                }
+                active.push((idx, batch));
+            }
+            if !active.is_empty() {
+                let mut appender = connection.appender("artifacts")?;
+                let (mut details, mut provenance) = (Vec::new(), Vec::new());
+                for (_, batch) in &active {
+                    for row in &batch.rows {
+                        appender.append_row(params![
+                            row.id,
+                            row.case_id,
+                            row.data_source_id,
+                            row.file_id,
+                            row.artifact_type,
+                            row.title,
+                            row.value,
+                            row.source,
+                            row.timestamp,
+                            row.domain,
+                            artifact_json(&row.details, &mut details)?,
+                            row.parser_id,
+                            row.parser_version,
+                            artifact_json(&row.provenance, &mut provenance)?,
+                            batch.module_run_id.as_deref(),
+                            batch.technique_id.as_deref(),
+                            batch.module_run_id.is_none(),
+                        ])?;
+                    }
+                }
+                appender.flush()?;
+            }
+            if !defer_mime_projection {
+                let mut by_file = BTreeMap::new();
+                let mut trusted_scopes = BTreeSet::new();
+                let mut any_registry_mime = false;
+                for (_, batch) in &active {
+                    for row in &batch.rows {
+                        if let Some((mime_type, confidence)) = trusted_file_type_projection(row) {
+                            if matches!(
+                                mime_type.to_ascii_lowercase().as_str(),
+                                "application/x-windows-registry-hive"
+                                    | "application/vnd.microsoft.registry"
+                            ) {
+                                any_registry_mime = true;
+                            }
+                            trusted_scopes
+                                .insert((row.case_id.as_str(), row.data_source_id.as_str()));
+                            let key = (
+                                row.case_id.as_str(),
+                                row.data_source_id.as_str(),
+                                row.file_id
+                                    .as_deref()
+                                    .expect("trusted detection has a file ID"),
+                            );
+                            let detection = (
+                                mime_type,
+                                confidence,
+                                row.parser_id.as_str(),
+                                row.parser_version.as_str(),
+                            );
+                            by_file
+                                .entry(key)
+                                .and_modify(|prior: &mut (&str, i64, &str, &str)| {
+                                    if confidence >= prior.1 {
+                                        *prior = detection;
+                                    }
+                                })
+                                .or_insert(detection);
+                        }
+                    }
+                }
+                if !by_file.is_empty() {
+                    connection.execute_batch(
+                        "CREATE TEMP TABLE registry_hive_detection_files (case_id VARCHAR, data_source_id VARCHAR, \
+                         file_id VARCHAR, mime_type VARCHAR, confidence BIGINT, parser VARCHAR, version VARCHAR)",
+                    )?;
+                    {
+                        let mut appender = connection.appender("registry_hive_detection_files")?;
+                        for (
+                            (case_id, source_id, file_id),
+                            (mime_type, confidence, parser, version),
+                        ) in by_file
+                        {
+                            appender.append_row(params![
+                                case_id, source_id, file_id, mime_type, confidence, parser, version
+                            ])?;
+                        }
+                        appender.flush()?;
+                    }
+                    connection.execute_batch(
+                        "UPDATE files SET detected_mime_type=p.mime_type, detected_mime_confidence=p.confidence, \
+                         detected_mime_parser=p.parser, detected_mime_version=p.version \
+                         FROM registry_hive_detection_files AS p \
+                         WHERE files.case_id=p.case_id AND files.data_source_id=p.data_source_id AND files.id=p.file_id \
+                         AND (files.detected_mime_confidence IS NULL OR files.detected_mime_confidence <= p.confidence)",
+                    )?;
+                    if any_registry_mime {
+                        refresh_registry_detection_candidates(&connection)?;
+                        for (case_id, source_id) in trusted_scopes {
+                            bump_registry_scope_revision(&connection, case_id, source_id)?;
+                        }
+                    } else {
+                        let deleted = connection.execute(
+                            "DELETE FROM registry_hive_candidates c USING registry_hive_detection_files p \
+                             WHERE c.file_id=p.file_id AND c.case_id=p.case_id AND c.data_source_id=p.data_source_id",
+                            [],
+                        )?;
+                        if deleted > 0 {
+                            refresh_registry_detection_candidates(&connection)?;
+                            for (case_id, source_id) in trusted_scopes {
+                                bump_registry_scope_revision(&connection, case_id, source_id)?;
+                            }
+                        } else {
+                            connection.execute_batch("DROP TABLE registry_hive_detection_files")?;
+                        }
+                    }
+                }
+            }
+            let mut last_watermark = self.watermark();
+            let mut commits = Vec::with_capacity(batches.len());
+            for (idx, batch) in batches.iter().enumerate() {
+                if batch.rows.is_empty() {
+                    commits.push(BatchCommit {
+                        watermark: last_watermark,
+                        rows: 0,
+                        duplicate: false,
+                        receipt: None,
+                    });
+                    continue;
+                }
+                if let Some(existing_wm) = duplicate_watermarks[idx] {
+                    commits.push(BatchCommit {
+                        watermark: existing_wm,
+                        rows: 0,
+                        duplicate: true,
+                        receipt: None,
+                    });
+                    continue;
+                }
+                let watermark = self.next_watermark(&connection)?;
+                connection.execute(
+                    "INSERT INTO ingest_batches(watermark,case_id,data_source_id,record_kind,batch_sequence,row_count) VALUES(?,?,?,?,?,?)",
+                    params![
+                        to_i64(watermark),
+                        batch.case_id,
+                        batch.source_id,
+                        "artifacts",
+                        to_i64(batch.batch_sequence),
+                        batch.rows.len() as i64
+                    ],
+                )?;
+                last_watermark = watermark;
+                commits.push(BatchCommit {
+                    watermark,
+                    rows: batch.rows.len(),
+                    duplicate: false,
+                    receipt: None,
+                });
+            }
+            Ok((last_watermark, commits))
+        })();
+        match result {
+            Ok((watermark, commits)) => {
+                connection.execute_batch("COMMIT")?;
+                self.watermark.store(watermark, Ordering::Release);
+                Ok(commits)
+            }
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
     }
 }
 
@@ -1356,18 +1596,22 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
     }
 
     fn append_mixed_artifact_batches(&self, batches: &[ArtifactBatch]) -> AppResult<Vec<BatchCommit>> {
-        let non_empty: Vec<&ArtifactBatch> = batches.iter().filter(|b| !b.rows.is_empty()).collect();
-        if non_empty.is_empty() {
-            let wm = self.watermark();
-            return Ok(batches
-                .iter()
-                .map(|_| BatchCommit {
-                    watermark: wm,
-                    rows: 0,
-                    duplicate: false,
-                    receipt: None,
-                })
-                .collect());
+        self.append_mixed_artifact_batches_inner(batches, false)
+    }
+
+    fn append_mixed_artifact_batches_deferred_mime(
+        &self,
+        batches: &[ArtifactBatch],
+    ) -> AppResult<Vec<BatchCommit>> {
+        self.append_mixed_artifact_batches_inner(batches, true)
+    }
+
+    fn apply_file_type_projections(
+        &self,
+        projections: &[(String, String, String, String, i64, String, String)],
+    ) -> AppResult<()> {
+        if projections.is_empty() {
+            return Ok(());
         }
         let _guard = self
             .writer
@@ -1375,195 +1619,65 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             .map_err(|_| AppError::Internal("analytics writer lock poisoned".into()))?;
         let connection = self.connect()?;
         connection.execute_batch("BEGIN TRANSACTION")?;
-        let result = (|| -> AppResult<(u64, Vec<BatchCommit>)> {
-            // Map each input batch index to either an already-committed watermark
-            // (pre-existing in `ingest_batches` or duplicated within `batches`)
-            // or `None` if it must be appended and recorded in `ingest_batches`.
-            let mut duplicate_watermarks: Vec<Option<u64>> = vec![None; batches.len()];
-            let mut seen_in_call: HashMap<(&str, u64), usize> = HashMap::new();
-            let mut active: Vec<(usize, &ArtifactBatch)> = Vec::with_capacity(non_empty.len());
-            for (idx, batch) in batches.iter().enumerate() {
-                if batch.rows.is_empty() {
-                    continue;
-                }
-                if let Some(existing_wm) = self.existing_batch(
-                    &connection,
-                    &batch.source_id,
-                    "artifacts",
-                    batch.batch_sequence,
-                )? {
-                    duplicate_watermarks[idx] = Some(existing_wm);
-                    continue;
-                }
-                if seen_in_call
-                    .insert((batch.source_id.as_str(), batch.batch_sequence), idx)
-                    .is_some()
+        let result = (|| -> AppResult<()> {
+            let mut trusted_scopes = BTreeSet::new();
+            let mut any_registry_mime = false;
+            connection.execute_batch(
+                "CREATE TEMP TABLE registry_hive_detection_files (case_id VARCHAR, data_source_id VARCHAR, \
+                 file_id VARCHAR, mime_type VARCHAR, confidence BIGINT, parser VARCHAR, version VARCHAR)",
+            )?;
+            {
+                let mut appender = connection.appender("registry_hive_detection_files")?;
+                for (case_id, source_id, file_id, mime_type, confidence, parser, version) in
+                    projections
                 {
-                    duplicate_watermarks[idx] = Some(self.watermark());
-                    continue;
-                }
-                active.push((idx, batch));
-            }
-            if !active.is_empty() {
-                let mut appender = connection.appender("artifacts")?;
-                let (mut details, mut provenance) = (Vec::new(), Vec::new());
-                for (_, batch) in &active {
-                    for row in &batch.rows {
-                        appender.append_row(params![
-                            row.id,
-                            row.case_id,
-                            row.data_source_id,
-                            row.file_id,
-                            row.artifact_type,
-                            row.title,
-                            row.value,
-                            row.source,
-                            row.timestamp,
-                            row.domain,
-                            artifact_json(&row.details, &mut details)?,
-                            row.parser_id,
-                            row.parser_version,
-                            artifact_json(&row.provenance, &mut provenance)?,
-                            batch.module_run_id.as_deref(),
-                            batch.technique_id.as_deref(),
-                            batch.module_run_id.is_none(),
-                        ])?;
+                    if matches!(
+                        mime_type.to_ascii_lowercase().as_str(),
+                        "application/x-windows-registry-hive"
+                            | "application/vnd.microsoft.registry"
+                    ) {
+                        any_registry_mime = true;
                     }
+                    trusted_scopes.insert((case_id.as_str(), source_id.as_str()));
+                    appender.append_row(params![
+                        case_id, source_id, file_id, mime_type, confidence, parser, version
+                    ])?;
                 }
                 appender.flush()?;
             }
-            let mut by_file = BTreeMap::new();
-            let mut trusted_scopes = BTreeSet::new();
-            let mut any_registry_mime = false;
-            for (_, batch) in &active {
-                for row in &batch.rows {
-                    if let Some((mime_type, confidence)) = trusted_file_type_projection(row) {
-                        if matches!(
-                            mime_type.to_ascii_lowercase().as_str(),
-                            "application/x-windows-registry-hive"
-                                | "application/vnd.microsoft.registry"
-                        ) {
-                            any_registry_mime = true;
-                        }
-                        trusted_scopes.insert((row.case_id.as_str(), row.data_source_id.as_str()));
-                        let key = (
-                            row.case_id.as_str(),
-                            row.data_source_id.as_str(),
-                            row.file_id
-                                .as_deref()
-                                .expect("trusted detection has a file ID"),
-                        );
-                        let detection = (
-                            mime_type,
-                            confidence,
-                            row.parser_id.as_str(),
-                            row.parser_version.as_str(),
-                        );
-                        by_file
-                            .entry(key)
-                            .and_modify(|prior: &mut (&str, i64, &str, &str)| {
-                                if confidence >= prior.1 {
-                                    *prior = detection;
-                                }
-                            })
-                            .or_insert(detection);
-                    }
+            connection.execute_batch(
+                "UPDATE files SET detected_mime_type=p.mime_type, detected_mime_confidence=p.confidence, \
+                 detected_mime_parser=p.parser, detected_mime_version=p.version \
+                 FROM registry_hive_detection_files AS p \
+                 WHERE files.case_id=p.case_id AND files.data_source_id=p.data_source_id AND files.id=p.file_id \
+                 AND (files.detected_mime_confidence IS NULL OR files.detected_mime_confidence <= p.confidence)",
+            )?;
+            if any_registry_mime {
+                refresh_registry_detection_candidates(&connection)?;
+                for (case_id, source_id) in trusted_scopes {
+                    bump_registry_scope_revision(&connection, case_id, source_id)?;
                 }
-            }
-            if !by_file.is_empty() {
-                connection.execute_batch(
-                    "CREATE TEMP TABLE registry_hive_detection_files (case_id VARCHAR, data_source_id VARCHAR, \
-                     file_id VARCHAR, mime_type VARCHAR, confidence BIGINT, parser VARCHAR, version VARCHAR)",
+            } else {
+                let deleted = connection.execute(
+                    "DELETE FROM registry_hive_candidates c USING registry_hive_detection_files p \
+                     WHERE c.file_id=p.file_id AND c.case_id=p.case_id AND c.data_source_id=p.data_source_id",
+                    [],
                 )?;
-                {
-                    let mut appender = connection.appender("registry_hive_detection_files")?;
-                    for ((case_id, source_id, file_id), (mime_type, confidence, parser, version)) in
-                        by_file
-                    {
-                        appender.append_row(params![
-                            case_id, source_id, file_id, mime_type, confidence, parser, version
-                        ])?;
-                    }
-                    appender.flush()?;
-                }
-                connection.execute_batch(
-                    "UPDATE files SET detected_mime_type=p.mime_type, detected_mime_confidence=p.confidence, \
-                     detected_mime_parser=p.parser, detected_mime_version=p.version \
-                     FROM registry_hive_detection_files AS p \
-                     WHERE files.case_id=p.case_id AND files.data_source_id=p.data_source_id AND files.id=p.file_id \
-                     AND (files.detected_mime_confidence IS NULL OR files.detected_mime_confidence <= p.confidence)",
-                )?;
-                if any_registry_mime {
+                if deleted > 0 {
                     refresh_registry_detection_candidates(&connection)?;
                     for (case_id, source_id) in trusted_scopes {
                         bump_registry_scope_revision(&connection, case_id, source_id)?;
                     }
                 } else {
-                    let deleted = connection.execute(
-                        "DELETE FROM registry_hive_candidates c USING registry_hive_detection_files p \
-                         WHERE c.file_id=p.file_id AND c.case_id=p.case_id AND c.data_source_id=p.data_source_id",
-                        [],
-                    )?;
-                    if deleted > 0 {
-                        // A previously detected registry hive was reclassified; re-evaluate
-                        // just the affected candidates (preserving name-based hive entries).
-                        refresh_registry_detection_candidates(&connection)?;
-                        for (case_id, source_id) in trusted_scopes {
-                            bump_registry_scope_revision(&connection, case_id, source_id)?;
-                        }
-                    } else {
-                        connection.execute_batch("DROP TABLE registry_hive_detection_files")?;
-                    }
+                    connection.execute_batch("DROP TABLE registry_hive_detection_files")?;
                 }
             }
-            let mut last_watermark = self.watermark();
-            let mut commits = Vec::with_capacity(batches.len());
-            for (idx, batch) in batches.iter().enumerate() {
-                if batch.rows.is_empty() {
-                    commits.push(BatchCommit {
-                        watermark: last_watermark,
-                        rows: 0,
-                        duplicate: false,
-                        receipt: None,
-                    });
-                    continue;
-                }
-                if let Some(existing_wm) = duplicate_watermarks[idx] {
-                    commits.push(BatchCommit {
-                        watermark: existing_wm,
-                        rows: 0,
-                        duplicate: true,
-                        receipt: None,
-                    });
-                    continue;
-                }
-                let watermark = self.next_watermark(&connection)?;
-                connection.execute(
-                    "INSERT INTO ingest_batches(watermark,case_id,data_source_id,record_kind,batch_sequence,row_count) VALUES(?,?,?,?,?,?)",
-                    params![
-                        to_i64(watermark),
-                        batch.case_id,
-                        batch.source_id,
-                        "artifacts",
-                        to_i64(batch.batch_sequence),
-                        batch.rows.len() as i64
-                    ],
-                )?;
-                last_watermark = watermark;
-                commits.push(BatchCommit {
-                    watermark,
-                    rows: batch.rows.len(),
-                    duplicate: false,
-                    receipt: None,
-                });
-            }
-            Ok((last_watermark, commits))
+            Ok(())
         })();
         match result {
-            Ok((watermark, commits)) => {
+            Ok(()) => {
                 connection.execute_batch("COMMIT")?;
-                self.watermark.store(watermark, Ordering::Release);
-                Ok(commits)
+                Ok(())
             }
             Err(error) => {
                 let _ = connection.execute_batch("ROLLBACK");
@@ -1591,21 +1705,44 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             connection.execute_batch(
                 "CREATE TEMP TABLE bulk_promote_runs (technique_id VARCHAR, technique_version VARCHAR, module_run_id VARCHAR)",
             )?;
+            let mut min_run_id: Option<&str> = None;
+            let mut max_run_id: Option<&str> = None;
             {
                 let mut appender = connection.appender("bulk_promote_runs")?;
                 for (technique_id, technique_version, module_run_id) in runs {
+                    min_run_id = Some(match min_run_id {
+                        Some(cur) if cur <= module_run_id.as_str() => cur,
+                        _ => module_run_id.as_str(),
+                    });
+                    max_run_id = Some(match max_run_id {
+                        Some(cur) if cur >= module_run_id.as_str() => cur,
+                        _ => module_run_id.as_str(),
+                    });
                     appender.append_row(params![technique_id, technique_version, module_run_id])?;
                 }
                 appender.flush()?;
             }
+            // Split demotion and promotion into two zone-map-pushable UPDATEs:
+            // 1) Demote only currently-visible rows (`is_current = TRUE`) so DuckDB
+            //    skips all historical `is_current = FALSE` row groups via zone maps.
             connection.execute(
-                "UPDATE artifacts SET is_current = (artifacts.module_run_id = p.module_run_id) \
-                 FROM bulk_promote_runs AS p \
-                 WHERE artifacts.case_id = ? AND artifacts.data_source_id = ? \
-                   AND COALESCE(artifacts.technique_id, artifacts.parser_id) = p.technique_id \
-                   AND artifacts.is_current IS DISTINCT FROM (artifacts.module_run_id = p.module_run_id)",
+                "UPDATE artifacts SET is_current = FALSE \
+                 WHERE case_id = ? AND data_source_id = ? AND is_current = TRUE \
+                   AND COALESCE(technique_id, parser_id) IN (SELECT technique_id FROM bulk_promote_runs) \
+                   AND (module_run_id IS NULL OR module_run_id NOT IN (SELECT module_run_id FROM bulk_promote_runs))",
                 params![case_id, source_id],
             )?;
+            // 2) Promote only the newly written ULID `module_run_id` range so DuckDB
+            //    skips all older row groups via min/max zone maps on `module_run_id`.
+            if let (Some(min_id), Some(max_id)) = (min_run_id, max_run_id) {
+                connection.execute(
+                    "UPDATE artifacts SET is_current = TRUE \
+                     WHERE case_id = ? AND data_source_id = ? AND is_current = FALSE \
+                       AND module_run_id >= ? AND module_run_id <= ? \
+                       AND module_run_id IN (SELECT module_run_id FROM bulk_promote_runs)",
+                    params![case_id, source_id, min_id, max_id],
+                )?;
+            }
             connection.execute(
                 "DELETE FROM current_artifact_runs WHERE case_id = ? AND data_source_id = ? \
                  AND technique_id IN (SELECT technique_id FROM bulk_promote_runs)",
@@ -5779,7 +5916,7 @@ fn collect_attribute_paths(
     paths
 }
 
-fn trusted_file_type_projection(row: &ArtifactRecord) -> Option<(&str, i64)> {
+pub(crate) fn trusted_file_type_projection(row: &ArtifactRecord) -> Option<(&str, i64)> {
     if row.artifact_type != "file.type" || row.parser_id != "org.martyrdom.file.type" {
         return None;
     }

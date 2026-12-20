@@ -22,7 +22,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, RwLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Instant, SystemTime},
@@ -1092,10 +1092,16 @@ impl DirectNtfsVolume {
             } => {
                 if slack {
                     // Verify slack geometry matches catalog's base_file_size and slack size.
-                    if output_prefix_bytes != real_size
-                        || allocated_size < real_size
-                        || allocated_size - real_size != expected_size
-                    {
+                    // TSK defines slack as either `allocated_size - real_size` or
+                    // `round_up(real_size, cluster_size) - real_size` for preallocated/sparse files.
+                    let cluster_rounded = real_size
+                        .div_ceil(self.cluster_size)
+                        .saturating_mul(self.cluster_size);
+                    let valid_slack = (allocated_size >= real_size
+                        && allocated_size - real_size == expected_size)
+                        || (cluster_rounded >= real_size
+                            && cluster_rounded - real_size == expected_size);
+                    if output_prefix_bytes != real_size || !valid_slack {
                         return Ok(SliceOutcome::FallbackSizeOrSparse);
                     }
                 } else if real_size != expected_size {
@@ -1110,7 +1116,8 @@ impl DirectNtfsVolume {
                 let Some(stream_end) = stream_start.checked_add(slice_len) else {
                     return Ok(SliceOutcome::FallbackSizeOrSparse);
                 };
-                if stream_end > total_run_bytes {
+                let max_readable_end = total_run_bytes.max(allocated_size).max(real_size);
+                if stream_end > max_readable_end {
                     return Ok(SliceOutcome::FallbackSizeOrSparse);
                 }
                 let mut remaining = slice_len;
@@ -1118,10 +1125,15 @@ impl DirectNtfsVolume {
                 let mut buf = vec![0u8; STREAM_BUF_BYTES.min(slice_len.max(1) as usize)];
                 while remaining > 0 {
                     let take = (remaining as usize).min(buf.len());
-                    if !slack && cursor >= initialized_size {
+                    let zero_floor = if slack {
+                        total_run_bytes
+                    } else {
+                        initialized_size.min(total_run_bytes)
+                    };
+                    if cursor >= zero_floor {
                         buf[..take].fill(0);
-                    } else if !slack && cursor.saturating_add(take as u64) > initialized_size {
-                        let init_part = (initialized_size - cursor) as usize;
+                    } else if cursor.saturating_add(take as u64) > zero_floor {
+                        let init_part = (zero_floor - cursor) as usize;
                         if self
                             .read_from_runs(image, &runs, cursor, &mut buf[..init_part])
                             .is_none()
@@ -1711,21 +1723,21 @@ fn parse_tsk_address(address: &str) -> Option<(u64, u32, Option<u16>)> {
     Some((meta_addr, attr_type, attr_id))
 }
 
-struct OpenedImage {
+pub(crate) struct OpenedImage {
     backend: DiskImageBackend,
     /// Parsed NTFS volumes keyed by `fs_offset` (None = probed and not NTFS).
-    ntfs_volumes: Mutex<HashMap<u64, Option<Arc<DirectNtfsVolume>>>>,
+    ntfs_volumes: RwLock<HashMap<u64, Option<Arc<DirectNtfsVolume>>>>,
 }
 
 impl OpenedImage {
     fn ntfs_volume(&self, fs_offset: u64) -> Option<Arc<DirectNtfsVolume>> {
-        if let Ok(guard) = self.ntfs_volumes.lock()
+        if let Ok(guard) = self.ntfs_volumes.read()
             && let Some(entry) = guard.get(&fs_offset)
         {
             return entry.clone();
         }
         let parsed = DirectNtfsVolume::open(&self.backend, fs_offset).map(Arc::new);
-        if let Ok(mut guard) = self.ntfs_volumes.lock() {
+        if let Ok(mut guard) = self.ntfs_volumes.write() {
             guard.insert(fs_offset, parsed.clone());
         }
         parsed
@@ -1794,6 +1806,14 @@ impl DirectImageCache {
         Ok(spec)
     }
 
+    pub(crate) fn open_image(
+        &self,
+        segments: &[PathBuf],
+        image_type: Option<&str>,
+    ) -> Option<Arc<OpenedImage>> {
+        self.get_or_open(segments, image_type)
+    }
+
     fn get_or_open(
         &self,
         segments: &[PathBuf],
@@ -1813,7 +1833,7 @@ impl DirectImageCache {
         let opened = match DiskImageBackend::open(segments, image_type) {
             Ok(Some(backend)) => Some(Arc::new(OpenedImage {
                 backend,
-                ntfs_volumes: Mutex::new(HashMap::new()),
+                ntfs_volumes: RwLock::new(HashMap::new()),
             })),
             _ => None,
         };
@@ -1970,14 +1990,134 @@ impl DirectImageCache {
         }
     }
 
-    /// Streams `length` bytes starting at `offset` directly into an in-memory
-    /// `Write` sink without creating any temporary file on disk.
-    /// Returns `Ok(true)` if streamed cleanly, `Ok(false)` if caller should fall back.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn try_stream_to<W: Write>(
+    pub(crate) fn try_read_range_opened(
         &self,
-        segments: &[PathBuf],
-        image_type: Option<&str>,
+        opened: &OpenedImage,
+        fs_offset: u64,
+        address: &str,
+        expected_stream_name: Option<&str>,
+        slack: bool,
+        recover_deleted: bool,
+        output_prefix_bytes: u64,
+        expected_size: u64,
+        offset: u64,
+        length: usize,
+    ) -> AppResult<Option<Vec<u8>>> {
+        if recover_deleted {
+            self.stats.fallback_deleted.fetch_add(1, Ordering::Relaxed);
+            return Ok(None);
+        }
+        let Some((meta_addr, attr_type, attr_id)) = parse_tsk_address(address) else {
+            self.stats.fallback_bad_addr.fetch_add(1, Ordering::Relaxed);
+            return Ok(None);
+        };
+        let Some(ntfs) = opened.ntfs_volume(fs_offset) else {
+            self.stats
+                .fallback_open_ntfs
+                .fetch_add(1, Ordering::Relaxed);
+            return Ok(None);
+        };
+        let mut out = Vec::with_capacity(length.min(4 * 1024 * 1024));
+        match ntfs.stream_file_slice(
+            &opened.backend,
+            meta_addr,
+            attr_type,
+            attr_id,
+            expected_stream_name,
+            slack,
+            output_prefix_bytes,
+            expected_size,
+            offset,
+            length as u64,
+            &mut out,
+        ) {
+            Ok(outcome @ SliceOutcome::Hit { .. }) if out.len() == length => {
+                self.stats.record_slice(outcome);
+                Ok(Some(out))
+            }
+            Ok(SliceOutcome::Hit { .. }) => {
+                self.stats
+                    .fallback_size_or_sparse
+                    .fetch_add(1, Ordering::Relaxed);
+                Ok(None)
+            }
+            Ok(outcome) => {
+                self.stats.record_slice(outcome);
+                Ok(None)
+            }
+            Err(_) => {
+                self.stats.fallback_io.fetch_add(1, Ordering::Relaxed);
+                Ok(None)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn try_extract_to_opened(
+        &self,
+        opened: &OpenedImage,
+        fs_offset: u64,
+        address: &str,
+        expected_stream_name: Option<&str>,
+        slack: bool,
+        recover_deleted: bool,
+        output_prefix_bytes: u64,
+        expected_size: u64,
+        target: &Path,
+    ) -> AppResult<bool> {
+        if recover_deleted {
+            self.stats.fallback_deleted.fetch_add(1, Ordering::Relaxed);
+            return Ok(false);
+        }
+        let Some((meta_addr, attr_type, attr_id)) = parse_tsk_address(address) else {
+            self.stats.fallback_bad_addr.fetch_add(1, Ordering::Relaxed);
+            return Ok(false);
+        };
+        let Some(ntfs) = opened.ntfs_volume(fs_offset) else {
+            self.stats
+                .fallback_open_ntfs
+                .fetch_add(1, Ordering::Relaxed);
+            return Ok(false);
+        };
+        let mut file = File::create(target).map_err(AppError::Io)?;
+        match ntfs.stream_file_slice(
+            &opened.backend,
+            meta_addr,
+            attr_type,
+            attr_id,
+            expected_stream_name,
+            slack,
+            output_prefix_bytes,
+            expected_size,
+            0,
+            expected_size,
+            &mut file,
+        ) {
+            Ok(outcome @ SliceOutcome::Hit { .. }) => {
+                file.flush().map_err(AppError::Io)?;
+                self.stats.record_slice(outcome);
+                Ok(true)
+            }
+            Ok(outcome) => {
+                drop(file);
+                let _ = std::fs::remove_file(target);
+                self.stats.record_slice(outcome);
+                Ok(false)
+            }
+            Err(_) => {
+                drop(file);
+                let _ = std::fs::remove_file(target);
+                self.stats.fallback_io.fetch_add(1, Ordering::Relaxed);
+                Ok(false)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn try_stream_to_opened<W: Write>(
+        &self,
+        opened: &OpenedImage,
         fs_offset: u64,
         address: &str,
         expected_stream_name: Option<&str>,
@@ -1995,12 +2135,6 @@ impl DirectImageCache {
         }
         let Some((meta_addr, attr_type, attr_id)) = parse_tsk_address(address) else {
             self.stats.fallback_bad_addr.fetch_add(1, Ordering::Relaxed);
-            return Ok(false);
-        };
-        let Some(opened) = self.get_or_open(segments, image_type) else {
-            self.stats
-                .fallback_open_image
-                .fetch_add(1, Ordering::Relaxed);
             return Ok(false);
         };
         let Some(ntfs) = opened.ntfs_volume(fs_offset) else {
@@ -2035,6 +2169,50 @@ impl DirectImageCache {
                 Ok(false)
             }
         }
+    }
+
+    /// Streams `length` bytes starting at `offset` directly into an in-memory
+    /// `Write` sink without creating any temporary file on disk.
+    /// Returns `Ok(true)` if streamed cleanly, `Ok(false)` if caller should fall back.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn try_stream_to<W: Write>(
+        &self,
+        segments: &[PathBuf],
+        image_type: Option<&str>,
+        fs_offset: u64,
+        address: &str,
+        expected_stream_name: Option<&str>,
+        slack: bool,
+        recover_deleted: bool,
+        output_prefix_bytes: u64,
+        expected_size: u64,
+        offset: u64,
+        length: u64,
+        writer: &mut W,
+    ) -> AppResult<bool> {
+        if recover_deleted {
+            self.stats.fallback_deleted.fetch_add(1, Ordering::Relaxed);
+            return Ok(false);
+        }
+        let Some(opened) = self.get_or_open(segments, image_type) else {
+            self.stats
+                .fallback_open_image
+                .fetch_add(1, Ordering::Relaxed);
+            return Ok(false);
+        };
+        self.try_stream_to_opened(
+            &opened,
+            fs_offset,
+            address,
+            expected_stream_name,
+            slack,
+            recover_deleted,
+            output_prefix_bytes,
+            expected_size,
+            offset,
+            length,
+            writer,
+        )
     }
 }
 

@@ -1560,6 +1560,7 @@ pub struct ImageExtractSession {
     catalog_path: PathBuf,
     spec: crate::image::DiskImageSpec,
     invocations: Option<Arc<HashMap<i64, CachedCatalogInvocation>>>,
+    opened_image: Option<Arc<crate::direct_image::OpenedImage>>,
 }
 
 impl ImageExtractSession {
@@ -1910,10 +1911,20 @@ impl TskImageContentReader {
         } else {
             None
         };
+        let opened_image = if !crate::image::is_ad1(&spec.primary)
+            && !crate::image::is_zip(&spec.primary)
+        {
+            self.direct_reader
+                .as_ref()
+                .and_then(|cache| cache.open_image(&spec.segments, spec.tsk_image_type))
+        } else {
+            None
+        };
         Ok(ImageExtractSession {
             catalog_path,
             spec,
             invocations,
+            opened_image,
         })
     }
 
@@ -2055,8 +2066,19 @@ impl TskImageContentReader {
                 .filesystem_offset_sectors
                 .checked_mul(invocation.sector_size)
         {
-            cache
-                .try_extract_to(
+            match session.and_then(|s| s.opened_image.as_deref()) {
+                Some(opened) => cache.try_extract_to_opened(
+                    opened,
+                    fs_offset,
+                    &invocation.address,
+                    invocation.stream_name.as_deref(),
+                    invocation.slack,
+                    invocation.recover_deleted,
+                    invocation.output_prefix_bytes,
+                    expected_size,
+                    target,
+                ),
+                None => cache.try_extract_to(
                     &spec.segments,
                     spec.tsk_image_type,
                     fs_offset,
@@ -2067,8 +2089,9 @@ impl TskImageContentReader {
                     invocation.output_prefix_bytes,
                     expected_size,
                     target,
-                )
-                .unwrap_or(false)
+                ),
+            }
+            .unwrap_or(false)
         } else {
             false
         };
@@ -2225,20 +2248,35 @@ impl TskImageContentReader {
         else {
             return Ok(false);
         };
-        cache.try_stream_to(
-            &spec_ref.segments,
-            spec_ref.tsk_image_type,
-            fs_offset,
-            &invocation.address,
-            invocation.stream_name.as_deref(),
-            invocation.slack,
-            invocation.recover_deleted,
-            invocation.output_prefix_bytes,
-            expected_size,
-            0,
-            stream_len,
-            writer,
-        )
+        match session.and_then(|s| s.opened_image.as_deref()) {
+            Some(opened) => cache.try_stream_to_opened(
+                opened,
+                fs_offset,
+                &invocation.address,
+                invocation.stream_name.as_deref(),
+                invocation.slack,
+                invocation.recover_deleted,
+                invocation.output_prefix_bytes,
+                expected_size,
+                0,
+                stream_len,
+                writer,
+            ),
+            None => cache.try_stream_to(
+                &spec_ref.segments,
+                spec_ref.tsk_image_type,
+                fs_offset,
+                &invocation.address,
+                invocation.stream_name.as_deref(),
+                invocation.slack,
+                invocation.recover_deleted,
+                invocation.output_prefix_bytes,
+                expected_size,
+                0,
+                stream_len,
+                writer,
+            ),
+        }
     }
 
     /// Materialize exactly `min(expected_logical_size, prefix_length)` bytes,
@@ -2373,19 +2411,34 @@ impl TskImageContentReader {
                 && let Some(fs_offset) = invocation
                     .filesystem_offset_sectors
                     .checked_mul(invocation.sector_size)
-                && let Ok(Some(direct_bytes)) = cache.try_read_range(
-                    &spec.segments,
-                    spec.tsk_image_type,
-                    fs_offset,
-                    &invocation.address,
-                    invocation.stream_name.as_deref(),
-                    invocation.slack,
-                    invocation.recover_deleted,
-                    invocation.output_prefix_bytes,
-                    expected_logical_size,
-                    0,
-                    length,
-                )
+                && let Ok(Some(direct_bytes)) =
+                    match session.and_then(|s| s.opened_image.as_deref()) {
+                        Some(opened) => cache.try_read_range_opened(
+                            opened,
+                            fs_offset,
+                            &invocation.address,
+                            invocation.stream_name.as_deref(),
+                            invocation.slack,
+                            invocation.recover_deleted,
+                            invocation.output_prefix_bytes,
+                            expected_logical_size,
+                            0,
+                            length,
+                        ),
+                        None => cache.try_read_range(
+                            &spec.segments,
+                            spec.tsk_image_type,
+                            fs_offset,
+                            &invocation.address,
+                            invocation.stream_name.as_deref(),
+                            invocation.slack,
+                            invocation.recover_deleted,
+                            invocation.output_prefix_bytes,
+                            expected_logical_size,
+                            0,
+                            length,
+                        ),
+                    }
             {
                 direct_bytes
             } else {

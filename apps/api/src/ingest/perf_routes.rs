@@ -667,6 +667,84 @@ impl AsyncArtifactSink {
                 let mut pending_checkpoints: usize = 0;
                 let mut oldest: Option<Instant> = None;
                 let mut failed_runs: HashMap<String, String> = HashMap::new();
+                // Accumulate trusted `file.type` MIME detections in memory and apply them
+                // to `files` in a single bulk DuckDB transaction at wave boundaries (or every
+                // 200k detections) instead of rewriting the 700k-row `files` table 50+ times.
+                type MimeKey = (String, String, String);
+                type MimeVal = (String, i64, String, String);
+                let mut pending_mime: HashMap<MimeKey, MimeVal> = HashMap::new();
+                let mut mime_run_ids: HashSet<String> = HashSet::new();
+
+                let collect_mime = |batch: &ArtifactBatch,
+                                    mime_map: &mut HashMap<MimeKey, MimeVal>,
+                                    run_ids: &mut HashSet<String>| {
+                    let mut touched = false;
+                    for row in &batch.rows {
+                        if let Some((mime_type, confidence)) =
+                            crate::analytics::trusted_file_type_projection(row)
+                            && let Some(file_id) = row.file_id.as_deref()
+                        {
+                            touched = true;
+                            let key = (
+                                row.case_id.clone(),
+                                row.data_source_id.clone(),
+                                file_id.to_owned(),
+                            );
+                            mime_map
+                                .entry(key)
+                                .and_modify(|prior| {
+                                    if confidence >= prior.1 {
+                                        *prior = (
+                                            mime_type.to_owned(),
+                                            confidence,
+                                            row.parser_id.clone(),
+                                            row.parser_version.clone(),
+                                        );
+                                    }
+                                })
+                                .or_insert_with(|| {
+                                    (
+                                        mime_type.to_owned(),
+                                        confidence,
+                                        row.parser_id.clone(),
+                                        row.parser_version.clone(),
+                                    )
+                                });
+                        }
+                    }
+                    if touched && let Some(run_id) = &batch.module_run_id {
+                        run_ids.insert(run_id.clone());
+                    }
+                };
+
+                let flush_mime = |mime_map: &mut HashMap<MimeKey, MimeVal>,
+                                  run_ids: &mut HashSet<String>,
+                                  failed_runs: &mut HashMap<String, String>| {
+                    if mime_map.is_empty() {
+                        run_ids.clear();
+                        return;
+                    }
+                    let drained = std::mem::take(mime_map);
+                    let touched_runs = std::mem::take(run_ids);
+                    let rows: Vec<(String, String, String, String, i64, String, String)> = drained
+                        .into_iter()
+                        .map(|((c, s, f), (m, conf, p, v))| (c, s, f, m, conf, p, v))
+                        .collect();
+                    let t0 = Instant::now();
+                    if let Err(err) = service.analytics.apply_file_type_projections(&rows) {
+                        tracing::error!(
+                            count = rows.len(),
+                            error = %err,
+                            "deferred bulk file.type MIME projection update failed"
+                        );
+                        let msg = err.to_string();
+                        for run_id in touched_runs {
+                            failed_runs.entry(run_id).or_insert_with(|| msg.clone());
+                        }
+                    } else {
+                        perf_metrics::add_duckdb_append(t0.elapsed().as_nanos() as u64);
+                    }
+                };
 
                 let emit_commit = |sub: &SinkSubmission, rows: usize, watermark: u64| {
                     if rows > 0 {
@@ -693,7 +771,9 @@ impl AsyncArtifactSink {
                              pending_rows: &mut usize,
                              pending_checkpoints: &mut usize,
                              oldest: &mut Option<Instant>,
-                             failed_runs: &mut HashMap<String, String>| {
+                             failed_runs: &mut HashMap<String, String>,
+                             pending_mime: &mut HashMap<MimeKey, MimeVal>,
+                             mime_run_ids: &mut HashSet<String>| {
                     if pending.is_empty() {
                         return;
                     }
@@ -714,11 +794,21 @@ impl AsyncArtifactSink {
                             .map(|&i| submissions[i].batch.clone())
                             .collect();
                         let t0 = Instant::now();
-                        match service.analytics.append_mixed_artifact_batches(&batches) {
+                        match service
+                            .analytics
+                            .append_mixed_artifact_batches_deferred_mime(&batches)
+                        {
                             Ok(commits) => {
                                 perf_metrics::add_duckdb_append(t0.elapsed().as_nanos() as u64);
                                 for (&idx, commit) in non_empty_indices.iter().zip(commits.iter()) {
                                     emit_commit(&submissions[idx], commit.rows, commit.watermark);
+                                    if !commit.duplicate && commit.rows > 0 {
+                                        collect_mime(
+                                            &submissions[idx].batch,
+                                            pending_mime,
+                                            mime_run_ids,
+                                        );
+                                    }
                                 }
                             }
                             Err(coalesced_err) => {
@@ -746,15 +836,22 @@ impl AsyncArtifactSink {
                                         let single_t0 = Instant::now();
                                         match service
                                             .analytics
-                                            .append_mixed_artifact_batches(std::slice::from_ref(
-                                                &sub.batch,
-                                            )) {
+                                            .append_mixed_artifact_batches_deferred_mime(
+                                                std::slice::from_ref(&sub.batch),
+                                            ) {
                                             Ok(commits) => {
                                                 perf_metrics::add_duckdb_append(
                                                     single_t0.elapsed().as_nanos() as u64,
                                                 );
                                                 if let Some(commit) = commits.first() {
                                                     emit_commit(sub, commit.rows, commit.watermark);
+                                                    if !commit.duplicate && commit.rows > 0 {
+                                                        collect_mime(
+                                                            &sub.batch,
+                                                            pending_mime,
+                                                            mime_run_ids,
+                                                        );
+                                                    }
                                                 }
                                             }
                                             Err(err) => {
@@ -774,6 +871,10 @@ impl AsyncArtifactSink {
                                 }
                             }
                         }
+                    }
+
+                    if pending_mime.len() >= 200_000 {
+                        flush_mime(pending_mime, mime_run_ids, failed_runs);
                     }
 
                     // Commit checkpoints strictly AFTER DuckDB commit succeeds so
@@ -819,7 +920,10 @@ impl AsyncArtifactSink {
                                 &mut pending_checkpoints,
                                 &mut oldest,
                                 &mut failed_runs,
+                                &mut pending_mime,
+                                &mut mime_run_ids,
                             );
+                            flush_mime(&mut pending_mime, &mut mime_run_ids, &mut failed_runs);
                             let _ = reply.send(failed_runs.clone());
                         }
                         Ok(SinkMessage::Submit(sub)) => {
@@ -862,7 +966,16 @@ impl AsyncArtifactSink {
                                     &mut pending_checkpoints,
                                     &mut oldest,
                                     &mut failed_runs,
+                                    &mut pending_mime,
+                                    &mut mime_run_ids,
                                 );
+                                if !pending_barriers.is_empty() {
+                                    flush_mime(
+                                        &mut pending_mime,
+                                        &mut mime_run_ids,
+                                        &mut failed_runs,
+                                    );
+                                }
                                 for reply in pending_barriers {
                                     let _ = reply.send(failed_runs.clone());
                                 }
@@ -878,6 +991,8 @@ impl AsyncArtifactSink {
                                     &mut pending_checkpoints,
                                     &mut oldest,
                                     &mut failed_runs,
+                                    &mut pending_mime,
+                                    &mut mime_run_ids,
                                 );
                             }
                         }
@@ -888,7 +1003,10 @@ impl AsyncArtifactSink {
                                 &mut pending_checkpoints,
                                 &mut oldest,
                                 &mut failed_runs,
+                                &mut pending_mime,
+                                &mut mime_run_ids,
                             );
+                            flush_mime(&mut pending_mime, &mut mime_run_ids, &mut failed_runs);
                             break;
                         }
                     }
@@ -5670,13 +5788,10 @@ impl IngestService {
                 })?,
         );
 
-        let output_limit = technique
-            .definition
-            .manifest
-            .limits
-            .max_output_mb
-            .saturating_mul(1024 * 1024)
-            .min(MAX_PROTOCOL_OUTPUT_BYTES);
+        // Match baseline worker policy (`apps/api/src/ingest.rs`): streaming JSONL
+        // workers flush artifacts incrementally to DuckDB without buffering the full
+        // stream in memory, so large Windows `$MFT` / `$UsnJrnl` runs must not fail at 128 MiB.
+        let output_limit = MAX_PROTOCOL_OUTPUT_BYTES;
         let (sender, receiver) = mpsc::sync_channel(PROTOCOL_QUEUE_FRAMES);
         child.receiver = Some(receiver);
         child.reader = Some(
