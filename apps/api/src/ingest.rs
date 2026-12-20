@@ -1023,10 +1023,12 @@ fn optional_technique_preflight(
     // The coordinator adds a selector limit even without analyst settings.
     // Leave any explicit configuration, including partial or malformed values,
     // to normal worker validation. Never infer absence from a worker error.
-    if start_config()?
+    let cfg = start_config()?;
+    if cfg
         .values
         .keys()
-        .any(|key| key != "maxInputBytes")
+        .any(|key| key != "maxInputBytes" && key != "outputDirectory")
+        || !cfg.analysis_secrets.is_empty()
     {
         return Ok(None);
     }
@@ -3122,7 +3124,11 @@ impl IngestService {
                         Ok(None)
                     } else {
                         optional_technique_preflight(&node.definition.manifest.id, || {
-                            self.technique_start_config(record, None)
+                            self.technique_start_config(
+                                record,
+                                technique_supports_derived_files(&node.definition.manifest.id)
+                                    .then_some(Path::new("")),
+                            )
                         })
                     } {
                         Ok(completion) => node.completion = completion,

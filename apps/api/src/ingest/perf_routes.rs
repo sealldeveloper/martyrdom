@@ -1850,7 +1850,10 @@ impl IngestService {
     ) -> TechniqueOutcome {
         let technique_id = technique.definition.manifest.id.clone();
         match optional_technique_preflight(&technique_id, || {
-            self.technique_start_config(technique, None)
+            self.technique_start_config(
+                technique,
+                technique_supports_derived_files(&technique_id).then_some(Path::new("")),
+            )
         }) {
             Ok(Some(completion)) => {
                 self.finish_technique(
@@ -2049,7 +2052,12 @@ impl IngestService {
                 skipped_indices.push((i, "runner-unsupported", "Unsupported in file streaming mode"));
                 continue;
             }
-            match optional_technique_preflight(&id, || self.technique_start_config(t, None)) {
+            match optional_technique_preflight(&id, || {
+                self.technique_start_config(
+                    t,
+                    technique_supports_derived_files(&id).then_some(Path::new("")),
+                )
+            }) {
                 Ok(Some(completion)) => {
                     self.finish_technique(
                         t,
