@@ -12,3 +12,4 @@ mod native_strings;
 mod native_zip;
 mod outbox_integration;
 mod recovery_worker_e2e;
+mod zero_tsk_benchmark;

@@ -8,7 +8,6 @@ use std::{
 };
 
 #[test]
-#[ignore = "requires tsk_loaddb"]
 fn unsupported_disk_releases_the_only_ingest_slot() {
     let temp = tempfile::tempdir().unwrap();
     let disk = temp.path().join("blank.img");

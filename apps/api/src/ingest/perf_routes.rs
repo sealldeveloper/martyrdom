@@ -95,7 +95,7 @@ use crate::{
 const SHARD_BYTES_THRESHOLD: u64 = 16 * 1024 * 1024;
 const SHARD_INPUTS_THRESHOLD: usize = 5_000;
 const DEFAULT_SHARD_WORKERS: usize = 4;
-const IMAGE_EXTRACT_CONCURRENCY: usize = 12;
+const IMAGE_EXTRACT_CONCURRENCY: usize = 16;
 const STREAM_WINDOW_DIRECTORY: usize = 256;
 const STREAM_WINDOW_IMAGE: usize = 256;
 
@@ -338,7 +338,7 @@ impl ExecutionRoute {
 fn fast_slot_count() -> usize {
     let cpus = std::thread::available_parallelism().map_or(2, |n| n.get());
     cpus.saturating_sub(if cpus <= 4 { 1 } else { 2 })
-        .clamp(2, 12)
+        .clamp(2, 24)
 }
 
 fn inprocess_fastpath_enabled() -> bool {
@@ -1076,7 +1076,7 @@ struct DirectMemoryCollector {
 impl DirectMemoryCollector {
     fn new(prefix_limit: usize, hash_cfg: Option<&InProcessHashConfig>) -> Self {
         Self {
-            prefix: Vec::with_capacity(prefix_limit.min(64 * 1024)),
+            prefix: Vec::with_capacity(prefix_limit.min(256 * 1024)),
             prefix_limit,
             hasher: hash_cfg.map(StreamingMultiHasher::new),
             total_written: 0,
@@ -3418,7 +3418,7 @@ impl IngestService {
             let shards = match backend {
                 SlotBackend::InProcess => {
                     // In-process scanners scale cheaply with zero process spawn cost!
-                    fast_slot_count().min(12).min(per_slot_counts[slot_pos].div_ceil(64).max(1))
+                    fast_slot_count().min(16).min(per_slot_counts[slot_pos].div_ceil(64).max(1))
                 }
                 SlotBackend::Worker(_) => {
                     let qualifies = opts.shard_workers > 1

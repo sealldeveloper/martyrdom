@@ -225,11 +225,10 @@ impl Md5Hasher {
 
     #[inline]
     fn compress(&mut self, block: &[u8; 64]) {
-        const S: [u32; 64] = [
-            7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14,
-            20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11,
-            16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
-        ];
+        const S1: [u32; 4] = [7, 12, 17, 22];
+        const S2: [u32; 4] = [5, 9, 14, 20];
+        const S3: [u32; 4] = [4, 11, 16, 23];
+        const S4: [u32; 4] = [6, 10, 15, 21];
         const K: [u32; 64] = [
             0xd76a_a478, 0xe8c7_b756, 0x2420_70db, 0xc1bd_ceee, 0xf57c_0faf, 0x4787_c62a,
             0xa830_4613, 0xfd46_9501, 0x6980_98d8, 0x8b44_f7af, 0xffff_5bb1, 0x895c_d7be,
@@ -245,24 +244,67 @@ impl Md5Hasher {
         ];
 
         let mut m = [0u32; 16];
-        for (i, chunk) in block.chunks_exact(4).enumerate() {
-            m[i] = u32::from_le_bytes(chunk.try_into().unwrap());
+        for i in 0..16 {
+            let off = i * 4;
+            m[i] = u32::from_le_bytes([block[off], block[off + 1], block[off + 2], block[off + 3]]);
         }
 
         let [mut a, mut b, mut c, mut d] = self.state;
-        for i in 0..64 {
-            let (f, g) = match i {
-                0..=15 => ((b & c) | (!b & d), i),
-                16..=31 => ((d & b) | (!d & c), (5 * i + 1) & 15),
-                32..=47 => (b ^ c ^ d, (3 * i + 5) & 15),
-                _ => (c ^ (b | !d), (7 * i) & 15),
-            };
-            let temp = d;
+        // 4 straight-line branchless 16-round stages so LLVM pipelines and unrolls cleanly.
+        for i in 0..16 {
+            let f = (b & c) | (!b & d);
+            let next_b = b.wrapping_add(
+                a.wrapping_add(f)
+                    .wrapping_add(K[i])
+                    .wrapping_add(m[i])
+                    .rotate_left(S1[i & 3]),
+            );
+            a = d;
             d = c;
             c = b;
-            let sum = a.wrapping_add(f).wrapping_add(K[i]).wrapping_add(m[g]);
-            b = b.wrapping_add(sum.rotate_left(S[i]));
-            a = temp;
+            b = next_b;
+        }
+        for i in 16..32 {
+            let f = (d & b) | (!d & c);
+            let g = (5 * i + 1) & 15;
+            let next_b = b.wrapping_add(
+                a.wrapping_add(f)
+                    .wrapping_add(K[i])
+                    .wrapping_add(m[g])
+                    .rotate_left(S2[i & 3]),
+            );
+            a = d;
+            d = c;
+            c = b;
+            b = next_b;
+        }
+        for i in 32..48 {
+            let f = b ^ c ^ d;
+            let g = (3 * i + 5) & 15;
+            let next_b = b.wrapping_add(
+                a.wrapping_add(f)
+                    .wrapping_add(K[i])
+                    .wrapping_add(m[g])
+                    .rotate_left(S3[i & 3]),
+            );
+            a = d;
+            d = c;
+            c = b;
+            b = next_b;
+        }
+        for i in 48..64 {
+            let f = c ^ (b | !d);
+            let g = (7 * i) & 15;
+            let next_b = b.wrapping_add(
+                a.wrapping_add(f)
+                    .wrapping_add(K[i])
+                    .wrapping_add(m[g])
+                    .rotate_left(S4[i & 3]),
+            );
+            a = d;
+            d = c;
+            c = b;
+            b = next_b;
         }
         self.state[0] = self.state[0].wrapping_add(a);
         self.state[1] = self.state[1].wrapping_add(b);
@@ -345,26 +387,65 @@ impl Sha1Hasher {
     #[inline]
     fn compress(&mut self, block: &[u8; 64]) {
         let mut w = [0u32; 80];
-        for (i, chunk) in block.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes(chunk.try_into().unwrap());
+        for i in 0..16 {
+            let off = i * 4;
+            w[i] = u32::from_be_bytes([block[off], block[off + 1], block[off + 2], block[off + 3]]);
         }
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
         }
 
         let [mut a, mut b, mut c, mut d, mut e] = self.state;
-        for (i, &wi) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | (!b & d), 0x5a82_7999u32),
-                20..=39 => (b ^ c ^ d, 0x6ed9_eba1u32),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1b_bcdcu32),
-                _ => (b ^ c ^ d, 0xca62_c1d6u32),
-            };
+        // 4 branchless 20-round stages for clean LLVM register allocation and pipelining.
+        for &wi in &w[0..20] {
+            let f = (b & c) | (!b & d);
             let temp = a
                 .rotate_left(5)
                 .wrapping_add(f)
                 .wrapping_add(e)
-                .wrapping_add(k)
+                .wrapping_add(0x5a82_7999u32)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        for &wi in &w[20..40] {
+            let f = b ^ c ^ d;
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(0x6ed9_eba1u32)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        for &wi in &w[40..60] {
+            let f = (b & c) | (b & d) | (c & d);
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(0x8f1b_bcdcu32)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        for &wi in &w[60..80] {
+            let f = b ^ c ^ d;
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(0xca62_c1d6u32)
                 .wrapping_add(wi);
             e = d;
             d = c;

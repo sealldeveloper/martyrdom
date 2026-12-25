@@ -401,8 +401,11 @@ def main(platform, arch):
         verify_volatility(binary_dir, platform)
 
     def stage_sleuthkit():
-        if bundle_sleuthkit.stage(platform, arch, binary_dir):
-            bundle_sleuthkit.verify(binary_dir)
+        # Pure-Rust native filesystem engine replaced Sleuth Kit CLI binaries
+        # (`tsk_loaddb`, `icat`, `fls`). Keep opt-in bundling only when requested.
+        if os.environ.get('MARTYRDOM_BUNDLE_SLEUTHKIT') == '1':
+            if bundle_sleuthkit.stage(platform, arch, binary_dir):
+                bundle_sleuthkit.verify(binary_dir)
 
     tasks = [
         (bundle_memprocfs.stage, (platform, arch, binary_dir), {}),

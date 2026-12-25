@@ -29,6 +29,7 @@ use crate::{
 
 pub(crate) mod ad1_catalog;
 pub(crate) mod fatx_catalog;
+pub(crate) mod native_fs;
 pub(crate) mod zip_catalog;
 
 const DEFAULT_SECTOR_SIZE: u64 = 512;
@@ -2000,10 +2001,33 @@ impl TskImageContentReader {
             ));
         };
         let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let spec = self.resolve_image_for_read(source)?;
         let connection = self.catalog_pool.checkout(&catalog)?;
         let invocation =
             load_catalog_invocation_with_connection(&connection, object_id, expected_size, true)?;
         drop(connection);
+        if let Some(cache) = &self.direct_reader
+            && !crate::image::is_ad1(&spec.primary)
+            && !crate::image::is_zip(&spec.primary)
+            && let Some(fs_offset) = invocation
+                .filesystem_offset_sectors
+                .checked_mul(invocation.sector_size)
+            && let Ok(Some(bytes)) = cache.try_read_range(
+                &spec.segments,
+                spec.tsk_image_type,
+                fs_offset,
+                &invocation.address,
+                invocation.stream_name.as_deref(),
+                invocation.slack,
+                invocation.recover_deleted,
+                invocation.output_prefix_bytes,
+                expected_size,
+                offset,
+                length,
+            )
+        {
+            return Ok(bytes);
+        }
         self.run_range(source, invocation, offset, length)
     }
 
@@ -2794,6 +2818,7 @@ impl TskImageContentReader {
             &catalog,
             &spec.segments,
             spec.tsk_image_type,
+            self.direct_reader.as_deref(),
             &self.program,
             &self.istat_program,
             self.timeout,
@@ -2854,6 +2879,9 @@ impl TskImageContentReader {
         drop(connection);
         invocation.slack = true;
         let spec = resolve_image(&self.data_dir, source)?;
+        let fs_offset_bytes = invocation
+            .filesystem_offset_sectors
+            .checked_mul(invocation.sector_size);
         invocation.segments = spec.segments;
         invocation.image_type = spec.tsk_image_type.map(str::to_owned);
         let data_result = (|| -> AppResult<()> {
@@ -2866,13 +2894,28 @@ impl TskImageContentReader {
                 .map_err(|_| {
                     AppError::BadRequest("EFS ciphertext size exceeds platform limits".into())
                 })?;
-                let bytes = self.runner.read_range(
-                    &self.program,
-                    &invocation,
-                    offset,
-                    length,
-                    self.timeout,
-                )?;
+                let bytes = if let (Some(cache), Some(fs_offset)) =
+                    (&self.direct_reader, fs_offset_bytes)
+                    && let Ok(Some(direct_bytes)) = cache.try_read_encrypted_raw_slice(
+                        &invocation.segments,
+                        invocation.image_type.as_deref(),
+                        fs_offset,
+                        &invocation.address,
+                        invocation.stream_name.as_deref(),
+                        offset,
+                        length,
+                    )
+                {
+                    direct_bytes
+                } else {
+                    self.runner.read_range(
+                        &self.program,
+                        &invocation,
+                        offset,
+                        length,
+                        self.timeout,
+                    )?
+                };
                 if bytes.len() != length {
                     return Err(AppError::Conflict(
                         "EFS ciphertext extraction returned a short allocation".into(),
@@ -8715,6 +8758,7 @@ fn prefilter_ntfs_efs_via_mft(
     connection: &mut Connection,
     segments: &[PathBuf],
     image_type: Option<&str>,
+    direct_reader: Option<&crate::direct_image::DirectImageCache>,
     icat_program: &OsStr,
     timeout: Duration,
     runner: &dyn TskCommandRunner,
@@ -8777,23 +8821,27 @@ fn prefilter_ntfs_efs_via_mft(
     };
 
     for (fs_obj_id, attr_id, mft_size, fs_offset, sector_size) in mft_rows {
-        let invocation = TskInvocation {
-            segments: segments.to_vec(),
-            image_type: image_type.map(str::to_owned),
-            sector_size,
-            filesystem_offset_sectors: fs_offset / sector_size,
-            address: format!("0-128-{attr_id}"),
-            stream_name: Some(String::new()),
-            slack: false,
-            recover_deleted: false,
-            output_prefix_bytes: 0,
-        };
-        let Some((suspect, total_records)) = runner.scan_mft_efs_candidates(
-            icat_program,
-            &invocation,
-            mft_size,
-            timeout.max(MFT_EFS_PREFILTER_TIMEOUT),
-        ) else {
+        let native_scan = direct_reader
+            .and_then(|cache| cache.scan_mft_efs_candidates(segments, image_type, fs_offset));
+        let Some((suspect, total_records)) = native_scan.or_else(|| {
+            let invocation = TskInvocation {
+                segments: segments.to_vec(),
+                image_type: image_type.map(str::to_owned),
+                sector_size,
+                filesystem_offset_sectors: fs_offset / sector_size,
+                address: format!("0-128-{attr_id}"),
+                stream_name: Some(String::new()),
+                slack: false,
+                recover_deleted: false,
+                output_prefix_bytes: 0,
+            };
+            runner.scan_mft_efs_candidates(
+                icat_program,
+                &invocation,
+                mft_size,
+                timeout.max(MFT_EFS_PREFILTER_TIMEOUT),
+            )
+        }) else {
             continue;
         };
         let non_efs_candidates: Vec<(i64, i64, i64)> = {
@@ -8846,6 +8894,7 @@ fn discover_ntfs_efs_streams(
     catalog_path: &Path,
     segments: &[PathBuf],
     image_type: Option<&str>,
+    direct_reader: Option<&crate::direct_image::DirectImageCache>,
     icat_program: &OsStr,
     istat_program: &OsStr,
     timeout: Duration,
@@ -8873,6 +8922,7 @@ fn discover_ntfs_efs_streams(
         &mut connection,
         segments,
         image_type,
+        direct_reader,
         icat_program,
         timeout,
         runner,
@@ -8940,18 +8990,35 @@ fn discover_ntfs_efs_streams(
                     "NTFS filesystem offset is not sector aligned".into(),
                 ));
             }
-            let output = runner.inspect_file(
-                istat_program,
-                &TskMetadataInvocation {
-                    segments: segments.to_vec(),
-                    sector_size: candidate.sector_size,
-                    filesystem_offset_sectors: candidate.filesystem_offset_bytes
-                        / candidate.sector_size,
-                    metadata_address: candidate.metadata_address,
-                },
-                timeout,
-            )?;
-            let parsed = parse_efs_istat(&output, candidate.metadata_address)?;
+            let parsed = if let Some(cache) = direct_reader
+                && let Ok(meta_u64) = u64::try_from(candidate.metadata_address)
+                && let Some((data_attr_id, data_size, efs_info)) = cache.inspect_ntfs_efs_record(
+                    segments,
+                    image_type,
+                    candidate.filesystem_offset_bytes,
+                    meta_u64,
+                )
+            {
+                ParsedEfsIstat {
+                    data_attribute_id: data_attr_id,
+                    data_size,
+                    efs_attribute_id: efs_info.map(|(id, _)| id),
+                    efs_size: efs_info.map(|(_, sz)| sz),
+                }
+            } else {
+                let output = runner.inspect_file(
+                    istat_program,
+                    &TskMetadataInvocation {
+                        segments: segments.to_vec(),
+                        sector_size: candidate.sector_size,
+                        filesystem_offset_sectors: candidate.filesystem_offset_bytes
+                            / candidate.sector_size,
+                        metadata_address: candidate.metadata_address,
+                    },
+                    timeout,
+                )?;
+                parse_efs_istat(&output, candidate.metadata_address)?
+            };
             if parsed.efs_attribute_id.is_some()
                 && (parsed.data_attribute_id != candidate.data_attribute_id
                     || parsed.data_size != candidate.data_size)

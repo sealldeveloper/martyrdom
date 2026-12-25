@@ -5,7 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{Child, Stdio},
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
@@ -2649,7 +2649,7 @@ impl IngestService {
         } else if is_zip {
             "Cataloging ZIP logical image".into()
         } else {
-            format!("Cataloging {image_scope} with The Sleuth Kit")
+            format!("Cataloging {image_scope} with native filesystem engine")
         };
         self.control.update_job(&job)?;
         self.publish_nonfatal(&job.case_id, "job.updated", &job);
@@ -2684,10 +2684,10 @@ impl IngestService {
             .ok_or_else(|| AppError::Unavailable("failed to catalog Xbox FATX/XTAF partitions".into()))?;
             (fatx_msg, true)
         } else {
-            match self.catalog_tsk_image_with_progress(&catalog_path, &spec, &image_scope, &mut job)
+            match self.catalog_native_image_with_progress(&catalog_path, &spec, &image_scope, &mut job)
             {
                 Ok(msg) => (msg, false),
-                Err(tsk_err) => {
+                Err(native_err) => {
                     if let Ok(Some(fatx_msg)) = crate::image_content::fatx_catalog::try_create(
                         &catalog_path,
                         &source,
@@ -2695,7 +2695,7 @@ impl IngestService {
                     ) {
                         (fatx_msg, true)
                     } else {
-                        return Err(tsk_err);
+                        return Err(native_err);
                     }
                 }
             }
@@ -2711,165 +2711,57 @@ impl IngestService {
         )
     }
 
-    fn catalog_tsk_image_with_progress(
+    fn catalog_native_image_with_progress(
         &self,
         catalog_path: &Path,
         spec: &crate::image::DiskImageSpec,
         image_scope: &str,
         job: &mut JobRecord,
     ) -> AppResult<String> {
-        let command_name = crate::image::resolve_tsk_program("MARTYRDOM_TSK_LOADDB", "tsk_loaddb");
-        let mut catalog_command = crate::background_command(&command_name);
-        if let Some(image_type) = spec.tsk_image_type {
-            catalog_command.arg("-i").arg(image_type);
-        }
-        let mut catalog = catalog_command
-            .arg("-d")
-            .arg(crate::image::tsk_cli_path(catalog_path))
-            .args(spec.segments.iter().map(|s| crate::image::tsk_cli_path(s)))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| {
-                AppError::Unavailable(format!(
-                    "could not start The Sleuth Kit catalog worker '{}': {error}",
-                    Path::new(&command_name).display()
-                ))
-            })?;
-
-        let stop = Arc::new((Mutex::new(false), Condvar::new()));
-        let monitor_stop = Arc::clone(&stop);
-        let monitor_catalog = catalog_path.to_path_buf();
-        let monitor_scope = image_scope.to_owned();
-        let monitor_job = Arc::new(Mutex::new(job.clone()));
-        let monitor_job_handle = Arc::clone(&monitor_job);
-        let monitor_control = Arc::clone(&self.control);
-        let monitor_events = Arc::clone(&self.events);
-        let monitor_thread = thread::spawn(move || {
-            let started = Instant::now();
-            let mut last_catalog_bytes = 0_u64;
-            let mut last_entries = 0_u64;
-            let mut last_emit = Instant::now();
-            let (lock, cvar) = &*monitor_stop;
-            loop {
-                let guard = match lock.lock() {
-                    Ok(g) => g,
-                    Err(_) => break,
-                };
-                if *guard {
-                    break;
+        let started = Instant::now();
+        let mut last_emit = Instant::now();
+        let mut last_processed = 0_u64;
+        let control = Arc::clone(&self.control);
+        let events = Arc::clone(&self.events);
+        let summary = crate::image_content::native_fs::catalog_disk_image(
+            catalog_path,
+            spec,
+            |processed, detail| {
+                if processed.saturating_sub(last_processed) < 25_000
+                    && last_emit.elapsed() < Duration::from_millis(500)
+                {
+                    return;
                 }
-                let (guard, _) = match cvar.wait_timeout(guard, Duration::from_millis(500)) {
-                    Ok(res) => res,
-                    Err(_) => break,
-                };
-                if *guard {
-                    break;
-                }
-                drop(guard);
-
-                let catalog_bytes = tsk_catalog_disk_bytes(&monitor_catalog);
-                let entries = tsk_catalog_file_count_nonblocking(&monitor_catalog).unwrap_or(0);
-                let grew = catalog_bytes.saturating_sub(last_catalog_bytes) >= 256 * 1024
-                    || entries > last_entries;
-                if !grew && last_emit.elapsed() < Duration::from_secs(1) {
-                    continue;
-                }
-                last_catalog_bytes = catalog_bytes;
-                last_entries = last_entries.max(entries);
+                last_processed = processed;
                 last_emit = Instant::now();
-
                 let elapsed = format_elapsed_human(started.elapsed());
-                let detail = if last_entries > 0 {
-                    format!(
-                        "{last_entries} entries · catalog {} · {elapsed}",
-                        format_human_bytes(catalog_bytes)
-                    )
-                } else if catalog_bytes > 0 {
-                    format!("catalog {} · {elapsed}", format_human_bytes(catalog_bytes))
-                } else {
-                    format!("scanning partitions · {elapsed}")
-                };
-                if let Ok(mut current) = monitor_job_handle.lock() {
-                    if last_entries > 0 {
-                        current.processed = last_entries;
-                    }
-                    current.message = format!("Cataloging {monitor_scope} · {detail}");
-                    if let Err(error) = monitor_control.update_job(&current) {
-                        tracing::warn!(job_id = %current.id, error = %error, "could not persist TSK catalog progress");
-                    }
-                    let _ = monitor_events.publish(&current.case_id, "job.updated", &*current);
+                if processed > 0 {
+                    job.processed = processed;
                 }
-            }
-        });
-
-        // Drain before waiting so noisy images cannot fill the pipe or cause
-        // the desktop to buffer the entire cataloger's diagnostic stream.
-        let stderr = catalog
-            .stderr
-            .take()
-            .map(read_catalog_tail)
-            .unwrap_or_default();
-        let status = catalog.wait();
-
-        if let Ok(mut done) = stop.0.lock() {
-            *done = true;
-            stop.1.notify_all();
-        }
-        let _ = monitor_thread.join();
-        if let Ok(updated) = monitor_job.lock() {
-            job.processed = updated.processed;
-            job.message = updated.message.clone();
-        }
-
-        if !status?.success() {
-            let detail = stderr.trim();
-            let detail = if detail.chars().count() > 8_000 {
-                detail
-                    .chars()
-                    .rev()
-                    .take(8_000)
-                    .collect::<String>()
-                    .chars()
-                    .rev()
-                    .collect::<String>()
-            } else {
-                detail.to_owned()
-            };
-            return Err(AppError::Unavailable(format!(
-                "The Sleuth Kit could not open this {}{}{}",
-                spec.format,
-                if detail.is_empty() { "" } else { ": " },
-                detail
-            )));
-        }
+                job.message = format!(
+                    "Cataloging {image_scope} · {detail} · {processed} entries · {elapsed}"
+                );
+                if let Err(error) = control.update_job(job) {
+                    tracing::warn!(job_id = %job.id, error = %error, "could not persist native catalog progress");
+                }
+                let _ = events.publish(&job.case_id, "job.updated", &*job);
+            },
+        )?;
         if !catalog_path.is_file() {
             return Err(AppError::Internal(
-                "The Sleuth Kit completed without producing a catalog".into(),
+                "Native disk image cataloger completed without producing a catalog".into(),
             ));
         }
-        let catalog_quality = inspect_tsk_catalog(catalog_path, stderr.as_bytes())?;
-        Ok(format!(
-            "Importing {} catalog ({} filesystem{}, {} partition record{})",
-            if spec.segments.len() > 1 {
-                format!("{}-segment {}", spec.segments.len(), spec.format)
-            } else {
-                spec.format.to_owned()
-            },
-            catalog_quality.filesystem_count,
-            if catalog_quality.filesystem_count == 1 {
-                ""
-            } else {
-                "s"
-            },
-            catalog_quality.partition_count,
-            if catalog_quality.partition_count == 1 {
-                ""
-            } else {
-                "s"
-            }
-        ))
+        let catalog_quality = inspect_tsk_catalog(catalog_path, &[])?;
+        tracing::info!(
+            image_scope,
+            filesystems = catalog_quality.filesystem_count,
+            partitions = catalog_quality.partition_count,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            summary = %summary,
+            "native pure-Rust disk image catalog complete"
+        );
+        Ok(summary)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -20905,37 +20797,9 @@ fn describe_disk_image_scope(spec: &crate::image::DiskImageSpec) -> String {
     }
 }
 
-fn tsk_catalog_disk_bytes(catalog_path: &Path) -> u64 {
-    let mut total = fs::metadata(catalog_path).map(|m| m.len()).unwrap_or(0);
-    let base = catalog_path.as_os_str();
-    for suffix in ["-journal", "-wal"] {
-        let mut companion = base.to_os_string();
-        companion.push(suffix);
-        if let Ok(meta) = fs::metadata(Path::new(&companion)) {
-            total = total.saturating_add(meta.len());
-        }
-    }
-    total
-}
-
-fn tsk_catalog_file_count_nonblocking(catalog_path: &Path) -> Option<u64> {
-    if !catalog_path.is_file() {
-        return None;
-    }
-    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-        | rusqlite::OpenFlags::SQLITE_OPEN_URI;
-    let conn = rusqlite::Connection::open_with_flags(catalog_path, flags).ok()?;
-    let _ = conn.busy_timeout(Duration::from_millis(15));
-    let _ = conn.execute_batch("PRAGMA query_only = ON;");
-    let count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM tsk_files", [], |row| row.get(0))
-        .ok()?;
-    u64::try_from(count).ok()
-}
-
+#[cfg(test)]
 fn read_catalog_tail(mut stream: impl Read) -> String {
-    const LIMIT: usize = 8_000 * 4; // up to four bytes per diagnostic character
+    const LIMIT: usize = 8_000 * 4;
     let mut tail = VecDeque::with_capacity(LIMIT);
     let mut buffer = [0u8; 8192];
     loop {

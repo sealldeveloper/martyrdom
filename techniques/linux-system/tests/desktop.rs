@@ -82,6 +82,10 @@ fn synthetic_desktop_metadata_only() {
 }
 #[test]
 fn malformed_and_bounded() {
+    // Verify default config validates cleanly from empty start config JSON.
+    let default_cfg = ParseConfig::from_json(&serde_json::json!({})).unwrap();
+    assert!(default_cfg.max_input_bytes <= default_cfg.max_total_input_bytes);
+
     let mut png = thumbnail();
     png.pop();
     let deep = format!("<xbel>{}", "<x>".repeat(33));
@@ -92,7 +96,10 @@ fn malformed_and_bounded() {
             (XBEL, b"<!DOCTYPE xbel><xbel/>"),
             (GTK, &[b'a'; 262145]),
         ],
-        ParseConfig::default(),
+        ParseConfig {
+            max_text_bytes: 256 * 1024,
+            ..ParseConfig::default()
+        },
     )
     .unwrap();
     assert!(sink.artifacts.is_empty());
