@@ -1,121 +1,118 @@
-<div align="center">
-
-<img src="apps/desktop/assets/martyrdom-icon.png" alt="Martyrdom logo" width="160">
-
-# Martyrdom
-
-A fast, cross-platform, local-first digital forensics workbench built in Rust — with **zero Sleuth Kit** and **zero JVM** dependencies.
-
-[Downloads](https://github.com/sealldeveloper/martyrdom/releases) · [Changelog](CHANGELOG.md) · [Desktop Guide](apps/desktop/README.md) · [License](LICENSE)
-
-</div>
-
-> note from author: the app is vibecoded because i hate autopsy, that is the purpose of this project enjoy.
-
-## Benchmarks: Martyrdom 1.0.4 vs. Autopsy 4.23.1
-
-Coalesced across a 6-image multi-OS forensic corpus (`42.3 GB` total spanning FAT16, NTFS, VHD, ext4, and split E01 images) on Windows 11 (`i5-13600K`, `32 GB RAM`, NVMe) using Win32 Job Object process-tree accounting across every worker and Autopsy JVM/Solr subprocess. Martyrdom 1.0.4 ran with **zero Sleuth Kit dependencies** (`0` TSK CLI binaries, `0` `libtsk`) and **`0` failed techniques**.
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/martyrdom-dark.svg">
+    <img src="docs/readme/martyrdom-light.svg" width="100%" alt="Martyrdom">
+  </picture>
+</h1>
 
 <p align="center">
-  <img src="docs/assets/benchmarks/benchmark-hero.png" alt="Martyrdom 1.0.4 vs Autopsy 4.23.1 Benchmark Highlights" width="100%">
-</p>
-
-| Metric (6-Image Corpus Aggregate) | Autopsy 4.23.1 (19 modules) | Martyrdom 1.0.4 Parity (35 techniques) | Martyrdom 1.0.4 Full Suite (200 techniques) |
-| :--- | :---: | :---: | :---: |
-| **Processing Speed (Geomean)** | `1.0×` baseline | **`13.8×` faster** *(up to `72×`)* | **`10.5×` faster** *(up to `54×`)* |
-| **Small & Medium Images (5 combined)** | `6.4 min` | **`24.4 s`** (`15.7×` faster) | **`42.5 s`** (`9.1×` faster) |
-| **Full 42.3 GB Corpus Total Runtime** | `105.0 min` | **`43.4 min`** (`2.4×` faster) | **`53.7 min`** (`2.0×` faster) |
-| **35.5 GB Split E01 Disk Cataloging** | `244.3 s` *(TSK `tsk_loaddb`)* | **`12.7 s`** (`19.2×` faster) | **`12.7 s`** (`19.2×` faster) |
-| **Peak Memory (Process-Tree RSS Geomean)** | `1.00×` baseline | **`9.0×` less RAM** (`0.11×`) | **`6.9×` less RAM** (`0.15×`) |
-| **Median Memory (Process-Tree RSS Geomean)** | `1.00×` baseline | **`10.1×` less RAM** (`0.10×`) | **`7.9×` less RAM** (`0.13×`) |
-| **Total CPU Work (Kernel CPU-s Geomean)** | `1.00×` baseline | **`36.5×` less CPU** (`0.03×`) | **`22.9×` less CPU** (`0.04×`) |
-| **Total Disk Read I/O** | `1,616 GB` | **`343 GB`** (`4.7×` less I/O) | **`398 GB`** (`4.1×` less I/O) |
-| **Extracted Forensic Artifacts** | `32k` (`31` types) | **`819k`** (`59` types · **`26×` more**) | **`1.96M`** (`119` types · **`61×` more**) |
-
-### Processing Speed vs. Autopsy 4.23.1
-
-<p align="center">
-  <img src="docs/assets/benchmarks/benchmark-speed.png" alt="Processing Speed: Martyrdom 1.0.4 vs Autopsy 4.23.1" width="100%">
-</p>
-
-### Resource Efficiency & Forensic Depth
-
-<p align="center">
-  <img src="docs/assets/benchmarks/benchmark-efficiency.png" alt="Martyrdom 1.0.4 Performance and Resource Cost vs Autopsy 4.23.1" width="100%">
+  <strong>A native digital forensics workbench for Windows, macOS and Linux.</strong><br>
+  Examine disk images locally, without Java or The Sleuth Kit.
 </p>
 
 <p align="center">
-  <img src="docs/assets/benchmarks/benchmark-forensic-depth.png" alt="Forensic Depth and Category Coverage: Martyrdom 1.0.4 vs Autopsy 4.23.1" width="100%">
+  <a href="https://github.com/sealldeveloper/martyrdom/releases"><strong>Download Martyrdom</strong></a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="apps/desktop/README.md">Desktop guide</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-## Overview
+> note from author: this is a slop description for now. the app is entirely vibecoded but i hate autopsy, that is the purpose of this project enjoy.
 
-The supported application is the native Rust desktop in [`apps/desktop`](apps/desktop); it embeds the coordinator from [`apps/api`](apps/api) and does not require a browser, WebView, Electron, Java, Sleuth Kit, or localhost service.
+Open a disk image, directory or mobile backup and start reviewing files as Martyrdom indexes them. Follow a browser download to its target path, check the timeline and inspect the original bytes.
 
-> Use Martyrdom only with evidence and systems you are authorized to examine. Source evidence is treated as read-only; recovered credentials and decrypted derivatives are sensitive case material.
+**[New in 1.0.4](CHANGELOG.md):** Martyrdom now reads disk images and filesystems directly in Rust. It can open raw, split-raw, E01, VHD and supported VMDK images without launching external tools to read each file.
 
-## What's New in 1.0.4
+## Benchmarks
 
-- **100% Zero Sleuth Kit:** Pure-Rust disk image and filesystem engine across NTFS, ext2/3/4, FAT12/16/32, exFAT, and ISO 9660 (with EWF1/E01, Split-Raw, VHD, VMDK, AD1, ZIP, and damaged/backup boot-sector recovery), plus a native `libbde`-only BitLocker bridge on Linux (`0` TSK CLI tools and `0` `libtsk` anywhere in the repo or release bundles).
-- **3.1× Faster End-to-End vs. 1.0.3:** Single-pass `$MFT` cataloging (`12.7s` vs `244s` on a 35.5 GB split E01 — `19.2×` faster), zero-allocation streaming reads, unrolled MD5/SHA-1 hashing, higher multi-core scaling, and `8.4×` lower CPU & read I/O.
-- **Cross-Platform Releases:** Automated native builds for Linux, Windows, and macOS on x86-64 and ARM64 (`AppImage`, `Flatpak`, `DEB`, `RPM`, Windows installer/portable ZIP, macOS DMG/ZIP) via [Build native artifacts](.github/workflows/build-artifacts.yml). See the [changelog](CHANGELOG.md) for full details.
+**Martyrdom 1.0.4 finished the suite in 43.4 minutes. Autopsy 4.23.1 took 105.0 minutes.** That’s 59% less time with the Parity preset. With 200 techniques selected, the Full preset finished in 53.7 minutes.
 
-The distributed Windows and macOS packages are currently unsigned; macOS builds use ad-hoc signing. Release builds include `SHA256SUMS` alongside each platform's packages; verify checksums before use.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks/results-dark.svg">
+  <img src="docs/benchmarks/results-light.svg" width="100%" alt="Martyrdom 1.0.4 vs Autopsy 4.23.1. Geometric mean speedup: 13.83× at Parity and 10.50× on Full. Peak RAM: 229 MiB at Parity, 302 MiB on Full and 2,069 MiB for Autopsy. Full results below.">
+</picture>
 
-## Capabilities
+<details>
+<summary><strong>How we measured speed, memory and artifact counts</strong></summary>
 
-- Native case, source, evidence-tree, artifact, timeline, full-text search, reporting, hex/text/media/registry viewer, and bookmarking workflows.
-- Pure-Rust read-only image, partition, and filesystem ingestion (raw, split-raw, E01/Ex01, VHD, VMDK, AD1, ISO, ZIP, archives, mobile backups, logical directories) with bounded readers and isolated technique workers.
-- Over 200 independently packaged forensic techniques under [`techniques`](techniques) covering Windows (EVTX, `$MFT`, `$UsnJrnl`, `$LogFile`, Registry, Amcache, Shimcache, Prefetch, SRUM, Shellbags, LNK, Jump Lists, Recycle Bin, BAM/DAM), Linux & OpenWrt, macOS, Android, iOS, browsers, email, chat apps, cloud sync, media/EXIF, documents, SQLite WAL/freelist, LevelDB, and memory forensics.
-- Ephemeral secret delivery for authorized recovery workflows: Chromium/Electron DPAPI & Linux keyrings, Windows Wi-Fi/Credential Manager/Vault, Signal SQLCipher, KeePass, legacy macOS Keychain, EFS, encrypted mobile backups, and bounded random-access BitLocker (`libbde` on Linux).
-- Restricted/redacted handling for recovered secrets and decrypted derivatives.
+We compared the new Martyrdom 1.0.4 runs with the earlier Autopsy 4.23.1 baseline on the same disk images and Windows 11 PC (Intel Core i5-13600K, 32 GB RAM, NVMe). Each configuration ran once per image with a fresh case. Timings include startup and all worker processes.
 
-### Documentation
+- **Autopsy 4.23.1** (19 default modules): 105.0 minutes elapsed, 129.9 CPU minutes, 2,069 MiB peak RAM and 32,063 artifact records.
+- **Martyrdom Parity** (35 techniques, 13.83× speedup): 43.4 minutes elapsed, 41.3 CPU minutes, 229 MiB peak RAM and 819,356 artifact records.
+- **Martyrdom Full** (200 techniques, 10.50× speedup): 53.7 minutes elapsed, 63.2 CPU minutes, 302 MiB peak RAM and 1,956,954 artifact records.
 
-- [Desktop guide](apps/desktop/README.md)
-- [Analysis and recovery](apps/desktop/ANALYSIS.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Native desktop architecture](docs/NATIVE_DESKTOP_ARCHITECTURE.md)
-- [Storage and performance](docs/STORAGE_AND_PERFORMANCE.md)
-- [Technique packaging](docs/TECHNIQUE_PACKAGING.md)
-- [Credential recovery](docs/CREDENTIAL_RECOVERY.md)
+**Why two speedup figures?** The chart gives every image equal weight by taking the geometric mean of the per-image speedups. Dividing the total elapsed times instead gives **2.42× at Parity** and **1.96× on Full** because the longest job dominates the total. Both presets finished faster than Autopsy on every image tested.
 
-## Build and run
+**Peak RAM** is the geometric mean of each run's highest sampled working set across the process tree. **CPU time** adds up work across cores, so it can exceed elapsed time.
 
-A current Rust toolchain and native C/C++ build tools are required. Linux BitLocker support optionally builds the pinned `libbde` native bridge documented in [`docs/TSK_WORKER.md`](docs/TSK_WORKER.md).
+**Parity** targets the same tasks as Autopsy’s default modules, not identical output. Martyrdom reported no technique failures. Some selected techniques were skipped. The tools count artifacts differently, so a higher record count does not establish accuracy.
 
-```bash
-cargo build --manifest-path apps/desktop/Cargo.toml --locked
-cargo run --manifest-path apps/desktop/Cargo.toml --locked
+</details>
+
+## Quick start
+
+[Download a release](https://github.com/sealldeveloper/martyrdom/releases) for your OS and CPU (x86-64 or ARM64). The packages include the analysis workers. On Linux, choose an AppImage, portable archive, Flatpak, DEB or RPM.
+
+1. Select **New case**, enter a name and choose **Create case**.
+2. Choose **Add data source** and select a directory or disk image you have permission to examine. Keep the default techniques and select **Add source**.
+3. Open **Quick search** with <kbd>Ctrl</kbd> + <kbd>K</kbd> (<kbd>⌘</kbd> + <kbd>K</kbd> on macOS). Search for a known filename, open a result and check its metadata.
+4. To run more checks, choose **Analyse** on the source. Pick **Missing techniques** or **Custom selection**, then **Start analysis**.
+
+<details>
+<summary><strong>Package verification and offline use</strong></summary>
+
+Verify the download against the release's `SHA256SUMS`. Checksums detect corruption but do not verify publisher identity. Windows packages are unsigned. macOS builds use ad-hoc signing rather than a Developer ID certificate.
+
+Release builds check GitHub for updates. Set `MARTYRDOM_DISABLE_UPDATE_CHECK=1` before launch to disable automatic checks. See [software updates](apps/desktop/README.md#software-updates) for details.
+
+</details>
+
+## Build from source
+
+Use a current stable Rust toolchain and native C/C++ build tools. From the repository root:
+
+```sh
+cd apps/desktop
+cargo run --locked
 ```
 
-The first build can take several minutes because the coordinator includes substantial native dependencies.
+This builds and starts the desktop app. Analysis workers are built separately. See the [desktop build guide](apps/desktop/README.md#build-and-run), [technique packaging](docs/TECHNIQUE_PACKAGING.md) and [optional Linux BitLocker support](docs/TSK_WORKER.md).
 
-## Test
+<details>
+<summary><strong>Tests and repository layout</strong></summary>
 
-```bash
-cargo test --manifest-path apps/desktop/Cargo.toml --locked
-cargo test --manifest-path apps/api/Cargo.toml --no-default-features --locked
+```sh
+# From the repository root
+(cd apps/desktop && cargo test --locked)
+(cd apps/api && cargo test --locked --no-default-features)
 python3 scripts/techniques.py validate
 ```
 
-## Repository layout
+- [`apps/desktop`](apps/desktop) contains the native egui interface and release tooling.
+- [`apps/api`](apps/api) runs the coordinator, storage and worker scheduler inside the desktop app.
+- [`crates`](crates) contains shared libraries. [`techniques`](techniques) contains the analysis workers and their manifests.
+- [`native/tsk-bridge`](native/tsk-bridge) provides the optional read-only `libbde` bridge for BitLocker on Linux.
 
-- `apps/desktop` — native egui/eframe desktop application and release packaging tooling.
-- `apps/api` — embedded case coordinator, pure-Rust disk/filesystem engine, storage, and worker scheduler.
-- `crates` — shared bounded parsing, recovery, and protocol libraries.
-- `techniques` — isolated forensic worker packages and schemas.
-- `native/tsk-bridge` — reviewed read-only `libbde` BitLocker bridge and vendored dependency build definitions.
-- `docs` — architecture, benchmark assets, and operator documentation.
+Read about the [architecture](docs/ARCHITECTURE.md), [native desktop](docs/NATIVE_DESKTOP_ARCHITECTURE.md) and [storage model](docs/STORAGE_AND_PERFORMANCE.md). The legacy browser workbench and launcher are not part of the native release.
 
-The historical browser workbench and launcher are legacy and are not part of the public native application release.
+Use disposable test cases. The encrypted fixtures contain public test credentials and keys, including a synthetic RSA private key for the EFS test. Never reuse them. Keep real evidence, case databases, secrets, reports, build trees and local run logs out of Git.
 
-## Security and test fixtures
+</details>
 
-The repository contains deterministic synthetic encrypted fixtures. Their passwords, keys, certificates, and recovered values are intentionally public and compromised; never reuse them. The EFS fixture includes a synthetic RSA private key solely for a reproducible known-answer test.
+<details>
+<summary><strong>Release builds and cache diagnostics</strong></summary>
 
-Do not commit real case databases, source images, recovered secrets, generated reports, build trees, or local operational receipts.
+[Build native artifacts](.github/workflows/build-artifacts.yml) packages all six platform and architecture combinations. For comparable timings, run the same revision twice on the same branch with the default targets and `linux_bundle_run` empty. A prior Linux bundle skips compilation. Check cache hits in each job summary. Compare the same runner and architecture, including cache transfer and packaging times. Cargo timings overlap, so don't add the crate durations together.
+
+For an offline GUI cache check, set `TEST_GUI_RELEASE=1` and run `python -B -m unittest -v test_cargo_restore.CargoRestoreTests.test_native_gui_release_cache` from `apps/desktop/scripts` on each native host. This disposable Rust fixture requires the locked `itoa` crate in Cargo's registry cache and GNU tar (`gtar` on macOS, Git for Windows tar on Windows). Confirm the test ran rather than skipped.
+
+For a macOS packaging check, add `"verify_archives": true` to a macOS matrix entry to compare extracted archives with a serial build and inspect the mounted DMG. Leave it out of timing comparisons.
+
+For a Linux diagnostic, add `"gui_jobs": 4` to a Linux matrix entry. This overrides the three-job limit for GUI compilation only on an exact cache hit. Compare the GUI Cargo job count, elapsed time and maximum RSS against a three-job exact hit on the same runner type. GNU time reports the largest process, not total concurrent memory.
+
+</details>
 
 ## License
 
-Copyright 2026 sealldeveloper. Licensed under the [GNU General Public License v3.0 only](LICENSE) (`GPL-3.0-only`). Third-party components, imported packages and fixtures retain their respective licenses and notices. See [Apache-2.0](LICENSE-APACHE) for packages marked as such in their manifests. Previously published versions retain the license under which they were released.
+Copyright 2026 sealldeveloper. Martyrdom is licensed under [GPL-3.0-only](LICENSE). Third-party components and fixtures retain their own licenses and notices, including [Apache-2.0](LICENSE-APACHE) where specified. Previously published versions retain their original terms.
