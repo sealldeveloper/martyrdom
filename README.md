@@ -18,9 +18,9 @@ The supported application is the native Rust desktop in [`apps/desktop`](apps/de
 
 > Use Martyrdom only with evidence and systems you are authorized to examine. Source evidence is treated as read-only; recovered credentials and decrypted derivatives are sensitive case material.
 
-## Release 1.0.3
+## Release 1.0.4
 
-See the [changelog](CHANGELOG.md) for the multi-image import/analysis and Compare workbench, Cypher query graph/table workbench, Xbox FATX/XTAF and ZIP disk image support, complete native C ABI and live desktop ABI session bridge, 71 added forensic and offline recovery techniques (205 packaged workers), hybrid streaming execution with direct in-process EWF/NTFS reading and restart-resume, and desktop UX/startup reliability fixes.
+See the [changelog](CHANGELOG.md) for the pure-Rust disk image and filesystem engine that drops Sleuth Kit CLI reliance (`tsk_loaddb`, `icat`, `fls`, `istat`, `blkcat`) across NTFS, ext2/3/4, FAT12/16/32, exFAT, and ISO 9660 (with EWF1, Split-Raw, VHD, VMDK, and damaged/backup boot-sector recovery), zero-allocation streaming reads, unrolled MD5/SHA-1 hashing, higher multi-core scaling, and Linux technique default fixes.
 
 Release builds are produced for Linux, Windows, and macOS on x86-64 and ARM64. Linux release assets include portable archives, AppImage, Flatpak, DEB, and RPM packages. Platform packaging is automated by [Build native artifacts](.github/workflows/build-artifacts.yml).
 

@@ -1,3 +1,36 @@
+# Martyrdom Desktop 1.0.4
+
+Changes since the public [1.0.3 release](https://github.com/sealldeveloper/martyrdom/releases/tag/v1.0.3).
+
+## Pure-Rust disk image & filesystem engine (zero Sleuth Kit CLI reliance)
+
+- **Dropped Sleuth Kit CLI runtime dependency (`tsk_loaddb`, `icat`, `fls`, `istat`, `blkcat`):** Replaced external Sleuth Kit subprocess cataloging and file extraction with a built-in, zero-new-dependency pure-Rust disk image and filesystem engine inside `apps/api/src/image_content/native_fs/` and `apps/api/src/direct_image.rs`.
+- **Expanded native container support:** Direct in-process random-access readers for Raw (including fixed VHD footer trimming), Split-Raw (`.001`..), EWF v1 (`.E01`.. with sharded LRU cache and `zlib-rs` SIMD decompression), Dynamic VHD (`cxsparse` BAT + sector bitmap), and Monolithic/Stream-Optimized VMDK (`KDMV`).
+- **Native partition-table discovery:** Pure-Rust GPT (512 B & 4096 B sectors), MBR + cycle-guarded EBR logical chains, Apple Partition Map (APM), and partitionless superfloppy fallback.
+- **Native cataloging & zero-subprocess streaming across filesystems:**
+  - **NTFS:** Single-pass 4 MiB sequential `$MFT` streaming, USA fixups, `$ATTRIBUTE_LIST` merging, Win32/POSIX names and hardlinks, ADS streams (`$Extend/$UsnJrnl:$J`, `Zone.Identifier`), `$EFS` (`0x100`) discovery/inspection and raw ciphertext streaming, LZNT1 decompression, deleted entries, `$Bitmap` unallocated cluster runs, plus damaged-OEM and backup-VBR recovery.
+  - **ext2 / ext3 / ext4:** 1K–64K block sizes, 32-bit and 64-bit group descriptors, extent trees and direct/indirect pointers, inline symlinks, deleted directory-entry slack & orphan inode scanning, and block-bitmap unallocated runs.
+  - **FAT12 / FAT16 / FAT32 & exFAT:** UTF-16LE LFN + 8.3 SFN, deleted recovery, FAT32 sector-6 backup boot sector fallback, contiguous-cluster coalesced reads, and free-FAT unallocated runs.
+  - **ISO 9660 / Joliet:** Directory tree cataloging and direct sector streaming.
+- **Lighter Windows packaging:** `apps/desktop/scripts/ci_package.py` no longer downloads or bundles external Sleuth Kit CLI executables by default (opt-in only via `MARTYRDOM_BUNDLE_SLEUTHKIT=1`). The separate Linux `libbde` BitLocker bridge remains available for BitLocker unlocking.
+
+## Performance & reliability improvements
+
+- **Up to 103× faster cataloging & 230× faster file reads vs. Sleuth Kit:** Across 7 real-world multi-OS disk images (7.17 GB total; NTFS E01, damaged-VBR VHD, GPT+ext4+FAT, 6 GB Android ext4, Split-Raw, wiped-VBR FAT32, DOS/FAT), pure-Rust cataloging is **11.8× faster** (geometric mean; 4.4× faster suite total) and direct reads are **33.3× faster** (38.8× geometric mean) with **100% (215/215) byte-for-byte SHA-256 parity**; eliminating ext4/FAT `icat` subprocesses delivers **~60×–70× faster** end-to-end processing on Linux/Android ext4 images (`router.img`: 0.71s, `userdata.img`: 0.81s).
+- **Zero-allocation hot paths:** Stack-allocated 1024 B NTFS MFT record buffers (`MftRecordBuf::Inline`) and 8 KiB stack read buffers across NTFS, ext2/3/4, FAT/exFAT, and ISO 9660 readers; static zero-fill buffers and reusable inode-table scan buffers in `ext_fs.rs`.
+- **4-stage branchless unrolled MD5 & SHA-1:** Removed per-round match branching in `inprocess_hash.rs` for faster single-pass multi-algorithm hashing.
+- **Higher multi-core scaling:** Raised in-process worker shard cap (`12 -> 16`), fast-slot cap (`12 -> 24`), and direct image extraction concurrency (`12 -> 16`).
+- **Fixed Linux technique defaults:** Fixed `org.martyrdom.linux.system` and `org.martyrdom.linux.logs` default `max_total_input_bytes` (`8 GiB -> HARD_MAX_TOTAL_INPUT_BYTES`) so Linux and Android images no longer trip `maxInputBytes cannot exceed maxTotalInputBytes`.
+
+## Distribution
+
+- Updated native builds for Linux, Windows, and macOS on x86-64 and ARM64 with the pure-Rust disk image engine and all 205 packaged workers.
+- Check downloaded files against the release's `SHA256SUMS`. Windows packages are unsigned. macOS builds use ad-hoc signing, not a Developer ID signature.
+
+[Full public source comparison](https://github.com/sealldeveloper/martyrdom/compare/v1.0.3...v1.0.4)
+
+---
+
 # Martyrdom Desktop 1.0.3
 
 Changes since the public [1.0.2 release](https://github.com/sealldeveloper/martyrdom/releases/tag/v1.0.2).

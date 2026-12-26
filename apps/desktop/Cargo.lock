@@ -2688,7 +2688,7 @@ dependencies = [
 
 [[package]]
 name = "martyrdom-desktop"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "chrono",
  "eframe",
@@ -2849,7 +2849,7 @@ dependencies = [
 
 [[package]]
 name = "martyrdom-workbench"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",
