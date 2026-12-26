@@ -15,7 +15,6 @@ import tomllib
 
 import build_native_workers as workers
 import bundle_memprocfs
-import bundle_sleuthkit
 import bundle_volatility
 import package_native_release as packaging
 
@@ -24,7 +23,6 @@ BITLOCKER_PACKAGE_PLATFORMS = frozenset({'linux'})
 TSK_WORKER_NAME = 'martyrdom-tsk-worker'
 TSK_BRIDGE_NAME = 'libmartyrdom_tsk_bridge.so'
 VENDOR_ARTIFACTS = (
-    'lib/libtsk.so.23.0.1',
     'lib/libbde.so.1.0.0',
     'include/nlohmann/json.hpp',
     'share/doc/martyrdom-tsk-bridge/SOURCE_INVENTORY.tsv',
@@ -121,8 +119,7 @@ def stage_linux_bitlocker_runtime(root, build, bundle, binary_dir, cargo, *, car
     shutil.copy2(worker_target / f'release/{TSK_WORKER_NAME}', real_worker)
     shutil.copy2(bridge_build / TSK_BRIDGE_NAME, binary_dir)
     # Copy regular files under their ELF SONAMEs. The launcher supplies a private
-    # lookup path, so neither absolute build RPATHs nor system TSK/libbde can win.
-    shutil.copy2(vendor_prefix / 'lib/libtsk.so.23.0.1', binary_dir / 'libtsk.so.23')
+    # lookup path, so neither absolute build RPATHs nor system libbde can win.
     shutil.copy2(vendor_prefix / 'lib/libbde.so.1.0.0', binary_dir / 'libbde.so.1')
     provenance = bundle / 'share/martyrdom/tsk-bridge'
     shutil.copytree(vendor_prefix / 'share/doc/martyrdom-tsk-bridge', provenance)
@@ -400,17 +397,9 @@ def main(platform, arch):
         bundle_volatility.stage(platform, arch, binary_dir)
         verify_volatility(binary_dir, platform)
 
-    def stage_sleuthkit():
-        # Pure-Rust native filesystem engine replaced Sleuth Kit CLI binaries
-        # (`tsk_loaddb`, `icat`, `fls`). Keep opt-in bundling only when requested.
-        if os.environ.get('MARTYRDOM_BUNDLE_SLEUTHKIT') == '1':
-            if bundle_sleuthkit.stage(platform, arch, binary_dir):
-                bundle_sleuthkit.verify(binary_dir)
-
     tasks = [
         (bundle_memprocfs.stage, (platform, arch, binary_dir), {}),
         (stage_volatility, (), {}),
-        (stage_sleuthkit, (), {}),
     ]
     if platform in BITLOCKER_PACKAGE_PLATFORMS:
         tasks.insert(0, (

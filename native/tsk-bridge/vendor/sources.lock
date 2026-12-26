@@ -1,5 +1,4 @@
 # name|version|url|sha256|license
-sleuthkit|4.15.0|https://github.com/sleuthkit/sleuthkit/releases/download/sleuthkit-4.15.0/sleuthkit-4.15.0.tar.gz|3a8c1e7d18a9b81f3e5e8aa78313974aceaafc6e051d636bc92cd7168286eca9|Multiple (see upstream licenses directory)
 nlohmann-json|3.11.3|https://raw.githubusercontent.com/nlohmann/json/v3.11.3/single_include/nlohmann/json.hpp|9bea4c8066ef4a1c206b2be5a36302f8926f7fdc6087af5d20b417d0cf103ea6|MIT
 libbde|e43dece172e6bb509d6368e3f9f82f76d7622fd6|https://codeload.github.com/libyal/libbde/tar.gz/e43dece172e6bb509d6368e3f9f82f76d7622fd6|852aa119b42ead7a8509c9b5bfbc84ee0f4a746c4594f509253b7533f957413d|LGPL-3.0-or-later
 libbfio|9603beb63808f194447cf7529f2e8f558f99b7ae|https://codeload.github.com/libyal/libbfio/tar.gz/9603beb63808f194447cf7529f2e8f558f99b7ae|ebafe227943b37a86ec76073ff8cd69ec5858f3c287b23a5f6d9fab90b88ada7|LGPL-3.0-or-later

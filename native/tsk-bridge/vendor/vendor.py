@@ -149,10 +149,10 @@ def prepare(offline: bool) -> None:
                 continue
             unpack = staging / "unpack" / name
             extracted = safe_extract(archives[name], unpack)
-            target = sources / name if name in ("sleuthkit", "libbde") else deps / name
+            target = sources / name if name == "libbde" else deps / name
             shutil.move(str(extracted), target)
         licenses = sources / "licenses"
-        for project_root in [sources / "sleuthkit", sources / "libbde", *deps.iterdir()]:
+        for project_root in [sources / "libbde", *deps.iterdir()]:
             destination = licenses / project_root.name
             destination.mkdir(parents=True, exist_ok=True)
             for candidate in project_root.iterdir():

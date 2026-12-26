@@ -364,16 +364,6 @@ impl NativeCore {
     /// optional-tool availability without executing any evidence-touching work.
     pub fn runtime_diagnostics(&self) -> RuntimeDiagnostics {
         let cfg = &self.state.config;
-        let icat_prog = cfg
-            .tsk_icat_program
-            .as_deref()
-            .and_then(|p| p.to_str())
-            .unwrap_or("icat");
-        let fls_prog = cfg
-            .tsk_fls_program
-            .as_deref()
-            .and_then(|p| p.to_str())
-            .unwrap_or("fls");
         RuntimeDiagnostics {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             data_dir: cfg.data_dir.to_string_lossy().into_owned(),
@@ -400,8 +390,8 @@ impl NativeCore {
                 whisper: program_available("whisper"),
                 bwrap: program_available("bwrap"),
                 binwalk: program_available("binwalk"),
-                icat: program_available(icat_prog),
-                fls: program_available(fls_prog),
+                icat: false,
+                fls: false,
             },
         }
     }

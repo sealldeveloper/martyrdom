@@ -7,7 +7,7 @@ build_root="$vendor_root/work/build"
 prefix=${MARTYRDOM_VENDOR_PREFIX:-"$vendor_root/prefix"}
 jobs=${JOBS:-2}
 
-if [[ ! -f "$sources/SOURCE_INVENTORY.tsv" ]]; then
+if [[ ! -f "$sources/SOURCE_INVENTORY.tsv" ]] || grep -q '^sleuthkit	' "$sources/SOURCE_INVENTORY.tsv"; then
   "$vendor_root/vendor.py" prepare --offline
 fi
 
@@ -20,36 +20,17 @@ for program in "${required[@]}"; do
 done
 
 rm -rf -- "$build_root" "$prefix"
-mkdir -p -- "$build_root/tsk" "$build_root/libbde" "$prefix"
+mkdir -p -- "$build_root/libbde" "$prefix"
 prefix=$(cd -- "$prefix" && pwd)
 
-# Build sleuthkit and libbde configure+make in parallel subshells (separate
-# source and build trees), then run make install sequentially into $prefix.
+# codeload source archives do not carry generated autotools output. Local
+# libyal dependency directories were prepared from locked archives by vendor.py;
+# neither this build nor preparation invokes upstream's moving synclibs.sh.
 (
-  # This intentionally builds only TSK raw/split-raw image support. Do not infer
-  # EWF, AFF, VMDK, VHD, or VHDX capability from this private library.
-  cd "$build_root/tsk"
-  "$sources/sleuthkit/configure" \
-    --prefix="$prefix" \
-    --disable-java \
-    --disable-static \
-    --enable-shared \
-    --without-afflib \
-    --without-libewf \
-    --without-libvhdi \
-    --without-libvmdk
-  make -j"$jobs"
-) &
-tsk_pid=$!
-
+  cd "$sources/libbde"
+  ./autogen.sh
+)
 (
-  # codeload source archives do not carry generated autotools output. Local
-  # libyal dependency directories were prepared from locked archives by vendor.py;
-  # neither this build nor preparation invokes upstream's moving synclibs.sh.
-  (
-    cd "$sources/libbde"
-    ./autogen.sh
-  )
   cd "$build_root/libbde"
   "$sources/libbde/configure" \
     --prefix="$prefix" \
@@ -67,19 +48,7 @@ tsk_pid=$!
     # the shared library has linked. Never mask a compiler or linker failure.
     [[ -f libbde/.libs/libbde.so ]] || exit 1
   fi
-) &
-libbde_pid=$!
-
-tsk_status=0
-libbde_status=0
-wait "$tsk_pid" || tsk_status=$?
-wait "$libbde_pid" || libbde_status=$?
-if (( tsk_status != 0 )); then exit "$tsk_status"; fi
-if (( libbde_status != 0 )); then exit "$libbde_status"; fi
-
-pushd "$build_root/tsk" >/dev/null
-make install
-popd >/dev/null
+)
 
 pushd "$build_root/libbde" >/dev/null
 make -C libbde install
@@ -97,7 +66,7 @@ cp -a "$sources/licenses/." "$licenses/"
 
 cat >"$prefix/share/doc/martyrdom-tsk-bridge/BUILD.txt" <<EOF
 Built from native/tsk-bridge/vendor/sources.lock
-TSK capability: raw and split-raw only
+Filesystem engine: built-in read-only native C++17 (NTFS, FAT12/16/32, exFAT, MBR/GPT)
 libbde: pinned local dependency snapshot; no network used during build
 Prefix: $prefix
 EOF

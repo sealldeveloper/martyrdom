@@ -89,6 +89,34 @@ int main() {
     assert(rejected.find(secret) == std::string::npos);
     pm_tsk_free_buffer(output);
     unlink(path);
+
+    // Verify native MBR partition table discovery without libtsk.
+    char mbr_path[] = "/tmp/martyrdom-mbr-bridge-XXXXXX";
+    const int mfd = mkstemp(mbr_path);
+    assert(mfd >= 0);
+    assert(ftruncate(mfd, 2 * 1024 * 1024) == 0);
+    unsigned char mbr[512] = {};
+    // Partition 1: NTFS (0x07), start LBA 2048, 2048 sectors (1 MiB)
+    mbr[446 + 0] = 0x80;
+    mbr[446 + 4] = 0x07;
+    mbr[446 + 8] = 0x00; mbr[446 + 9] = 0x08; mbr[446 + 10] = 0x00; mbr[446 + 11] = 0x00;
+    mbr[446 + 12] = 0x00; mbr[446 + 13] = 0x08; mbr[446 + 14] = 0x00; mbr[446 + 15] = 0x00;
+    mbr[510] = 0x55;
+    mbr[511] = 0xAA;
+    assert(pwrite(mfd, mbr, sizeof(mbr), 0) == static_cast<ssize_t>(sizeof(mbr)));
+    close(mfd);
+    const std::string mbr_open =
+        std::string(R"({"protocol":"martyrdom.tsk-worker/v1","bridge_abi":1,"operation":{"operation":"open","source":{"kind":"image_files","segments":[{"path":")") +
+        mbr_path + R"("}],"sector_size_hint":512,"metadata":{}}}})";
+    output = {};
+    assert(pm_tsk_execute_json(
+               reinterpret_cast<const uint8_t *>(mbr_open.data()),
+               mbr_open.size(), nullptr, nullptr, nullptr, &output) == 0);
+    const std::string mbr_opened(reinterpret_cast<char *>(output.data), output.len);
+    pm_tsk_free_buffer(output);
+    assert(mbr_opened.find(R"("scheme":"dos")") != std::string::npos);
+    assert(mbr_opened.find("volume:1:1048576:1048576") != std::string::npos);
+    unlink(mbr_path);
   }
   return 0;
 }

@@ -164,6 +164,81 @@ trait TskCommandRunner: Send + Sync {
     }
 }
 
+/// Production command runner with zero Sleuth Kit CLI reliance. All disk-image
+/// reads, directory listings, record inspections, and block extractions are
+/// served by the built-in pure-Rust engine (`DirectImageCache` / `native_fs`);
+/// unsupported constructs fail closed without spawning external binaries.
+#[derive(Debug, Default)]
+struct NativeOnlyCommandRunner;
+
+impl TskCommandRunner for NativeOnlyCommandRunner {
+    fn read_range(
+        &self,
+        _program: &OsStr,
+        _invocation: &TskInvocation,
+        _offset: u64,
+        _length: usize,
+        _timeout: Duration,
+    ) -> AppResult<Vec<u8>> {
+        Err(AppError::Unavailable(
+            "disk-image content construct is not supported by the built-in native filesystem engine"
+                .into(),
+        ))
+    }
+
+    fn extract_to(
+        &self,
+        _program: &OsStr,
+        _invocation: &TskInvocation,
+        _target: &Path,
+        _expected_size: u64,
+        _timeout: Duration,
+    ) -> AppResult<()> {
+        Err(AppError::Unavailable(
+            "disk-image extraction construct is not supported by the built-in native filesystem engine"
+                .into(),
+        ))
+    }
+
+    fn list_directory(
+        &self,
+        _program: &OsStr,
+        _invocation: &TskDirectoryInvocation,
+        _timeout: Duration,
+    ) -> AppResult<Vec<u8>> {
+        Err(AppError::Unavailable(
+            "disk-image directory listing construct is not supported by the built-in native filesystem engine"
+                .into(),
+        ))
+    }
+
+    fn inspect_file(
+        &self,
+        _program: &OsStr,
+        _invocation: &TskMetadataInvocation,
+        _timeout: Duration,
+    ) -> AppResult<Vec<u8>> {
+        Err(AppError::Unavailable(
+            "disk-image metadata inspection construct is not supported by the built-in native filesystem engine"
+                .into(),
+        ))
+    }
+
+    fn extract_blocks_to(
+        &self,
+        _program: &OsStr,
+        _invocation: &TskBlockInvocation,
+        _target: &Path,
+        _expected_size: u64,
+        _timeout: Duration,
+    ) -> AppResult<()> {
+        Err(AppError::Unavailable(
+            "disk-image block extraction construct is not supported by the built-in native filesystem engine"
+                .into(),
+        ))
+    }
+}
+
 #[derive(Debug, Default)]
 struct CliTskCommandRunner;
 
@@ -1821,19 +1896,38 @@ pub struct TskImageContentReader {
 
 impl TskImageContentReader {
     pub fn new(data_dir: PathBuf) -> Self {
+        Self::with_optional_programs(data_dir, None, None)
+    }
+
+    pub fn with_optional_programs(
+        data_dir: PathBuf,
+        program: Option<OsString>,
+        fls_program: Option<OsString>,
+    ) -> Self {
+        if program.is_none() && fls_program.is_none() {
+            return Self {
+                data_dir,
+                program: OsString::new(),
+                fls_program: OsString::new(),
+                istat_program: OsString::new(),
+                blkcat_program: OsString::new(),
+                timeout: Duration::from_secs(30),
+                runner: Arc::new(NativeOnlyCommandRunner),
+                catalog_pool: Arc::new(CatalogConnectionPool::default()),
+                session_index_cache: Arc::new(std::sync::Mutex::new(None)),
+                bitlocker_leases: crate::bitlocker::BitlockerLeases::default(),
+                direct_reader: Some(Arc::new(crate::direct_image::DirectImageCache::new())),
+            };
+        }
         Self::with_programs(
             data_dir,
-            crate::image::resolve_tsk_program("MARTYRDOM_TSK_ICAT", "icat"),
-            crate::image::resolve_tsk_program("MARTYRDOM_TSK_FLS", "fls"),
+            program.unwrap_or_default(),
+            fls_program.unwrap_or_default(),
         )
     }
 
     pub fn with_program(data_dir: PathBuf, program: impl Into<OsString>) -> Self {
-        Self::with_programs(
-            data_dir,
-            program,
-            crate::image::resolve_tsk_program("MARTYRDOM_TSK_FLS", "fls"),
-        )
+        Self::with_programs(data_dir, program, OsString::new())
     }
 
     pub fn with_programs(
@@ -1845,8 +1939,8 @@ impl TskImageContentReader {
             data_dir,
             program: program.into(),
             fls_program: fls_program.into(),
-            istat_program: crate::image::resolve_tsk_program("MARTYRDOM_TSK_ISTAT", "istat"),
-            blkcat_program: crate::image::resolve_tsk_program("MARTYRDOM_TSK_BLKCAT", "blkcat"),
+            istat_program: OsString::new(),
+            blkcat_program: OsString::new(),
             timeout: Duration::from_secs(30),
             runner: Arc::new(CliTskCommandRunner),
             catalog_pool: Arc::new(CatalogConnectionPool::default()),

@@ -357,7 +357,6 @@ class BitLockerPackagingTests(unittest.TestCase):
         if program == "bash":
             prefix = Path(kwargs["env"]["MARTYRDOM_VENDOR_PREFIX"])
             (prefix / "lib").mkdir(parents=True)
-            (prefix / "lib/libtsk.so.23.0.1").write_bytes(b"tsk")
             (prefix / "lib/libbde.so.1.0.0").write_bytes(b"bde")
             docs = prefix / "share/doc/martyrdom-tsk-bridge/licenses"
             docs.mkdir(parents=True)
@@ -394,7 +393,8 @@ class BitLockerPackagingTests(unittest.TestCase):
         names = {path.name for path in self.binary_dir.iterdir()}
         self.assertTrue({"martyrdom-desktop", "martyrdom-tsk-worker",
                          "martyrdom-tsk-worker-real", "libmartyrdom_tsk_bridge.so",
-                         "libtsk.so.23", "libbde.so.1"}.issubset(names))
+                         "libbde.so.1"}.issubset(names))
+        self.assertNotIn("libtsk.so.23", names)
         launcher = (self.binary_dir / "martyrdom-tsk-worker").read_text()
         self.assertIn('MARTYRDOM_TSK_BRIDGE_PATH="$binary_dir/libmartyrdom_tsk_bridge.so"', launcher)
         self.assertIn('LD_LIBRARY_PATH="$binary_dir:$LD_LIBRARY_PATH"', launcher)

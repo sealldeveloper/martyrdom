@@ -214,14 +214,14 @@ jobs:
           fi
           if (( apt_status != 0 )); then exit "$apt_status"; fi
           exit "$fetch_status"
-      - name: Restore Linux TSK/libbde vendor prefix
+      - name: Restore Linux libbde vendor prefix
         id: tsk-vendor-cache
         if: matrix.platform == 'linux' && inputs.linux_bundle_run == ''
         continue-on-error: true
         uses: actions/cache/restore@v4
         with:
           path: build/tsk-vendor
-          key: tsk-vendor-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('native/tsk-bridge/vendor/sources.lock', 'native/tsk-bridge/vendor/build.sh', 'native/tsk-bridge/vendor/vendor.py') }}
+          key: libbde-vendor-v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('native/tsk-bridge/vendor/sources.lock', 'native/tsk-bridge/vendor/build.sh', 'native/tsk-bridge/vendor/vendor.py') }}
       - name: Verify Linux archive parity
         if: matrix.platform == 'linux' && inputs.linux_bundle_run == ''
         working-directory: apps/desktop/scripts
@@ -340,7 +340,7 @@ jobs:
         with:
           path: ${{ env.MARTYRDOM_GUI_CARGO_CACHE }}/${{ matrix.platform }}/${{ matrix.arch }}/gui
           key: ${{ steps.desktop-cache.outputs.cache-primary-key }}
-      - name: Save Linux TSK/libbde vendor prefix
+      - name: Save Linux libbde vendor prefix
         if: >-
           success() && matrix.platform == 'linux' && inputs.linux_bundle_run == '' &&
           steps.unix-build.outcome == 'success' &&

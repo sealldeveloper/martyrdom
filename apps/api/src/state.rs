@@ -152,18 +152,16 @@ impl AppState {
         )?);
         let bitlocker_leases = BitlockerLeases::default();
         let image_content = Arc::new(
-            TskImageContentReader::with_programs(
+            TskImageContentReader::with_optional_programs(
                 config.data_dir.clone(),
                 config
                     .tsk_icat_program
                     .as_ref()
-                    .map(|program| program.as_os_str().to_owned())
-                    .unwrap_or_else(|| crate::image::resolve_tsk_program("MARTYRDOM_TSK_ICAT", "icat")),
+                    .map(|program| program.as_os_str().to_owned()),
                 config
                     .tsk_fls_program
                     .as_ref()
-                    .map(|program| program.as_os_str().to_owned())
-                    .unwrap_or_else(|| crate::image::resolve_tsk_program("MARTYRDOM_TSK_FLS", "fls")),
+                    .map(|program| program.as_os_str().to_owned()),
             )
             .with_bitlocker_leases(bitlocker_leases.clone()),
         );
