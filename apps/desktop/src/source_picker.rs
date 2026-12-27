@@ -113,19 +113,12 @@ impl SourcePicker {
         }
     }
 
-    /// Renders styled selectable cards for source type selection in a responsive
-    /// 2-column (or 1-column on compact widths) layout matching `analysis_picker`.
+    /// Renders a compact single-row segmented source-type selector (falling back
+    /// to a 2-column grid on narrow viewports) so source selection never crowds
+    /// the two-column split modal.
     pub fn show_source_types(&self, ui: &mut Ui, source_kind: &mut String) -> bool {
         let mut changed = false;
-        let width = ui.available_width();
-        let columns = if width >= 480. { 2 } else { 1 };
-        let spacing = 8.0_f32;
-        let card_width = if columns == 2 {
-            ((width - spacing) * 0.5).max(160.)
-        } else {
-            width.max(160.)
-        };
-
+        #[allow(unused_mut)]
         let mut options: Vec<(&'static str, &'static str, &'static str)> = vec![
             (
                 "directory",
@@ -135,7 +128,7 @@ impl SourcePicker {
             (
                 "disk-image",
                 "Disk image",
-                "Raw, E01, VMDK, AD1, ISO, VHD, or ZIP image",
+                "Raw, NTFS, E01, VMDK, VHD, OVA, ISO, AD1, ZIP, 7z, or TAR",
             ),
             (
                 "memory-dump",
@@ -150,54 +143,67 @@ impl SourcePicker {
             "Embedded firmware image or SquashFS snapshot",
         ));
 
-        ui.strong("Source type");
-        for row_items in options.chunks(columns) {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = spacing;
-                for &(kind_id, title, subtitle) in row_items {
-                    let active = source_kind == kind_id;
-                    let frame = egui::Frame::new()
-                        .inner_margin(10)
-                        .corner_radius(5)
-                        .fill(if active {
-                            theme::SELECTED
-                        } else {
-                            theme::SURFACE
-                        })
-                        .stroke((
-                            1.,
-                            if active {
-                                theme::ACCENT
-                            } else {
-                                theme::BORDER
-                            },
-                        ));
-                    let card = frame.show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width((card_width - 22.).max(120.));
-                            let radio = ui
-                                .radio(active, egui::RichText::new(title).strong())
-                                .clicked();
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(subtitle).small().weak())
-                                    .truncate(),
-                            )
-                            .on_hover_text(subtitle);
-                            radio
-                        })
-                        .inner
+        ui.horizontal(|ui| {
+            ui.strong("Source type");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.weak("Auto-switches when a disk image or archive path is entered");
+            });
+        });
+        ui.add_space(2.);
+
+        egui::Frame::new()
+            .inner_margin(4)
+            .corner_radius(6)
+            .fill(theme::SURFACE)
+            .stroke((1., theme::BORDER))
+            .show(ui, |ui| {
+                let inner_w = ui.available_width().max(160.);
+                let cols = if inner_w >= 460. {
+                    options.len()
+                } else {
+                    2.min(options.len())
+                };
+                let spacing = 4.0_f32;
+                let btn_w = ((inner_w - spacing * (cols.saturating_sub(1) as f32)) / (cols as f32))
+                    .max(96.);
+
+                for row_items in options.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = spacing;
+                        for &(kind_id, title, subtitle) in row_items {
+                            let active = source_kind == kind_id;
+                            let resp = ui
+                                .add_sized(
+                                    [btn_w, 30.],
+                                    egui::Button::new(if active {
+                                        egui::RichText::new(title).strong()
+                                    } else {
+                                        egui::RichText::new(title)
+                                    })
+                                    .fill(if active {
+                                        theme::SELECTED
+                                    } else {
+                                        egui::Color32::TRANSPARENT
+                                    })
+                                    .stroke(if active {
+                                        (1., theme::ACCENT)
+                                    } else {
+                                        (0., egui::Color32::TRANSPARENT)
+                                    })
+                                    .corner_radius(5),
+                                )
+                                .on_hover_text(subtitle);
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if resp.clicked() && !active {
+                                *source_kind = kind_id.to_owned();
+                                changed = true;
+                            }
+                        }
                     });
-                    let hit = card.response.interact(egui::Sense::click());
-                    if hit.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if (hit.clicked() || card.inner) && !active {
-                        *source_kind = kind_id.to_owned();
-                        changed = true;
-                    }
                 }
             });
-        }
         changed
     }
 
@@ -223,13 +229,32 @@ impl SourcePicker {
         } else {
             None
         };
+        let queued_count = match self.mode {
+            TechniqueMode::Defaults => default_count,
+            TechniqueMode::Compatible => items.len(),
+            TechniqueMode::CatalogOnly => 0,
+            TechniqueMode::Custom => runnable_custom.unwrap_or(0),
+        };
 
-        ui.strong("Which techniques should run?");
+        ui.horizontal(|ui| {
+            ui.strong("Analysis scope");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.colored_label(
+                    theme::ACCENT,
+                    format!(
+                        "{queued_count} technique{}",
+                        if queued_count == 1 { "" } else { "s" }
+                    ),
+                );
+            });
+        });
+        ui.add_space(4.);
+
         for (mode, title, hint, badge) in [
             (
                 TechniqueMode::Defaults,
                 "Source defaults",
-                "Use the standard selection for this source type.",
+                "Standard recommended parsers for this source.",
                 default_count.to_string(),
             ),
             (
@@ -241,14 +266,14 @@ impl SourcePicker {
             (
                 TechniqueMode::CatalogOnly,
                 "File catalog only",
-                "Index files and metadata without running parser techniques.",
+                "Index files and metadata fast without parsers.",
                 "0".to_owned(),
             ),
             (
                 TechniqueMode::Custom,
                 "Custom selection",
-                "Browse categories, search and choose individual techniques.",
-                runnable_custom.map_or_else(|| ">".to_owned(), |n| format!("{n} selected  >")),
+                "Browse categories, search and pick techniques.",
+                runnable_custom.map_or_else(|| "Browse >".to_owned(), |n| format!("{n} selected >")),
             ),
         ] {
             let active = self.mode == mode;
@@ -257,7 +282,7 @@ impl SourcePicker {
                 || (mode == TechniqueMode::Defaults && default_count > 0)
                 || (mode == TechniqueMode::Compatible && !items.is_empty());
             let frame = egui::Frame::new()
-                .inner_margin(10)
+                .inner_margin(9)
                 .corner_radius(5)
                 .fill(if active {
                     theme::SELECTED
@@ -273,19 +298,19 @@ impl SourcePicker {
                     },
                 ));
             let row = frame.show(ui, |ui| {
+                ui.set_width((ui.available_width()).max(140.));
                 ui.add_enabled_ui(enabled, |ui| {
+                    let mut clicked = false;
                     ui.horizontal(|ui| {
-                        let click = ui
+                        clicked = ui
                             .radio(active, egui::RichText::new(title).strong())
                             .clicked();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.colored_label(theme::ACCENT, &badge);
-                            ui.add(egui::Label::new(hint).truncate())
-                                .on_hover_text(hint);
                         });
-                        click
-                    })
-                    .inner
+                    });
+                    ui.add(egui::Label::new(egui::RichText::new(hint).small().weak()).wrap());
+                    clicked
                 })
                 .inner
             });
@@ -321,6 +346,7 @@ impl SourcePicker {
                 }
                 self.mode = mode;
             }
+            ui.add_space(4.);
         }
     }
 

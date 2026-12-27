@@ -43,6 +43,7 @@ mod firmware;
 mod memory_view;
 mod menu_history;
 mod navigation;
+mod office_preview;
 mod os_accounts_view;
 mod packaged_workers;
 mod progress_view;
@@ -768,7 +769,10 @@ const HEX_WINDOW_BYTES: u64 = 64 * 1024;
 const MAX_CONTENT_HISTORY: usize = 64;
 
 fn preferred_tab(name: &str, mime: &str) -> InspectorTab {
-    if structured::supports(name, mime) || safe_preview::max_bytes_for_file(mime, name).is_some() {
+    if structured::supports(name, mime)
+        || office_preview::supports(name, mime)
+        || safe_preview::max_bytes_for_file(mime, name).is_some()
+    {
         return InspectorTab::Preview;
     }
     match document::format(name, mime) {
@@ -793,6 +797,18 @@ fn file_selection_prefers_content() {
         InspectorTab::Preview
     );
     assert_eq!(
+        preferred_tab("report.pdf", "application/pdf"),
+        InspectorTab::Preview
+    );
+    assert_eq!(
+        preferred_tab("briefing.docx", "application/octet-stream"),
+        InspectorTab::Preview
+    );
+    assert_eq!(
+        preferred_tab("ledger.xlsx", "application/octet-stream"),
+        InspectorTab::Preview
+    );
+    assert_eq!(
         preferred_tab("config.xml", "text/xml"),
         InspectorTab::Preview
     );
@@ -808,6 +824,7 @@ fn file_selection_prefers_content() {
 
 fn binary_preview(name: &str, mime: &str) -> bool {
     !structured::supports(name, mime)
+        && !office_preview::supports(name, mime)
         && safe_preview::max_bytes_for_file(mime, name).is_none()
         && document::format(name, mime).is_none()
 }
@@ -1497,6 +1514,8 @@ enum Command {
     SearchHex(HexSearchRequest),
     Strings(StringsRequest),
     Preview(PreviewRequest),
+    OfficePreview(Box<FileRecord>, u64, u64),
+    OfficePdfPage(office_preview::PdfPageRenderRequest),
     Favicon(favicon_view::Ticket),
     MemoryInventory(memory_explorer::Request),
     MemorySnapshot(String, String, PathBuf),
@@ -1595,6 +1614,8 @@ fn resolve_explorer_location(
 
 enum Event {
     Structured(String, u64, Result<document::Document>),
+    OfficePreview(String, u64, Result<office_preview::OfficeDocument>),
+    OfficePdfPage(String, u64, usize, Result<egui::ColorImage>),
     Lab(lab::Request, Result<lab::Report>),
     Snapshots(snapshots::Request, Result<Vec<snapshots::Difference>>),
     Biography(biography::Request, Result<biography::History>),
@@ -2309,6 +2330,15 @@ fn run_core(
                         let result = structured::load(&inspector_core, &file, cap);
                         Event::Structured(file.id, id, result)
                     }
+                    Command::OfficePreview(file, cap, id) => {
+                        let result = office_preview::load(&inspector_core, &file, cap);
+                        Event::OfficePreview(file.id, id, result)
+                    }
+                    Command::OfficePdfPage(req) => {
+                        let result =
+                            office_preview::render_pdf_page_image(&req.pdf_bytes, req.page_index);
+                        Event::OfficePdfPage(req.file_id, req.request_id, req.page_index, result)
+                    }
                     Command::ParseDocument(file, id, kind, text) => {
                         Event::Structured(file, id, document::Document::parse(kind, &text))
                     }
@@ -3022,6 +3052,8 @@ fn run_core(
                 }
             }
             Command::Structured(..)
+            | Command::OfficePreview(..)
+            | Command::OfficePdfPage(..)
             | Command::ReadRange { .. }
             | Command::ParseDocument(..)
             | Command::Preview(_)
@@ -3620,6 +3652,7 @@ struct Desktop {
     content_loading: bool,
     content_offset: u64,
     document: Option<Result<document::Document>>,
+    office_preview: office_preview::OfficePreviewView,
     content_requested_length: u64,
     content_request_id: u64,
     content_history: VecDeque<u64>,
@@ -3979,6 +4012,7 @@ impl Desktop {
             content_loading: false,
             content_offset: 0,
             document: None,
+            office_preview: Default::default(),
             content_requested_length: 0,
             content_request_id: 0,
             content_history: VecDeque::new(),
@@ -4167,6 +4201,8 @@ impl Desktop {
             matches!(&command, Command::ListCases) && self.case_list != CaseListState::Ready;
         let queue = match &command {
             Command::Structured(..)
+            | Command::OfficePreview(..)
+            | Command::OfficePdfPage(..)
             | Command::ReadRange { .. }
             | Command::ParseDocument(..)
             | Command::Preview(_)
@@ -4492,6 +4528,7 @@ impl Desktop {
         self.content_history.clear();
         self.line_starts.clear();
         self.document = None;
+        self.office_preview.clear();
         self.content_requested_length = 0;
         self.byte_jump.clear();
         self.content = None;
@@ -7125,6 +7162,19 @@ impl Desktop {
                     self.content_loading = false;
                     self.document = Some(result);
                 }
+                Event::OfficePreview(file, id, result)
+                    if self.office_preview.request_id == id
+                        && self.inspector_file_id() == Some(file.as_str()) =>
+                {
+                    self.office_preview.apply_loaded(ctx, result);
+                }
+                Event::OfficePdfPage(file, id, page_index, result)
+                    if self.office_preview.request_id == id
+                        && self.inspector_file_id() == Some(file.as_str()) =>
+                {
+                    self.office_preview
+                        .apply_pdf_page(ctx, &file, page_index, result);
+                }
                 Event::Range {
                     case_id,
                     file_id,
@@ -9572,6 +9622,7 @@ impl Desktop {
         }
         let is_regular = file.kind == "file";
         let is_structured = is_regular && structured::supports(&file.name, &file.mime_type);
+        let is_office = is_regular && office_preview::supports(&file.name, &file.mime_type);
         let doc_format = is_regular
             .then(|| document::format(&file.name, &file.mime_type))
             .flatten();
@@ -9630,6 +9681,49 @@ impl Desktop {
                             ui.spinner();
                         }
                     });
+                }
+                if open_hex {
+                    self.inspector_tab = InspectorTab::Hex;
+                    self.invalidate_content();
+                }
+                return;
+            }
+            if is_office {
+                if is_empty {
+                    ui.weak("Empty document file");
+                    return;
+                }
+                if self.office_preview.doc.is_none() && !self.office_preview.loading {
+                    if let Some(file) = self.inspector_file().cloned() {
+                        self.content_request_id = self.content_request_id.wrapping_add(1);
+                        self.office_preview.request_id = self.content_request_id;
+                        let cap = self.max_content_bytes.unwrap_or(1024 * 1024);
+                        self.office_preview.loading = self.dispatch(Command::OfficePreview(
+                            Box::new(file),
+                            cap,
+                            self.content_request_id,
+                        ));
+                        if !self.office_preview.loading {
+                            self.office_preview.doc =
+                                Some(Err("Document preview worker unavailable".into()));
+                        }
+                    }
+                }
+                let mut pdf_req = None;
+                let mut open_hex = false;
+                if let Some(file_id) = self.inspector_file_id().map(str::to_owned) {
+                    ui.push_id(("office-preview", &file_id), |ui| {
+                        let (req, hex) = self.office_preview.show(ui);
+                        pdf_req = req;
+                        open_hex = hex;
+                    });
+                }
+                if let Some(req) = pdf_req
+                    && !self.dispatch(Command::OfficePdfPage(req))
+                {
+                    self.office_preview.pdf_render_loading = false;
+                    self.office_preview.pdf_render_error =
+                        Some("PDF page render worker unavailable".into());
                 }
                 if open_hex {
                     self.inspector_tab = InspectorTab::Hex;
@@ -13657,20 +13751,38 @@ impl Desktop {
             .show(ctx, |ui| {
                 let expanded = self.source_picker.expanded && self.source_kind != "firmware";
                 ui.set_width(
-                    (ctx.content_rect().width() - 66.).min(if expanded { 1060. } else { 680. }),
+                    (ctx.content_rect().width() - 66.).min(if expanded { 1060. } else { 940. }),
                 );
-                ui.heading("Add read-only data source");
                 let case = self.cases.iter().find(|case| case.id == case_id);
                 let editable = case.is_some_and(|case| case.status == "open");
                 let name = case.map_or(case_id.as_str(), |c| c.name.as_str());
-                ui.add(
-                    egui::Label::new(format!(
-                        "Case: {}",
-                        artifact_display::single_line_cow(name)
-                    ))
-                    .truncate(),
-                )
-                .on_hover_text(name);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.heading("Add read-only data source");
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!(
+                                    "Case: {}",
+                                    artifact_display::single_line_cow(name)
+                                ))
+                                .small()
+                                .weak(),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(name);
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin::symmetric(8, 3))
+                            .corner_radius(10)
+                            .fill(theme::SURFACE)
+                            .stroke((1., theme::BORDER))
+                            .show(ui, |ui| {
+                                ui.small("Read-only evidence · never modified");
+                            });
+                    });
+                });
                 ui.separator();
 
                 let memory_needed = self.source_kind == "memory-dump"
@@ -13734,8 +13846,6 @@ impl Desktop {
                             return;
                         }
 
-                        ui.weak("Source evidence stays read-only. Plans, catalogs and results stay in this case.");
-                        ui.add_space(4.);
                         if self.source_picker.show_source_types(ui, &mut self.source_kind) {
                             if self.source_kind == "directory" {
                                 self.clear_source_bitlocker();
@@ -13759,404 +13869,533 @@ impl Desktop {
                             );
                         }
 
-                        ui.add_space(6.);
-                        egui::Frame::new()
-                            .inner_margin(10)
-                            .corner_radius(5)
-                            .fill(theme::SURFACE)
-                            .stroke((1., theme::BORDER))
-                            .show(ui, |ui| {
-                                ui.set_width((ui.available_width()).max(160.));
-                                let path_label = ui.strong("Absolute local path");
-                                ui.horizontal(|ui| {
-                                    let path = ui
-                                        .add(
-                                            egui::TextEdit::singleline(&mut self.source_path)
-                                                .hint_text(match self.source_kind.as_str() {
-                                                    "directory" => "Select or paste a local folder path",
-                                                    "disk-image" => "Select, paste, or drop a local disk image or .zip",
-                                                    "memory-dump" => "Select or paste a local memory dump path",
-                                                    _ => "Select or paste a local firmware image path",
-                                                })
-                                                .desired_width((ui.available_width() - 92.).max(60.)),
-                                        )
-                                        .labelled_by(path_label.id);
-                                    if path.gained_focus() {
-                                        path.scroll_to_me(None);
-                                    }
-                                    if path.changed() {
-                                        self.invalidate_source_bitlocker_probe();
-                                    }
-                                    if ui
-                                        .add_sized([80., 26.], egui::Button::new("Browse…"))
-                                        .on_hover_text(
-                                            if self.source_kind == "disk-image" {
-                                                "Select one or more disk images at once"
-                                            } else {
-                                                "Open the operating system's native file or folder picker"
-                                            },
-                                        )
-                                        .clicked()
-                                    {
-                                        if self.source_kind == "disk-image" {
-                                            if let Some(paths) = rfd::FileDialog::new()
-                                                .add_filter(
-                                                    "Disk images & archives",
-                                                    &[
-                                                        "raw", "img", "dd", "ntfs", "NTFS", "001",
-                                                        "e01", "E01", "ex01", "Ex01", "iso", "aff",
-                                                        "afd", "afm", "vhd", "VHD", "vmdk", "VMDK",
-                                                        "ad1", "AD1", "zip", "ZIP", "7z", "7Z",
-                                                        "ova", "OVA", "tar", "tgz", "tbz2", "tbz", "txz", "tzst",
-                                                        "rar", "RAR", "gz", "bz2", "xz", "zst",
-                                                    ],
-                                                )
-                                                .add_filter("All files", &["*"])
-                                                .pick_files()
-                                            {
-                                                let mut valid = Vec::new();
-                                                for p in paths {
-                                                    if let Ok(s) = p.into_os_string().into_string()
-                                                        && !valid.contains(&s)
-                                                    {
-                                                        valid.push(s);
-                                                    }
-                                                }
-                                                if valid.len() == 1 && self.source_paths.is_empty() {
-                                                    self.source_path = valid.remove(0);
-                                                    self.invalidate_source_bitlocker_probe();
-                                                } else if !valid.is_empty() {
-                                                    if !self.source_path.trim().is_empty()
-                                                        && !self.source_paths.contains(&self.source_path)
-                                                    {
-                                                        self.source_paths.push(self.source_path.trim().to_owned());
-                                                    }
-                                                    for s in valid {
-                                                        if !self.source_paths.contains(&s) {
-                                                            self.source_paths.push(s);
-                                                        }
-                                                    }
-                                                    if let Some(first) = self.source_paths.first() {
-                                                        self.source_path = first.clone();
-                                                    }
-                                                    self.clear_source_bitlocker();
-                                                }
-                                            }
-                                        } else {
-                                            let picked = if self.source_kind == "directory" {
-                                                rfd::FileDialog::new().pick_folder()
-                                            } else if self.source_kind == "firmware" {
-                                                rfd::FileDialog::new()
-                                                    .add_filter(
-                                                        "Firmware",
-                                                        &["bin", "img", "rom", "hsqs", "squashfs", "trx"],
-                                                    )
-                                                    .add_filter("All files", &["*"])
-                                                    .pick_file()
-                                            } else {
-                                                rfd::FileDialog::new()
-                                                    .add_filter(
-                                                        "Memory dumps",
-                                                        &[
-                                                            "raw", "vmem", "vmsn", "vmss", "sav", "mem",
-                                                            "dmp", "mdmp", "dump", "lime", "core", "bin",
-                                                            "img", "aff4", "e01", "E01",
-                                                        ],
-                                                    )
-                                                    .add_filter("All files", &["*"])
-                                                    .pick_file()
-                                            };
-                                            if let Some(path) = picked {
-                                                match path.into_os_string().into_string() {
-                                                    Ok(path) => {
-                                                        self.source_path = path;
-                                                        self.invalidate_source_bitlocker_probe();
-                                                    }
-                                                    Err(_) => {
-                                                        self.error = Some(
-                                                            "Selected path cannot be represented by the current case path format; no source was added"
-                                                                .into(),
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                });
-                                if self.source_kind == "disk-image" {
-                                    ui.add_space(4.);
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui
-                                            .small_button("+ Add more images...")
-                                            .on_hover_text("Queue additional disk images to import together")
-                                            .clicked()
-                                            && let Some(paths) = rfd::FileDialog::new()
-                                                .add_filter(
-                                                    "Disk images & archives",
-                                                    &[
-                                                        "raw", "img", "dd", "ntfs", "NTFS", "001",
-                                                        "e01", "E01", "ex01", "Ex01", "iso", "aff",
-                                                        "afd", "afm", "vhd", "VHD", "vmdk", "VMDK",
-                                                        "ad1", "AD1", "zip", "ZIP", "7z", "7Z",
-                                                        "ova", "OVA", "tar", "tgz", "tbz2", "tbz", "txz", "tzst",
-                                                        "rar", "RAR", "gz", "bz2", "xz", "zst",
-                                                    ],
-                                                )
-                                                .add_filter("All files", &["*"])
-                                                .pick_files()
-                                        {
-                                            if !self.source_path.trim().is_empty()
-                                                && !self.source_paths.contains(&self.source_path)
-                                            {
-                                                self.source_paths.push(self.source_path.trim().to_owned());
-                                            }
-                                            for p in paths {
-                                                if let Ok(s) = p.into_os_string().into_string()
-                                                    && !self.source_paths.contains(&s)
-                                                {
-                                                    self.source_paths.push(s);
-                                                }
-                                            }
-                                            if let Some(first) = self.source_paths.first() {
-                                                self.source_path = first.clone();
-                                            }
-                                            self.clear_source_bitlocker();
-                                        }
-                                        if self.source_paths.len() > 1 {
-                                            ui.colored_label(
-                                                theme::ACCENT,
-                                                format!("{} disk images queued", self.source_paths.len()),
-                                            );
-                                            if ui.small_button("Clear list").clicked() {
-                                                self.source_paths.clear();
-                                            }
-                                        }
-                                    });
-                                    if self.source_paths.len() > 1 {
-                                        let mut remove_idx: Option<usize> = None;
-                                        for (i, p) in self.source_paths.iter().enumerate() {
-                                            ui.horizontal(|ui| {
-                                                let fname = std::path::Path::new(p)
-                                                    .file_name()
-                                                    .and_then(|n| n.to_str())
-                                                    .unwrap_or(p.as_str());
-                                                if ui.small_button("x").clicked() {
-                                                    remove_idx = Some(i);
-                                                }
-                                                ui.add(egui::Label::new(fname).truncate())
-                                                    .on_hover_text(p);
-                                            });
-                                        }
-                                        if let Some(idx) = remove_idx {
-                                            self.source_paths.remove(idx);
-                                            if self.source_paths.len() == 1 {
-                                                self.source_path = self.source_paths.remove(0);
-                                            }
-                                        }
-                                    }
-                                }
+                        ui.add_space(10.);
+                        let split_two_col =
+                            ui.available_width() >= 700. && self.source_kind != "firmware";
+                        let total_w = ui.available_width();
+                        let col_gap = 12.0_f32;
+                        let left_w = if split_two_col {
+                            ((total_w - col_gap) * 0.55).max(320.)
+                        } else {
+                            total_w.max(160.)
+                        };
+                        let right_w = if split_two_col {
+                            (total_w - col_gap - left_w).max(260.)
+                        } else {
+                            total_w.max(160.)
+                        };
 
-                                let vmdk = Self::is_vmdk(&self.source_path);
-                                let ad1 = Self::is_ad1(&self.source_path);
-                                let zip = Self::is_zip(&self.source_path);
-                                let archive = Self::is_archive_hint(&self.source_path);
-                                let ntfs = Self::is_ntfs(&self.source_path);
-                                if (vmdk || ad1 || archive || ntfs) && self.source_kind == "directory" {
-                                    self.source_kind = "disk-image".into();
-                                    self.invalidate_source_bitlocker_probe();
-                                    self.source_picker.sync_for_kind(
-                                        &self.source_kind,
-                                        &self.techniques,
-                                        &mut self.custom_techniques,
-                                        &mut self.selected_techniques,
-                                    );
-                                    ctx.request_repaint();
-                                }
-
-                                if self.source_kind == "disk-image" {
-                                    ui.add_space(4.);
-                                    if zip || archive {
-                                        ui.small(
-                                            "Archive container detected: logical file collections are indexed for browsing; wrapped disk images (raw, NTFS, E01, AD1, ISO, VHD) are unpacked into the case workspace.",
-                                        );
-                                    } else if vmdk {
-                                        ui.small(
-                                            "VMDK detected: standalone flat or supported streamOptimized VMDK. Sparse images require space for a derived RAW copy in the case workspace; external descriptor chains are unsupported.",
-                                        );
-                                    } else if ad1 {
-                                        ui.small(
-                                            "AD1 logical image detected: cataloged directly without full extraction.",
-                                        );
-                                    } else {
-                                        ui.small(format!(
-                                            "Supported formats: {}. Drag and drop supported for disk images.",
-                                            martyrdom_api::image::supported_image_extensions()
-                                        ));
-                                    }
-                                    ui.small(egui::RichText::new(&self.image_tools).weak());
-                                }
-
-                                if self.source_kind != "firmware" {
-                                    ui.add_space(6.);
-                                    let name_label = ui.strong("Display name (optional)");
-                                    let field = ui
-                                        .add(
-                                            egui::TextEdit::singleline(&mut self.source_name)
-                                                .id_salt("source-display-name")
-                                                .hint_text("Defaults to the file or folder name")
-                                                .desired_width(f32::INFINITY),
-                                        )
-                                        .labelled_by(name_label.id);
-                                    if field.gained_focus() {
-                                        field.scroll_to_me(None);
-                                    }
-                                }
-                            });
-
-                        let is_logical_hint =
-                            Self::is_ad1(&self.source_path) || Self::is_archive_hint(&self.source_path);
-                        let bitlocker_active = self.source_bitlocker_loading
-                            || self.source_bitlocker_probe.is_some()
-                            || self.source_bitlocker_error.is_some()
-                            || !self.source_bitlocker_password.is_empty();
-                        if self.source_kind == "disk-image"
-                            && (!is_logical_hint || bitlocker_active)
-                        {
-                            if bitlocker_active {
-                                self.source_picker.bitlocker_open = true;
-                            }
-                            ui.add_space(6.);
+                        let render_evidence_and_options = |this: &mut Self, ui: &mut egui::Ui| {
                             egui::Frame::new()
                                 .inner_margin(10)
                                 .corner_radius(5)
                                 .fill(theme::SURFACE)
-                                .stroke((
-                                    1.,
-                                    if bitlocker_active {
-                                        theme::ACCENT
-                                    } else {
-                                        theme::BORDER
-                                    },
-                                ))
+                                .stroke((1., theme::BORDER))
                                 .show(ui, |ui| {
                                     ui.set_width((ui.available_width()).max(160.));
-                                    ui.horizontal(|ui| {
-                                        let label = if self.source_picker.bitlocker_open {
-                                            "v  BitLocker recovery-password unlock (optional)"
+                                    let detected_badge: Option<&'static str> =
+                                        if this.source_path.trim().is_empty() {
+                                            None
+                                        } else if this.source_kind == "directory" {
+                                            Some("Folder")
+                                        } else if this.source_kind == "memory-dump" {
+                                            Some("Memory dump")
+                                        } else if this.source_kind == "firmware" {
+                                            Some("Firmware")
+                                        } else if Self::is_ntfs(&this.source_path) {
+                                            Some("NTFS image")
+                                        } else if this
+                                            .source_path
+                                            .trim()
+                                            .to_ascii_lowercase()
+                                            .ends_with(".ova")
+                                        {
+                                            Some("OVA appliance")
+                                        } else if this
+                                            .source_path
+                                            .trim()
+                                            .to_ascii_lowercase()
+                                            .ends_with(".vhd")
+                                        {
+                                            Some("VHD (fixed/dynamic)")
+                                        } else if Self::is_vmdk(&this.source_path) {
+                                            Some("VMDK")
+                                        } else if Self::is_ad1(&this.source_path) {
+                                            Some("AD1 logical")
+                                        } else if Self::is_zip(&this.source_path)
+                                            || Self::is_archive_hint(&this.source_path)
+                                        {
+                                            Some("Archive container")
                                         } else {
-                                            ">  BitLocker recovery-password unlock (optional)"
+                                            Some("Disk image")
                                         };
+                                    let path_label = ui
+                                        .horizontal(|ui| {
+                                            let lbl = ui.strong("Evidence location");
+                                            if let Some(badge) = detected_badge {
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        ui.colored_label(theme::ACCENT, badge);
+                                                    },
+                                                );
+                                            }
+                                            lbl
+                                        })
+                                        .inner;
+                                    ui.add_space(2.);
+                                    ui.horizontal(|ui| {
+                                        let path = ui
+                                            .add(
+                                                egui::TextEdit::singleline(&mut this.source_path)
+                                                    .hint_text(match this.source_kind.as_str() {
+                                                        "directory" => {
+                                                            "Select or paste a local folder path"
+                                                        }
+                                                        "disk-image" => {
+                                                            "Select, paste, or drop a disk image or archive"
+                                                        }
+                                                        "memory-dump" => {
+                                                            "Select or paste a local memory dump path"
+                                                        }
+                                                        _ => {
+                                                            "Select or paste a local firmware image path"
+                                                        }
+                                                    })
+                                                    .desired_width(
+                                                        (ui.available_width() - 92.).max(60.),
+                                                    ),
+                                            )
+                                            .labelled_by(path_label.id);
+                                        if path.gained_focus() {
+                                            path.scroll_to_me(None);
+                                        }
+                                        if path.changed() {
+                                            this.invalidate_source_bitlocker_probe();
+                                        }
                                         if ui
-                                            .add(egui::Button::selectable(
-                                                self.source_picker.bitlocker_open,
-                                                egui::RichText::new(label).strong(),
-                                            ))
+                                            .add_sized([80., 26.], egui::Button::new("Browse…"))
+                                            .on_hover_text(
+                                                if this.source_kind == "disk-image" {
+                                                    "Select one or more disk images at once"
+                                                } else {
+                                                    "Open the operating system's native file or folder picker"
+                                                },
+                                            )
                                             .clicked()
                                         {
-                                            self.source_picker.bitlocker_open =
-                                                !self.source_picker.bitlocker_open;
-                                        }
-                                        if !self.source_bitlocker_password.is_empty() {
-                                            ui.colored_label(theme::ACCENT, "Password entered");
+                                            if this.source_kind == "disk-image" {
+                                                if let Some(paths) = rfd::FileDialog::new()
+                                                    .add_filter(
+                                                        "Disk images & archives",
+                                                        &[
+                                                            "raw", "img", "dd", "ntfs", "NTFS",
+                                                            "001", "e01", "E01", "ex01", "Ex01",
+                                                            "iso", "aff", "afd", "afm", "vhd",
+                                                            "VHD", "vmdk", "VMDK", "ad1", "AD1",
+                                                            "zip", "ZIP", "7z", "7Z", "ova", "OVA",
+                                                            "tar", "tgz", "tbz2", "tbz", "txz",
+                                                            "tzst", "rar", "RAR", "gz", "bz2",
+                                                            "xz", "zst",
+                                                        ],
+                                                    )
+                                                    .add_filter("All files", &["*"])
+                                                    .pick_files()
+                                                {
+                                                    let mut valid = Vec::new();
+                                                    for p in paths {
+                                                        if let Ok(s) =
+                                                            p.into_os_string().into_string()
+                                                            && !valid.contains(&s)
+                                                        {
+                                                            valid.push(s);
+                                                        }
+                                                    }
+                                                    if valid.len() == 1
+                                                        && this.source_paths.is_empty()
+                                                    {
+                                                        this.source_path = valid.remove(0);
+                                                        this.invalidate_source_bitlocker_probe();
+                                                    } else if !valid.is_empty() {
+                                                        if !this.source_path.trim().is_empty()
+                                                            && !this
+                                                                .source_paths
+                                                                .contains(&this.source_path)
+                                                        {
+                                                            this.source_paths.push(
+                                                                this.source_path.trim().to_owned(),
+                                                            );
+                                                        }
+                                                        for s in valid {
+                                                            if !this.source_paths.contains(&s) {
+                                                                this.source_paths.push(s);
+                                                            }
+                                                        }
+                                                        if let Some(first) =
+                                                            this.source_paths.first()
+                                                        {
+                                                            this.source_path = first.clone();
+                                                        }
+                                                        this.clear_source_bitlocker();
+                                                    }
+                                                }
+                                            } else {
+                                                let picked = if this.source_kind == "directory" {
+                                                    rfd::FileDialog::new().pick_folder()
+                                                } else if this.source_kind == "firmware" {
+                                                    rfd::FileDialog::new()
+                                                        .add_filter(
+                                                            "Firmware",
+                                                            &[
+                                                                "bin", "img", "rom", "hsqs",
+                                                                "squashfs", "trx",
+                                                            ],
+                                                        )
+                                                        .add_filter("All files", &["*"])
+                                                        .pick_file()
+                                                } else {
+                                                    rfd::FileDialog::new()
+                                                        .add_filter(
+                                                            "Memory dumps",
+                                                            &[
+                                                                "raw", "vmem", "vmsn", "vmss",
+                                                                "sav", "mem", "dmp", "mdmp",
+                                                                "dump", "lime", "core", "bin",
+                                                                "img", "aff4", "e01", "E01",
+                                                            ],
+                                                        )
+                                                        .add_filter("All files", &["*"])
+                                                        .pick_file()
+                                                };
+                                                if let Some(path) = picked {
+                                                    match path.into_os_string().into_string() {
+                                                        Ok(path) => {
+                                                            this.source_path = path;
+                                                            this.invalidate_source_bitlocker_probe();
+                                                        }
+                                                        Err(_) => {
+                                                            this.error = Some(
+                                                                "Selected path cannot be represented by the current case path format; no source was added"
+                                                                    .into(),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     });
-                                    if self.source_picker.bitlocker_open {
-                                        ui.small("Probe the image, select one current root volume, then enter its 48-digit numerical recovery password. Unlocking stays inside the read-only random-access image bridge; no plaintext image is written.");
+                                    if this.source_kind == "disk-image" {
+                                        ui.add_space(4.);
                                         ui.horizontal_wrapped(|ui| {
-                                            let can_probe = self.online
-                                                && !self.source_bitlocker_loading
-                                                && !self.source_path.trim().is_empty();
                                             if ui
-                                                .add_enabled(
-                                                    can_probe,
-                                                    egui::Button::new("Probe BitLocker volumes"),
+                                                .small_button("+ Add more images...")
+                                                .on_hover_text(
+                                                    "Queue additional disk images to import together",
                                                 )
                                                 .clicked()
+                                                && let Some(paths) = rfd::FileDialog::new()
+                                                    .add_filter(
+                                                        "Disk images & archives",
+                                                        &[
+                                                            "raw", "img", "dd", "ntfs", "NTFS",
+                                                            "001", "e01", "E01", "ex01", "Ex01",
+                                                            "iso", "aff", "afd", "afm", "vhd",
+                                                            "VHD", "vmdk", "VMDK", "ad1", "AD1",
+                                                            "zip", "ZIP", "7z", "7Z", "ova", "OVA",
+                                                            "tar", "tgz", "tbz2", "tbz", "txz",
+                                                            "tzst", "rar", "RAR", "gz", "bz2",
+                                                            "xz", "zst",
+                                                        ],
+                                                    )
+                                                    .add_filter("All files", &["*"])
+                                                    .pick_files()
                                             {
-                                                let path = self.source_path.trim().to_owned();
-                                                self.invalidate_source_bitlocker_probe();
-                                                #[cfg(debug_assertions)]
-                                                if let Some(probe) = bitlocker_gui_uat_probe(&path)
+                                                if !this.source_path.trim().is_empty()
+                                                    && !this
+                                                        .source_paths
+                                                        .contains(&this.source_path)
                                                 {
-                                                    self.source_bitlocker_probe_path = path;
-                                                    self.source_bitlocker_selected_volume = probe
-                                                        .volumes
-                                                        .first()
-                                                        .map(|volume| volume.object_id.clone());
-                                                    self.source_bitlocker_probe = Some(probe);
-                                                } else {
-                                                    self.source_bitlocker_loading = self.dispatch(
-                                                        Command::ProbeBitlockerSource { path },
-                                                    );
-                                                    if !self.source_bitlocker_loading {
-                                                        self.source_bitlocker_error = Some(
-                                                            "The BitLocker probe could not be queued."
-                                                                .into(),
-                                                        );
+                                                    this.source_paths
+                                                        .push(this.source_path.trim().to_owned());
+                                                }
+                                                for p in paths {
+                                                    if let Ok(s) = p.into_os_string().into_string()
+                                                        && !this.source_paths.contains(&s)
+                                                    {
+                                                        this.source_paths.push(s);
                                                     }
                                                 }
-                                                #[cfg(not(debug_assertions))]
-                                                {
-                                                    self.source_bitlocker_loading = self.dispatch(
-                                                        Command::ProbeBitlockerSource { path },
-                                                    );
-                                                    if !self.source_bitlocker_loading {
-                                                        self.source_bitlocker_error = Some(
-                                                            "The BitLocker probe could not be queued."
-                                                                .into(),
-                                                        );
-                                                    }
+                                                if let Some(first) = this.source_paths.first() {
+                                                    this.source_path = first.clone();
                                                 }
+                                                this.clear_source_bitlocker();
                                             }
-                                            if self.source_bitlocker_loading {
-                                                ui.spinner();
-                                            }
-                                            if !self.source_bitlocker_password.is_empty()
-                                                && ui.button("Clear unlock").clicked()
-                                            {
-                                                self.clear_source_bitlocker();
+                                            if this.source_paths.len() > 1 {
+                                                ui.colored_label(
+                                                    theme::ACCENT,
+                                                    format!(
+                                                        "{} disk images queued",
+                                                        this.source_paths.len()
+                                                    ),
+                                                );
+                                                if ui.small_button("Clear list").clicked() {
+                                                    this.source_paths.clear();
+                                                }
                                             }
                                         });
-                                        if let Some(error) = &self.source_bitlocker_error {
-                                            ui.colored_label(ui.visuals().warn_fg_color, error);
+                                        if this.source_paths.len() > 1 {
+                                            let mut remove_idx: Option<usize> = None;
+                                            for (i, p) in this.source_paths.iter().enumerate() {
+                                                ui.horizontal(|ui| {
+                                                    let fname = std::path::Path::new(p)
+                                                        .file_name()
+                                                        .and_then(|n| n.to_str())
+                                                        .unwrap_or(p.as_str());
+                                                    if ui.small_button("x").clicked() {
+                                                        remove_idx = Some(i);
+                                                    }
+                                                    ui.add(egui::Label::new(fname).truncate())
+                                                        .on_hover_text(p);
+                                                });
+                                            }
+                                            if let Some(idx) = remove_idx {
+                                                this.source_paths.remove(idx);
+                                                if this.source_paths.len() == 1 {
+                                                    this.source_path = this.source_paths.remove(0);
+                                                }
+                                            }
                                         }
-                                        if let Some(probe) = &self.source_bitlocker_probe {
+                                    }
+
+                                    let vmdk = Self::is_vmdk(&this.source_path);
+                                    let ad1 = Self::is_ad1(&this.source_path);
+                                    let zip = Self::is_zip(&this.source_path);
+                                    let archive = Self::is_archive_hint(&this.source_path);
+                                    let ntfs = Self::is_ntfs(&this.source_path);
+                                    if (vmdk || ad1 || archive || ntfs)
+                                        && this.source_kind == "directory"
+                                    {
+                                        this.source_kind = "disk-image".into();
+                                        this.invalidate_source_bitlocker_probe();
+                                        this.source_picker.sync_for_kind(
+                                            &this.source_kind,
+                                            &this.techniques,
+                                            &mut this.custom_techniques,
+                                            &mut this.selected_techniques,
+                                        );
+                                        ctx.request_repaint();
+                                    }
+
+                                    if this.source_kind == "disk-image" {
+                                        ui.add_space(4.);
+                                        if zip || archive {
+                                            ui.small(
+                                                "Archive container detected: logical file collections are indexed for browsing; wrapped disk images (raw, NTFS, E01, AD1, ISO, VHD, VMDK) are unpacked into the case workspace.",
+                                            );
+                                        } else if vmdk {
+                                            ui.small(
+                                                "VMDK detected: standalone flat or supported streamOptimized VMDK. External descriptor chains are unsupported.",
+                                            );
+                                        } else if ad1 {
+                                            ui.small(
+                                                "AD1 logical image detected: cataloged directly without full extraction.",
+                                            );
+                                        } else {
                                             ui.small(format!(
-                                                "Bridge: {} · format: {} · {} root volume(s)",
-                                                if probe.available {
-                                                    "recovery-password capable"
-                                                } else {
-                                                    "unlock unavailable"
-                                                },
-                                                probe.detected_format,
-                                                probe.volumes.len()
+                                                "Supported formats: {}. Drag and drop supported.",
+                                                martyrdom_api::image::supported_image_extensions()
                                             ));
-                                            if !probe.volumes.is_empty() {
-                                                ui.label("BitLocker root volume");
-                                                let selected_text = self
-                                                    .source_bitlocker_selected_volume
-                                                    .as_deref()
-                                                    .and_then(|id| {
-                                                        probe
-                                                            .volumes
-                                                            .iter()
-                                                            .find(|volume| volume.object_id == id)
-                                                    })
-                                                    .map(|volume| {
-                                                        format!(
-                                                            "{} · {} bytes",
-                                                            volume.description, volume.length
-                                                        )
-                                                    })
-                                                    .unwrap_or_else(|| "Select a volume".into());
-                                                let field_w = (ui.available_width() - 8.).min(540.).max(160.);
-                                                egui::ComboBox::from_id_salt("source-bitlocker-volume")
+                                        }
+                                        ui.small(egui::RichText::new(&this.image_tools).weak());
+                                    }
+
+                                    if this.source_kind != "firmware" {
+                                        ui.add_space(6.);
+                                        ui.separator();
+                                        ui.add_space(4.);
+                                        let name_label = ui.strong("Display name (optional)");
+                                        let field = ui
+                                            .add(
+                                                egui::TextEdit::singleline(&mut this.source_name)
+                                                    .id_salt("source-display-name")
+                                                    .hint_text(
+                                                        "Defaults to the file or folder name",
+                                                    )
+                                                    .desired_width(f32::INFINITY),
+                                            )
+                                            .labelled_by(name_label.id);
+                                        if field.gained_focus() {
+                                            field.scroll_to_me(None);
+                                        }
+                                    }
+                                });
+
+                            let is_logical_hint = Self::is_ad1(&this.source_path)
+                                || Self::is_archive_hint(&this.source_path);
+                            let bitlocker_active = this.source_bitlocker_loading
+                                || this.source_bitlocker_probe.is_some()
+                                || this.source_bitlocker_error.is_some()
+                                || !this.source_bitlocker_password.is_empty();
+                            if this.source_kind == "disk-image"
+                                && (!is_logical_hint || bitlocker_active)
+                            {
+                                if bitlocker_active {
+                                    this.source_picker.bitlocker_open = true;
+                                }
+                                ui.add_space(8.);
+                                egui::Frame::new()
+                                    .inner_margin(10)
+                                    .corner_radius(5)
+                                    .fill(theme::SURFACE)
+                                    .stroke((
+                                        1.,
+                                        if bitlocker_active {
+                                            theme::ACCENT
+                                        } else {
+                                            theme::BORDER
+                                        },
+                                    ))
+                                    .show(ui, |ui| {
+                                        ui.set_width((ui.available_width()).max(160.));
+                                        ui.horizontal(|ui| {
+                                            let label = if this.source_picker.bitlocker_open {
+                                                "v  BitLocker recovery-password unlock (optional)"
+                                            } else {
+                                                ">  BitLocker recovery-password unlock (optional)"
+                                            };
+                                            if ui
+                                                .add(egui::Button::selectable(
+                                                    this.source_picker.bitlocker_open,
+                                                    egui::RichText::new(label).strong(),
+                                                ))
+                                                .clicked()
+                                            {
+                                                this.source_picker.bitlocker_open =
+                                                    !this.source_picker.bitlocker_open;
+                                            }
+                                            if !this.source_bitlocker_password.is_empty() {
+                                                ui.colored_label(
+                                                    theme::ACCENT,
+                                                    "Password entered",
+                                                );
+                                            }
+                                        });
+                                        if this.source_picker.bitlocker_open {
+                                            ui.small("Probe the image, select one current root volume, then enter its 48-digit numerical recovery password. Unlocking stays inside the read-only random-access image bridge; no plaintext image is written.");
+                                            ui.horizontal_wrapped(|ui| {
+                                                let can_probe = this.online
+                                                    && !this.source_bitlocker_loading
+                                                    && !this.source_path.trim().is_empty();
+                                                if ui
+                                                    .add_enabled(
+                                                        can_probe,
+                                                        egui::Button::new(
+                                                            "Probe BitLocker volumes",
+                                                        ),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    let path = this.source_path.trim().to_owned();
+                                                    this.invalidate_source_bitlocker_probe();
+                                                    #[cfg(debug_assertions)]
+                                                    if let Some(probe) =
+                                                        bitlocker_gui_uat_probe(&path)
+                                                    {
+                                                        this.source_bitlocker_probe_path = path;
+                                                        this.source_bitlocker_selected_volume =
+                                                            probe
+                                                                .volumes
+                                                                .first()
+                                                                .map(|v| v.object_id.clone());
+                                                        this.source_bitlocker_probe = Some(probe);
+                                                    } else {
+                                                        this.source_bitlocker_loading = this
+                                                            .dispatch(
+                                                                Command::ProbeBitlockerSource {
+                                                                    path,
+                                                                },
+                                                            );
+                                                        if !this.source_bitlocker_loading {
+                                                            this.source_bitlocker_error = Some(
+                                                                "The BitLocker probe could not be queued."
+                                                                    .into(),
+                                                            );
+                                                        }
+                                                    }
+                                                    #[cfg(not(debug_assertions))]
+                                                    {
+                                                        this.source_bitlocker_loading = this
+                                                            .dispatch(
+                                                                Command::ProbeBitlockerSource {
+                                                                    path,
+                                                                },
+                                                            );
+                                                        if !this.source_bitlocker_loading {
+                                                            this.source_bitlocker_error = Some(
+                                                                "The BitLocker probe could not be queued."
+                                                                    .into(),
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                                if this.source_bitlocker_loading {
+                                                    ui.spinner();
+                                                }
+                                                if !this.source_bitlocker_password.is_empty()
+                                                    && ui.button("Clear unlock").clicked()
+                                                {
+                                                    this.clear_source_bitlocker();
+                                                }
+                                            });
+                                            if let Some(error) = &this.source_bitlocker_error {
+                                                ui.colored_label(
+                                                    ui.visuals().warn_fg_color,
+                                                    error,
+                                                );
+                                            }
+                                            if let Some(probe) = &this.source_bitlocker_probe {
+                                                ui.small(format!(
+                                                    "Bridge: {} · format: {} · {} root volume(s)",
+                                                    if probe.available {
+                                                        "recovery-password capable"
+                                                    } else {
+                                                        "unlock unavailable"
+                                                    },
+                                                    probe.detected_format,
+                                                    probe.volumes.len()
+                                                ));
+                                                if !probe.volumes.is_empty() {
+                                                    ui.label("BitLocker root volume");
+                                                    let selected_text = this
+                                                        .source_bitlocker_selected_volume
+                                                        .as_deref()
+                                                        .and_then(|id| {
+                                                            probe
+                                                                .volumes
+                                                                .iter()
+                                                                .find(|v| v.object_id == id)
+                                                        })
+                                                        .map(|v| {
+                                                            format!(
+                                                                "{} · {} bytes",
+                                                                v.description, v.length
+                                                            )
+                                                        })
+                                                        .unwrap_or_else(|| {
+                                                            "Select a volume".into()
+                                                        });
+                                                    let field_w = (ui.available_width() - 8.)
+                                                        .min(540.)
+                                                        .max(160.);
+                                                    egui::ComboBox::from_id_salt(
+                                                        "source-bitlocker-volume",
+                                                    )
                                                     .selected_text(selected_text)
                                                     .width(field_w)
                                                     .show_ui(ui, |ui| {
                                                         for volume in &probe.volumes {
                                                             ui.selectable_value(
-                                                                &mut self
+                                                                &mut this
                                                                     .source_bitlocker_selected_volume,
                                                                 Some(volume.object_id.clone()),
                                                                 format!(
@@ -14172,118 +14411,152 @@ impl Desktop {
                                                             );
                                                         }
                                                     });
-                                                ui.label("48-digit BitLocker numerical recovery password (ephemeral)");
-                                                let password_id = ui.make_persistent_id(
-                                                    "source-bitlocker-recovery-password",
-                                                );
-                                                ui.add(
-                                                    egui::TextEdit::singleline(
-                                                        &mut self.source_bitlocker_password,
-                                                    )
-                                                    .id(password_id)
-                                                    .password(true)
-                                                    .desired_width(field_w)
-                                                    .hint_text(
-                                                        "000000-000000-000000-000000-000000-000000-000000-000000",
-                                                    ),
-                                                );
-                                                if let Some(mut state) =
-                                                    egui::TextEdit::load_state(ui.ctx(), password_id)
-                                                {
-                                                    state.clear_undoer();
-                                                    egui::TextEdit::store_state(
-                                                        ui.ctx(),
-                                                        password_id,
-                                                        state,
+                                                    ui.label("48-digit BitLocker numerical recovery password (ephemeral)");
+                                                    let password_id = ui.make_persistent_id(
+                                                        "source-bitlocker-recovery-password",
                                                     );
-                                                }
-                                                if !self.source_bitlocker_password.is_empty()
-                                                    && !valid_bitlocker_recovery_password(
-                                                        &self.source_bitlocker_password,
-                                                    )
-                                                {
-                                                    ui.colored_label(
-                                                        ui.visuals().warn_fg_color,
-                                                        "Enter eight six-digit groups. Each group must be a valid BitLocker recovery-password value.",
+                                                    ui.add(
+                                                        egui::TextEdit::singleline(
+                                                            &mut this.source_bitlocker_password,
+                                                        )
+                                                        .id(password_id)
+                                                        .password(true)
+                                                        .desired_width(field_w)
+                                                        .hint_text(
+                                                            "000000-000000-000000-000000-000000-000000-000000-000000",
+                                                        ),
                                                     );
+                                                    if let Some(mut state) =
+                                                        egui::TextEdit::load_state(
+                                                            ui.ctx(),
+                                                            password_id,
+                                                        )
+                                                    {
+                                                        state.clear_undoer();
+                                                        egui::TextEdit::store_state(
+                                                            ui.ctx(),
+                                                            password_id,
+                                                            state,
+                                                        );
+                                                    }
+                                                    if !this.source_bitlocker_password.is_empty()
+                                                        && !valid_bitlocker_recovery_password(
+                                                            &this.source_bitlocker_password,
+                                                        )
+                                                    {
+                                                        ui.colored_label(
+                                                            ui.visuals().warn_fg_color,
+                                                            "Enter eight six-digit groups. Each group must be a valid BitLocker recovery-password value.",
+                                                        );
+                                                    }
+                                                } else {
+                                                    ui.small("No root volume objects were reported. The image cannot be submitted for BitLocker unlock.");
                                                 }
-                                            } else {
-                                                ui.small("No root volume objects were reported. The image cannot be submitted for BitLocker unlock.");
                                             }
                                         }
-                                    }
-                                });
-                        } else if self.source_kind == "memory-dump" {
-                            ui.add_space(6.);
+                                    });
+                            } else if this.source_kind == "memory-dump" {
+                                ui.add_space(8.);
+                                egui::Frame::new()
+                                    .inner_margin(10)
+                                    .corner_radius(5)
+                                    .fill(theme::SURFACE)
+                                    .stroke((
+                                        1.,
+                                        if memory_invalid {
+                                            ui.visuals().warn_fg_color
+                                        } else {
+                                            theme::BORDER
+                                        },
+                                    ))
+                                    .show(ui, |ui| {
+                                        ui.set_width((ui.available_width()).max(160.));
+                                        this.memory_options.ui(ui);
+                                    });
+                            }
+                            #[cfg(target_os = "linux")]
+                            if this.source_kind == "firmware" {
+                                ui.add_space(8.);
+                                let imported = egui::Frame::new()
+                                    .inner_margin(10)
+                                    .corner_radius(5)
+                                    .fill(theme::SURFACE)
+                                    .stroke((1., theme::BORDER))
+                                    .show(ui, |ui| {
+                                        ui.set_width((ui.available_width()).max(160.));
+                                        this.firmware.ui(ui, this.source_path.trim())
+                                    })
+                                    .inner;
+                                if let Some((root, name)) = imported {
+                                    this.source_kind = "directory".into();
+                                    this.source_path = root;
+                                    this.source_name = name;
+                                    this.custom_techniques = true;
+                                    this.source_picker.set_custom_mode();
+                                    this.selected_techniques = this
+                                        .techniques
+                                        .iter()
+                                        .filter(|t| {
+                                            matches!(
+                                                t.id.as_str(),
+                                                "org.martyrdom.linux.openwrt"
+                                                    | "org.martyrdom.linux.system"
+                                                    | "org.martyrdom.linux.logs"
+                                            ) && t
+                                                .supported_source_kinds
+                                                .contains(&this.source_kind)
+                                        })
+                                        .map(|t| t.id.clone())
+                                        .collect();
+                                    ctx.request_repaint();
+                                }
+                            }
+                        };
+
+                        let render_analysis_scope = |this: &mut Self, ui: &mut egui::Ui| {
                             egui::Frame::new()
-                                .inner_margin(10)
-                                .corner_radius(5)
-                                .fill(theme::SURFACE)
-                                .stroke((
-                                    1.,
-                                    if memory_invalid {
-                                        ui.visuals().warn_fg_color
-                                    } else {
-                                        theme::BORDER
-                                    },
-                                ))
-                                .show(ui, |ui| {
-                                    ui.set_width((ui.available_width()).max(160.));
-                                    self.memory_options.ui(ui);
-                                });
-                        }
-                        #[cfg(target_os = "linux")]
-                        if self.source_kind == "firmware" {
-                            ui.add_space(6.);
-                            let imported = egui::Frame::new()
                                 .inner_margin(10)
                                 .corner_radius(5)
                                 .fill(theme::SURFACE)
                                 .stroke((1., theme::BORDER))
                                 .show(ui, |ui| {
                                     ui.set_width((ui.available_width()).max(160.));
-                                    self.firmware.ui(ui, self.source_path.trim())
-                                })
-                                .inner;
-                            if let Some((root, name)) = imported {
-                                self.source_kind = "directory".into();
-                                self.source_path = root;
-                                self.source_name = name;
-                                self.custom_techniques = true;
-                                self.source_picker.set_custom_mode();
-                                self.selected_techniques = self
-                                    .techniques
-                                    .iter()
-                                    .filter(|t| {
-                                        matches!(
-                                            t.id.as_str(),
-                                            "org.martyrdom.linux.openwrt"
-                                                | "org.martyrdom.linux.system"
-                                                | "org.martyrdom.linux.logs"
-                                        ) && t.supported_source_kinds.contains(&self.source_kind)
-                                    })
-                                    .map(|t| t.id.clone())
-                                    .collect();
-                                ctx.request_repaint();
-                            }
-                            return;
-                        }
+                                    this.source_picker.show_presets(
+                                        ui,
+                                        &this.source_kind,
+                                        &this.techniques,
+                                        &mut this.custom_techniques,
+                                        &mut this.selected_techniques,
+                                    );
+                                    if this.custom_techniques {
+                                        technique_selection::review(
+                                            ui,
+                                            &this.techniques,
+                                            &this.source_kind,
+                                            &mut this.selected_techniques,
+                                        );
+                                    }
+                                });
+                        };
 
-                        ui.add_space(8.);
-                        self.source_picker.show_presets(
-                            ui,
-                            &self.source_kind,
-                            &self.techniques,
-                            &mut self.custom_techniques,
-                            &mut self.selected_techniques,
-                        );
-                        if self.custom_techniques {
-                            technique_selection::review(
-                                ui,
-                                &self.techniques,
-                                &self.source_kind,
-                                &mut self.selected_techniques,
-                            );
+                        if split_two_col {
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = col_gap;
+                                ui.vertical(|ui| {
+                                    ui.set_width(left_w);
+                                    render_evidence_and_options(self, ui);
+                                });
+                                ui.vertical(|ui| {
+                                    ui.set_width(right_w);
+                                    render_analysis_scope(self, ui);
+                                });
+                            });
+                        } else {
+                            render_evidence_and_options(self, ui);
+                            if self.source_kind != "firmware" {
+                                ui.add_space(8.);
+                                render_analysis_scope(self, ui);
+                            }
                         }
                     });
 

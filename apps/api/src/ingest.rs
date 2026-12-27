@@ -17355,6 +17355,9 @@ impl IngestService {
         technique.run.completed_at = technique.job.completed_at.clone();
         let _ = self.control.clear_completed_inputs(&technique.run.id);
         self.persist_technique(technique);
+        if let Some(parent_id) = technique.job.parent_job_id.as_deref() {
+            let _ = self.control.refresh_parent_job_progress(parent_id);
+        }
         if technique.run.status == "complete" {
             let _ = self.analytics.prune_superseded_runs_for_techniques(
                 &technique.run.case_id,

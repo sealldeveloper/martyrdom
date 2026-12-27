@@ -274,6 +274,7 @@ pub trait ControlStore: Send + Sync {
     /// Advances `elapsed_ms` monotonically for a currently running job without
     /// modifying status, phase, processed counts, or messages.
     fn update_job_elapsed(&self, job_id: &str, elapsed_ms: u64) -> AppResult<()>;
+    fn refresh_parent_job_progress(&self, parent_job_id: &str) -> AppResult<()>;
     /// Applies a file-batch receipt, advances job progress, and creates the
     /// durable batch event in one SQLite transaction.
     fn apply_file_batch_receipt(
@@ -1341,9 +1342,38 @@ impl ControlStore for SqliteControlStore {
     fn update_job_elapsed(&self, job_id: &str, elapsed_ms: u64) -> AppResult<()> {
         self.with_connection(|connection| {
             let mut statement = connection.prepare_cached(
-                "UPDATE jobs SET elapsed_ms = MAX(elapsed_ms, ?2) WHERE id = ?1 AND status = 'running'",
+                "UPDATE jobs
+                 SET elapsed_ms = MAX(elapsed_ms, ?2),
+                     processed = CASE
+                         WHEN EXISTS(SELECT 1 FROM jobs c WHERE c.parent_job_id = jobs.id)
+                         THEN MAX(
+                             processed,
+                             (SELECT COUNT(*) FROM jobs c
+                               WHERE c.parent_job_id = jobs.id
+                                 AND c.status IN ('complete', 'skipped', 'failed', 'cancelled'))
+                         )
+                         ELSE processed
+                     END
+                 WHERE id = ?1 AND status = 'running'",
             )?;
             statement.execute(params![job_id, elapsed_ms as i64])?;
+            Ok(())
+        })
+    }
+
+    fn refresh_parent_job_progress(&self, parent_job_id: &str) -> AppResult<()> {
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "UPDATE jobs
+                 SET processed = MAX(
+                     processed,
+                     (SELECT COUNT(*) FROM jobs c
+                       WHERE c.parent_job_id = jobs.id
+                         AND c.status IN ('complete', 'skipped', 'failed', 'cancelled'))
+                 )
+                 WHERE id = ?1 AND status = 'running'",
+            )?;
+            statement.execute(params![parent_job_id])?;
             Ok(())
         })
     }

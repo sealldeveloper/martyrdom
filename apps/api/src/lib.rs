@@ -62,3 +62,18 @@ pub use native::{
     NativeService, OptionalToolsDiagnostics, RuntimeDiagnostics,
 };
 pub use state::AppState;
+
+/// Bounded zlib decompression helper shared with native desktop document previews.
+pub fn inflate_zlib(data: &[u8], max_bytes: usize) -> std::result::Result<Vec<u8>, String> {
+    use std::io::Read;
+    let dec = flate2::read::ZlibDecoder::new(data);
+    let mut out = Vec::new();
+    let cap = max_bytes.saturating_add(1) as u64;
+    dec.take(cap)
+        .read_to_end(&mut out)
+        .map_err(|e| format!("zlib inflate failed: {e}"))?;
+    if out.len() > max_bytes {
+        out.truncate(max_bytes);
+    }
+    Ok(out)
+}

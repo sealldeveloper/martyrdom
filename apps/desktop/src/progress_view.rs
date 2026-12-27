@@ -152,6 +152,10 @@ impl StageBreakdown {
         }
     }
 
+    fn done(self) -> u64 {
+        self.finished + self.skipped + self.failed + self.cancelled
+    }
+
     fn total(self) -> u64 {
         self.waiting
             + self.failed
@@ -696,24 +700,34 @@ fn job_eta_seconds_with_elapsed(
     live_elapsed_ms: Option<u64>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Option<u64> {
+    job_eta_seconds_with_stages(job, StageBreakdown::default(), live_elapsed_ms, now)
+}
+
+fn job_eta_seconds_with_stages(
+    job: &JobRecord,
+    stages: StageBreakdown,
+    live_elapsed_ms: Option<u64>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<u64> {
     if job.status != "running" || is_waiting_job(job) {
         return None;
     }
-    let total = job.total.filter(|&t| t > 0)?;
-    if job.processed == 0 || job.processed >= total {
+    let (processed, total) = effective_job_counts(job, stages);
+    let total = total.filter(|&t| t > 0)?;
+    if processed == 0 || processed >= total {
         return None;
     }
     // Avoid wild ETA extrapolations from the first 1-3 items when hundreds/thousands
     // remain (especially right after a priority bucket starts feeding a technique).
-    if total > 16 && job.processed < 4 {
+    if total > 16 && processed < 4 {
         return None;
     }
-    let remaining = total - job.processed;
+    let remaining = total - processed;
     let active_ms = live_elapsed_ms.unwrap_or(job.elapsed_ms);
     if active_ms >= 1_000 {
         let eta_ms = (u128::from(active_ms) * u128::from(remaining)
-            + u128::from(job.processed) / 2)
-            / u128::from(job.processed);
+            + u128::from(processed) / 2)
+            / u128::from(processed);
         let eta_secs = (eta_ms + 500) / 1_000;
         return Some(u64::try_from(eta_secs.max(1)).unwrap_or(u64::MAX));
     }
@@ -721,9 +735,23 @@ fn job_eta_seconds_with_elapsed(
     if elapsed < 2 {
         return None;
     }
-    let eta = (u128::from(elapsed) * u128::from(remaining) + u128::from(job.processed) / 2)
-        / u128::from(job.processed);
+    let eta = (u128::from(elapsed) * u128::from(remaining) + u128::from(processed) / 2)
+        / u128::from(processed);
     Some(u64::try_from(eta.max(1)).unwrap_or(u64::MAX))
+}
+
+fn effective_job_counts(job: &JobRecord, stages: StageBreakdown) -> (u64, Option<u64>) {
+    let stage_total = stages.total();
+    if stage_total > 0 && job.phase != "extracting-image" {
+        let total = job
+            .total
+            .filter(|&n| n > 0)
+            .map(|n| n.max(stage_total))
+            .or(Some(stage_total));
+        let processed = job.processed.max(stages.done());
+        return (processed, total);
+    }
+    (job.processed, job.total)
 }
 
 fn waiting_display_message(job: &JobRecord) -> Cow<'_, str> {
@@ -748,6 +776,10 @@ fn waiting_display_message(job: &JobRecord) -> Cow<'_, str> {
 }
 
 fn job_progress_display(job: &JobRecord) -> (f32, String) {
+    job_progress_display_with_stages(job, StageBreakdown::default())
+}
+
+fn job_progress_display_with_stages(job: &JobRecord, stages: StageBreakdown) -> (f32, String) {
     if job.phase == "extracting-image"
         && let Some(total) = job.total.filter(|&n| n > 0)
     {
@@ -763,7 +795,8 @@ fn job_progress_display(job: &JobRecord) -> (f32, String) {
             ),
         );
     }
-    if job.total.is_none() && job.processed == 0 && matches!(job.status.as_str(), "queued" | "running") {
+    let (processed, total) = effective_job_counts(job, stages);
+    if total.is_none() && processed == 0 && matches!(job.status.as_str(), "queued" | "running") {
         let label = match job.phase.as_str() {
             "preparing-image" => "preparing",
             "extracting-image" => "extracting",
@@ -774,7 +807,7 @@ fn job_progress_display(job: &JobRecord) -> (f32, String) {
         };
         return (0., label.to_owned());
     }
-    progress_counts(job.processed, job.total)
+    progress_counts(processed, total)
 }
 
 fn format_duration_ms(ms: u64) -> String {
@@ -1113,9 +1146,12 @@ impl ProgressView {
                             ui.ctx().request_repaint_after(Duration::from_secs(1));
                         }
                         let timer_text = if is_live {
-                            if let Some(eta) =
-                                job_eta_seconds_with_elapsed(current, current_live_ms, now_utc)
-                            {
+                            if let Some(eta) = job_eta_seconds_with_stages(
+                                current,
+                                current_stages,
+                                current_live_ms,
+                                now_utc,
+                            ) {
                                 format!(
                                     "Elapsed {elapsed} · ETA {}",
                                     format_elapsed_seconds(eta)
@@ -1143,8 +1179,10 @@ impl ProgressView {
                                 ui.label(name);
                             });
                     }
-                    let total = current.total.filter(|&n| n > 0);
-                    let (fraction, text) = job_progress_display(current);
+                    let (_, eff_total) = effective_job_counts(current, current_stages);
+                    let total = eff_total.filter(|&n| n > 0);
+                    let (fraction, text) =
+                        job_progress_display_with_stages(current, current_stages);
                     if total.is_none() && active > 0 {
                         ui.spinner();
                     }
@@ -1336,7 +1374,8 @@ impl ProgressView {
                                 }
                                 if self.history || visible > 1 || show_details {
                                     ui.label(display_status(&job.status, &job.phase));
-                                    let (frac, text) = job_progress_display(job);
+                                    let (frac, text) =
+                                        job_progress_display_with_stages(job, stages);
                                     if stages.total() > 0 {
                                         segmented_progress_bar(
                                             ui,
@@ -1374,8 +1413,9 @@ impl ProgressView {
                                                 .color(super::theme::SECONDARY),
                                         );
                                         if is_live
-                                            && let Some(eta) = job_eta_seconds_with_elapsed(
+                                            && let Some(eta) = job_eta_seconds_with_stages(
                                                 job,
+                                                stages,
                                                 Some(ms),
                                                 now_utc,
                                             )
@@ -1388,7 +1428,12 @@ impl ProgressView {
                                     } else if let Some(secs) = job_elapsed_seconds(job, now_utc) {
                                         let elapsed = format_elapsed_seconds(secs);
                                         let label = if is_live {
-                                            if let Some(eta) = job_eta_seconds(job, now_utc) {
+                                            if let Some(eta) = job_eta_seconds_with_stages(
+                                                job,
+                                                stages,
+                                                None,
+                                                now_utc,
+                                            ) {
                                                 format!(
                                                     "Elapsed {elapsed} · ETA {}",
                                                     format_elapsed_seconds(eta)
@@ -3303,6 +3348,29 @@ mod tests {
         let full = compute_stage_segment_rects(complete, bar);
         assert_eq!(full.len(), 5);
         assert!((full.last().unwrap().3.max.x - bar.max.x).abs() < 0.01);
+    }
+
+    #[test]
+    fn parent_progress_counts_advance_from_child_stage_breakdown() {
+        let mut parent = fixture().jobs[0].clone();
+        parent.id = "p1".into();
+        parent.data_source_id = "s1".into();
+        parent.status = "running".into();
+        parent.phase = "techniques".into();
+        parent.processed = 0;
+        parent.total = Some(200);
+        let stages = StageBreakdown {
+            waiting: 2,
+            failed: 1,
+            skipped: 30,
+            cancelled: 1,
+            running: 4,
+            finished: 20,
+            queued: 142,
+        };
+        let (frac, text) = job_progress_display_with_stages(&parent, stages);
+        assert_eq!(text, "52 / 200   ·   26%");
+        assert!((frac - 0.26).abs() < 0.001);
     }
 
     #[test]
