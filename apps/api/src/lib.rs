@@ -2,6 +2,7 @@ mod ad1;
 pub mod analytics;
 #[cfg(feature = "http")]
 pub mod api;
+pub(crate) mod archive_image;
 pub(crate) mod artifact_secrets;
 pub(crate) mod bitlocker;
 mod commands;

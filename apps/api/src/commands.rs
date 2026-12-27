@@ -6,7 +6,9 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -457,6 +459,227 @@ pub(crate) fn create_configured_source(
     input: CreateDataSource,
     config: Option<serde_json::Value>,
 ) -> AppResult<DataSourceRecord> {
+    admit_source_inner(state, case_id, input, config, false)
+}
+
+/// Opens an indexed archive or disk-image file (from a directory or disk-image
+/// source) as an in-case catalog-only `disk-image` source so the examiner can
+/// immediately browse its contents in Source Explorer without manually
+/// extracting and re-adding files. Reuses an existing active source if already
+/// opened.
+pub(crate) fn open_nested_source_command(
+    state: &AppState,
+    case_id: &str,
+    file_id: &str,
+) -> AppResult<DataSourceRecord> {
+    let case = state
+        .control
+        .get_case(case_id)?
+        .ok_or_else(|| AppError::NotFound("case".into()))?;
+    if case.status != "open" {
+        return Err(AppError::Conflict(
+            "case is closed; reopen it before exploring archives".into(),
+        ));
+    }
+    if state.deletion.pending(case_id, None)? {
+        return Err(AppError::Conflict(
+            "deletion cleanup remains pending; retry after resolving cleanup".into(),
+        ));
+    }
+    let file = state
+        .analytics
+        .get_file(case_id, file_id)?
+        .ok_or_else(|| AppError::NotFound("file".into()))?;
+    if file.kind != "file" || file.allocation != "allocated" {
+        return Err(AppError::BadRequest(
+            "only allocated regular archive or disk-image files can be explored".into(),
+        ));
+    }
+    if image_type_for_path(Path::new(&file.name)).is_none() {
+        return Err(AppError::BadRequest(format!(
+            "'{}' is not a supported archive or disk-image format",
+            file.name
+        )));
+    }
+    let parent = state
+        .control
+        .get_source(case_id, &file.data_source_id)?
+        .ok_or_else(|| AppError::NotFound("data source".into()))?;
+    if parent.status == "detached" {
+        return Err(AppError::Conflict(
+            "portable source has no original evidence bytes".into(),
+        ));
+    }
+
+    let (target_path, allow_nested_workspace) = match parent.kind.as_str() {
+        "directory" => {
+            let root = martyrdom_evidence::EvidenceRoot::open(
+                &parent.canonical_path,
+                martyrdom_evidence::RootOptions::default(),
+            )
+            .map_err(|e| AppError::BadRequest(format!("parent directory unavailable: {e}")))?;
+            let _ = root
+                .open_file(Path::new(&file.path))
+                .map_err(|e| AppError::BadRequest(format!("archive file unavailable: {e}")))?;
+            let joined = Path::new(&parent.canonical_path).join(&file.path);
+            let canonical = joined.canonicalize().map_err(|e| {
+                AppError::BadRequest(format!("could not canonicalize nested archive: {e}"))
+            })?;
+            (canonical, false)
+        }
+        "disk-image" => {
+            let expected_size = file.size.ok_or_else(|| {
+                AppError::BadRequest("nested archive has no indexed size".into())
+            })?;
+            if expected_size == 0 {
+                return Err(AppError::BadRequest("nested archive is empty".into()));
+            }
+            if expected_size > 16 * 1024 * 1024 * 1024 {
+                return Err(AppError::PayloadTooLarge(
+                    "nested archive exceeds 16 GiB staging limit".into(),
+                ));
+            }
+            let safe_id: String = file
+                .id
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            let safe_name: String = file
+                .name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let safe_name = safe_name.trim();
+            if safe_name.is_empty() || matches!(safe_name, "." | "..") {
+                return Err(AppError::BadRequest("unsafe nested archive filename".into()));
+            }
+            let nested_dir = state
+                .config
+                .data_dir
+                .join("cases")
+                .join(case_id)
+                .join("sources")
+                .join(&parent.id)
+                .join("nested")
+                .join(&safe_id);
+            fs::create_dir_all(&nested_dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&nested_dir, fs::Permissions::from_mode(0o700));
+            }
+            let dest = nested_dir.join(safe_name);
+            let reuse = fs::symlink_metadata(&dest)
+                .map(|m| !m.file_type().is_symlink() && m.is_file() && m.len() == expected_size)
+                .unwrap_or(false);
+            if !reuse {
+                use std::io::Write;
+                let part = nested_dir.join(format!("{safe_name}.part"));
+                let _ = fs::remove_file(&part);
+                let mut opts = fs::OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.mode(0o600)
+                        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+                }
+                let mut out = opts.open(&part)?;
+                let mut offset = 0u64;
+                let chunk_size = 1024 * 1024u64;
+                let write_res = (|| -> AppResult<()> {
+                    while offset < expected_size {
+                        let len = (expected_size - offset).min(chunk_size);
+                        let outcome = crate::content::read_content(
+                            Arc::clone(&state.analytics),
+                            Arc::clone(&state.control),
+                            Arc::clone(&state.image_content),
+                            &state.config.data_dir,
+                            case_id,
+                            file_id,
+                            crate::content::ContentRequest {
+                                range: None,
+                                offset: Some(offset),
+                                length: Some(len),
+                            },
+                            4 * 1024 * 1024,
+                            state.config.evidence_no_atime,
+                        )?;
+                        match outcome {
+                            crate::content::ContentOutcome::Data(slice) => {
+                                if slice.bytes.is_empty() {
+                                    return Err(AppError::Conflict(
+                                        "truncated read while staging nested archive".into(),
+                                    ));
+                                }
+                                out.write_all(&slice.bytes)?;
+                                offset = offset.saturating_add(slice.bytes.len() as u64);
+                            }
+                            _ => {
+                                return Err(AppError::Conflict(
+                                    "unexpected empty read while staging nested archive".into(),
+                                ));
+                            }
+                        }
+                    }
+                    out.flush()?;
+                    out.sync_all()?;
+                    Ok(())
+                })();
+                if let Err(err) = write_res {
+                    let _ = fs::remove_file(&part);
+                    return Err(err);
+                }
+                fs::rename(&part, &dest)?;
+            }
+            let canonical = dest.canonicalize()?;
+            (canonical, true)
+        }
+        other => {
+            return Err(AppError::BadRequest(format!(
+                "exploring nested files is not supported for source kind '{other}'"
+            )));
+        }
+    };
+
+    let canonical_str = target_path.display().to_string();
+    let existing = state.control.list_sources(case_id)?;
+    if let Some(found) = existing.into_iter().find(|s| {
+        s.kind == "disk-image"
+            && s.canonical_path == canonical_str
+            && !matches!(s.status.as_str(), "failed" | "detached")
+    }) {
+        return Ok(found);
+    }
+
+    admit_source_inner(
+        state,
+        case_id,
+        CreateDataSource {
+            name: Some(format!("{} ({})", file.name, parent.name)),
+            path: canonical_str,
+            kind: "disk-image".into(),
+            technique_ids: Some(Vec::new()),
+            bitlocker_unlock: None,
+        },
+        None,
+        allow_nested_workspace,
+    )
+}
+
+fn admit_source_inner(
+    state: &AppState,
+    case_id: &str,
+    input: CreateDataSource,
+    config: Option<serde_json::Value>,
+    allow_nested_workspace: bool,
+) -> AppResult<DataSourceRecord> {
     let case = state
         .control
         .get_case(case_id)?
@@ -513,7 +736,9 @@ pub(crate) fn create_configured_source(
             "unsupported data-source kind '{kind}'"
         ))),
     }?;
-    validate_source_workspace_separation(&state.config, &canonical)?;
+    if !allow_nested_workspace {
+        validate_source_workspace_separation(&state.config, &canonical)?;
+    }
     let timestamp = now();
     let name = input
         .name

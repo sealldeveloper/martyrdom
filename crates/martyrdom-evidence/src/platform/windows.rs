@@ -641,7 +641,11 @@ fn absolute_root_path(path: &Path) -> Result<(PathBuf, u8, Vec<OsString>), Evide
     let mut parts = absolute.components();
     let drive = match parts.next() {
         Some(Component::Prefix(prefix)) => match prefix.kind() {
-            Prefix::Disk(letter) if letter.is_ascii_alphabetic() => letter.to_ascii_uppercase(),
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)
+                if letter.is_ascii_alphabetic() =>
+            {
+                letter.to_ascii_uppercase()
+            }
             _ => return Err(EvidenceError::InvalidRelativePath),
         },
         _ => return Err(EvidenceError::InvalidRelativePath),

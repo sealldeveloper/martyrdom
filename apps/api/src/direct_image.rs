@@ -417,7 +417,7 @@ impl VmdkSparseImage {
                 self.file
                     .read_exact_at(u64::from(gt_sector) * 512 + gt_idx * 4, &mut gte_raw)?;
                 let grain_sector = u32::from_le_bytes(gte_raw);
-                if grain_sector == 0 {
+                if grain_sector == 0 || grain_sector == 1 {
                     buf[..take].fill(0);
                 } else if !self.compressed {
                     self.file.read_exact_at(
@@ -440,9 +440,14 @@ impl VmdkSparseImage {
                     self.file.read_exact_at(marker_off + 12, &mut comp)?;
                     grain_buf.fill(0);
                     let mut dec = ZlibDecoder::new(&comp[..]);
-                    let n = dec.read(&mut grain_buf)?;
-                    if n < in_grain + take {
-                        grain_buf[n..].fill(0);
+                    let mut filled = 0usize;
+                    while filled < grain_buf.len() {
+                        match dec.read(&mut grain_buf[filled..]) {
+                            Ok(0) => break,
+                            Ok(n) => filled += n,
+                            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                            Err(e) => return Err(e),
+                        }
                     }
                     buf[..take].copy_from_slice(&grain_buf[in_grain..in_grain + take]);
                 }
@@ -1347,12 +1352,12 @@ impl DirectNtfsVolume {
                     None => attr.name.is_empty(),
                 }
             {
-                if attr.flags & NTFS_FLAG_COMPRESSED != 0 {
-                    return Err(ResolveFailure::CompressedUnsupported);
-                }
                 if !attr.non_resident {
                     let data = attr.resident_data.ok_or(ResolveFailure::NotFound)?.to_vec();
                     return Ok(NtfsDataSource::Resident(data));
+                }
+                if attr.flags & NTFS_FLAG_COMPRESSED != 0 {
+                    return Err(ResolveFailure::CompressedUnsupported);
                 }
                 let total_clusters = attr.allocated_size.div_ceil(self.cluster_size);
                 let covers_all = attr.lowest_vcn == 0
@@ -1433,12 +1438,12 @@ impl DirectNtfsVolume {
                         && (!a.non_resident || a.lowest_vcn == entry.starting_vcn)
                 })
                 .ok_or(ResolveFailure::NotFound)?;
-            if attr.flags & NTFS_FLAG_COMPRESSED != 0 {
-                return Err(ResolveFailure::CompressedUnsupported);
-            }
             if !attr.non_resident {
                 let data = attr.resident_data.ok_or(ResolveFailure::NotFound)?.to_vec();
                 return Ok(NtfsDataSource::Resident(data));
+            }
+            if attr.flags & NTFS_FLAG_COMPRESSED != 0 {
+                return Err(ResolveFailure::CompressedUnsupported);
             }
             if attr.lowest_vcn != expected_vcn {
                 return Err(ResolveFailure::NotFound);
@@ -1812,14 +1817,13 @@ impl DirectNtfsVolume {
                 if attr.flags & NTFS_FLAG_ENCRYPTED != 0 {
                     return Err(ResolveFailure::Encrypted);
                 }
-                let is_compressed = attr.flags & NTFS_FLAG_COMPRESSED != 0;
                 if !attr.non_resident {
-                    if is_compressed {
-                        return Err(ResolveFailure::CompressedUnsupported);
-                    }
+                    // Resident NTFS attributes are never LZNT1-compressed even
+                    // when the stream inherits `NTFS_FLAG_COMPRESSED`.
                     let data = attr.resident_data.ok_or(ResolveFailure::NotFound)?.to_vec();
                     return Ok((NtfsDataSource::Resident(data), false));
                 }
+                let is_compressed = attr.flags & NTFS_FLAG_COMPRESSED != 0;
                 // If highest_vcn covers the full allocated size and lowest_vcn == 0,
                 // this single inline attribute has all runs (99.9% of files).
                 let total_clusters = attr.allocated_size.div_ceil(self.cluster_size);
@@ -1957,14 +1961,11 @@ impl DirectNtfsVolume {
             if attr.flags & NTFS_FLAG_ENCRYPTED != 0 {
                 return Err(ResolveFailure::Encrypted);
             }
-            let extent_compressed = attr.flags & NTFS_FLAG_COMPRESSED != 0;
             if !attr.non_resident {
-                if extent_compressed {
-                    return Err(ResolveFailure::CompressedUnsupported);
-                }
                 let data = attr.resident_data.ok_or(ResolveFailure::NotFound)?.to_vec();
                 return Ok((NtfsDataSource::Resident(data), true));
             }
+            let extent_compressed = attr.flags & NTFS_FLAG_COMPRESSED != 0;
             if attr.lowest_vcn != expected_vcn {
                 return Err(ResolveFailure::NotFound);
             }
@@ -2014,11 +2015,14 @@ impl DirectNtfsVolume {
     }
 
     fn read_attribute_bytes(&self, image: &DiskImageBackend, attr: &NtfsAttr<'_>) -> Option<Vec<u8>> {
-        if attr.flags & (NTFS_FLAG_COMPRESSED | NTFS_FLAG_ENCRYPTED) != 0 {
+        if attr.flags & NTFS_FLAG_ENCRYPTED != 0 {
             return None;
         }
         if !attr.non_resident {
             return Some(attr.resident_data?.to_vec());
+        }
+        if attr.flags & NTFS_FLAG_COMPRESSED != 0 {
+            return None;
         }
         // Guard against absurdly huge attribute lists (> 4 MiB).
         if attr.real_size > 4 * 1024 * 1024 {

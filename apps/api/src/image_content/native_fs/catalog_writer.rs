@@ -23,6 +23,7 @@ pub(crate) const FS_TYPE_EXT3: i64 = 0x0100;
 pub(crate) const FS_TYPE_EXFAT: i64 = 0x0400;
 pub(crate) const FS_TYPE_ISO9660: i64 = 0x0800;
 pub(crate) const FS_TYPE_EXT4: i64 = 0x2000;
+pub(crate) const FS_TYPE_BTRFS: i64 = 0x4000;
 
 /// TSK `tsk_files.type` constants.
 pub(crate) const FILE_DB_TYPE_FS: i64 = 0;

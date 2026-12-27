@@ -77,6 +77,19 @@ pub fn validate_disk_image(path: &Path) -> AppResult<DiskImageSpec> {
                 None
             }
         }
+    } else if is_archive(&canonical) {
+        let (kind, layout) = crate::archive_image::validate_archive(&canonical)?;
+        match layout {
+            crate::archive_image::ArchiveLayout::Logical => {
+                format = kind.format_label();
+                None
+            }
+            crate::archive_image::ArchiveLayout::WrappedDiskImage(_) => {
+                format = kind.wrapped_label();
+                requires_zip_extraction = true;
+                None
+            }
+        }
     } else {
         validate_container_compatibility(&canonical, &extension)?
     };
@@ -102,6 +115,9 @@ pub fn validate_disk_image(path: &Path) -> AppResult<DiskImageSpec> {
 }
 
 pub fn image_type_for_path(path: &Path) -> Option<&'static str> {
+    if let Some(kind) = crate::archive_image::ArchiveKind::from_path(path) {
+        return Some(kind.format_label());
+    }
     extension_lower(path)
         .as_deref()
         .and_then(classify_extension)
@@ -109,7 +125,7 @@ pub fn image_type_for_path(path: &Path) -> Option<&'static str> {
 }
 
 pub fn supported_image_extensions() -> &'static str {
-    ".img, .dd, .raw, split .001, .iso, .ad1, .zip, .E01/.Ex01, .aff/.afd/.afm, standalone supported streamOptimized/flat .vmdk, or fixed/raw-compatible .vhd"
+    ".img, .dd, .raw, .ntfs, split .001, .iso, .ad1, .zip, .7z, .ova, .tar, .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz, .tar.zst/.tzst, .rar, .gz/.bz2/.xz/.zst, .E01/.Ex01, .aff/.afd/.afm, standalone supported streamOptimized/flat .vmdk, or fixed/dynamic .vhd"
 }
 
 /// Resolve a Sleuth Kit CLI executable (`tsk_loaddb`, `icat`, `fls`, `istat`,
@@ -314,12 +330,19 @@ pub(crate) fn is_zip(path: &Path) -> bool {
     extension_lower(path).as_deref() == Some("zip")
 }
 
+pub(crate) fn is_archive(path: &Path) -> bool {
+    crate::archive_image::ArchiveKind::from_path(path).is_some()
+}
+
 pub(crate) fn is_logical_container(path: &Path) -> bool {
-    is_ad1(path) || is_zip(path)
+    is_ad1(path) || is_zip(path) || is_archive(path)
 }
 
 pub(crate) fn is_supported_inner_disk_extension(extension: &str) -> bool {
-    extension != "zip" && classify_extension(extension).is_some()
+    !matches!(
+        extension,
+        "zip" | "7z" | "rar" | "ova" | "tar" | "tgz" | "tbz2" | "tbz" | "txz" | "tzst" | "gz" | "bz2" | "xz" | "zst"
+    ) && classify_extension(extension).is_some()
 }
 
 pub(crate) fn is_ewf_extension(extension: &str) -> bool {
@@ -342,9 +365,22 @@ fn extension_lower(path: &Path) -> Option<String> {
 fn classify_extension(extension: &str) -> Option<(&'static str, bool)> {
     match extension {
         "img" | "dd" | "raw" => Some(("Raw image", false)),
+        "ntfs" => Some(("NTFS image", false)),
         "iso" => Some(("ISO image", false)),
         "ad1" => Some(("AD1 logical image", false)),
         "zip" => Some(("ZIP logical image", false)),
+        "7z" => Some(("7-Zip archive", false)),
+        "rar" => Some(("RAR archive", false)),
+        "ova" => Some(("OVA virtual appliance", false)),
+        "tar" => Some(("TAR archive", false)),
+        "tgz" => Some(("TAR.GZ archive", false)),
+        "tbz2" | "tbz" => Some(("TAR.BZ2 archive", false)),
+        "txz" => Some(("TAR.XZ archive", false)),
+        "tzst" => Some(("TAR.ZST archive", false)),
+        "gz" => Some(("GZIP compressed image", false)),
+        "bz2" => Some(("BZIP2 compressed image", false)),
+        "xz" => Some(("XZ compressed image", false)),
+        "zst" => Some(("ZSTD compressed image", false)),
         "aff" => Some(("AFF image", false)),
         "afd" => Some(("AFF segmented image", false)),
         "afm" => Some(("AFF metadata image", false)),
@@ -352,7 +388,7 @@ fn classify_extension(extension: &str) -> Option<(&'static str, bool)> {
             "VMware disk candidate (representation required for sparse)",
             false,
         )),
-        "vhd" => Some(("Fixed/raw-compatible virtual hard disk", false)),
+        "vhd" => Some(("Virtual hard disk (VHD)", false)),
         value if ewf_segment_number(value).is_some() => Some(("Expert Witness image", true)),
         value if raw_segment_number(value).is_some() => Some(("Split raw image", true)),
         _ => None,
@@ -374,10 +410,32 @@ fn validate_container_compatibility(
                 file.read_exact(&mut footer)?;
                 if &footer[..8] == b"conectix" {
                     let data_offset = u64::from_be_bytes(footer[16..24].try_into().unwrap());
-                    if data_offset != u64::MAX {
+                    let disk_type = u32::from_be_bytes(footer[60..64].try_into().unwrap());
+                    if disk_type == 3 && data_offset != u64::MAX {
+                        if data_offset.checked_add(1024).is_none_or(|e| e > metadata.len()) {
+                            return Err(AppError::BadRequest(
+                                "dynamic VHD header offset is outside the image bounds".into(),
+                            ));
+                        }
+                        file.seek(SeekFrom::Start(data_offset))?;
+                        let mut magic = [0_u8; 8];
+                        file.read_exact(&mut magic)?;
+                        if &magic != b"cxsparse" {
+                            return Err(AppError::BadRequest(
+                                "dynamic VHD is missing a valid cxsparse header".into(),
+                            ));
+                        }
+                        return Ok(Some("vhd"));
+                    }
+                    if disk_type == 4 {
                         return Err(AppError::BadRequest(
-                            "dynamic or differencing VHD containers require a native image adapter; this TSK boundary accepts only fixed/raw-compatible VHD files".into(),
+                            "differencing VHD parent chains are not supported".into(),
                         ));
+                    }
+                    if data_offset != u64::MAX && disk_type != 2 {
+                        return Err(AppError::BadRequest(format!(
+                            "unsupported VHD disk type ({disk_type})"
+                        )));
                     }
                 }
             }
@@ -396,26 +454,29 @@ fn validate_container_compatibility(
             let read = options.open(path)?.read(&mut prefix)?;
             if prefix[..read].starts_with(b"KDMV") {
                 let size = fs::metadata(path)?.len();
+                if read < 512 || size < 1024 {
+                    return Err(AppError::BadRequest(
+                        "unsupported or truncated sparse VMDK container".into(),
+                    ));
+                }
                 let version = u32::from_le_bytes(prefix[4..8].try_into().unwrap());
-                let flags = u32::from_le_bytes(prefix[8..12].try_into().unwrap());
                 let sectors = u64::from_le_bytes(prefix[12..20].try_into().unwrap());
+                let grain_size = u64::from_le_bytes(prefix[20..28].try_into().unwrap());
                 let compression = u16::from_le_bytes(prefix[77..79].try_into().unwrap());
-                if !cfg!(target_os = "linux")
-                    || read != 512
-                    || size > 8 * 1024 * 1024 * 1024
-                    || version != 3
-                    || flags != 0x30001
-                    || compression != 1
+                if version == 0
+                    || version > 3
+                    || compression > 1
+                    || grain_size == 0
                     || sectors == 0
-                    || sectors > 128 * 1024 * 1024 * 1024 / 512
+                    || sectors > 512 * 1024 * 1024 * 1024 / 512
                 {
                     return Err(AppError::BadRequest(
                         "unsupported or oversized sparse VMDK dialect".into(),
                     ));
                 }
-                // Full bounded embedded-descriptor/refusal policy runs in the
-                // isolated bridge BEFORE any converter sees a staged copy.
-                return Ok(None);
+                // Pure-Rust `VmdkSparseImage` reads monolithic and streamOptimized
+                // KDMV images directly across all platforms without conversion.
+                return Ok(Some("vmdk"));
             }
             if prefix[..read]
                 .windows(b"# Disk DescriptorFile".len())
@@ -558,6 +619,20 @@ mod tests {
     }
 
     #[test]
+    fn accepts_ntfs_disk_image_extension() {
+        let temp = tempdir().unwrap();
+        let lower = temp.path().join("challenge.ntfs");
+        fs::write(&lower, vec![0_u8; 4096]).unwrap();
+        let spec = validate_disk_image(&lower).unwrap();
+        assert_eq!(spec.format, "NTFS image");
+        assert_eq!(spec.segments, vec![lower.canonicalize().unwrap()]);
+        assert_eq!(spec.tsk_image_type, None);
+        assert!(!spec.requires_representation);
+        assert!(!spec.requires_zip_extraction);
+        assert_eq!(image_type_for_path(Path::new("VOLUME.NTFS")), Some("NTFS image"));
+    }
+
+    #[test]
     fn rejects_unknown_or_incomplete_images() {
         let temp = tempdir().unwrap();
         fs::write(temp.path().join("evidence.zip"), b"not an image").unwrap();
@@ -569,21 +644,34 @@ mod tests {
     }
 
     #[test]
-    fn accepts_fixed_vhd_as_explicit_raw_and_rejects_dynamic_vhd() {
+    fn accepts_fixed_and_dynamic_vhd_and_rejects_differencing_vhd() {
         let temp = tempdir().unwrap();
         let fixed = temp.path().join("fixed.vhd");
         let mut bytes = vec![0_u8; 1_024];
         bytes[512..520].copy_from_slice(b"conectix");
         bytes[528..536].copy_from_slice(&u64::MAX.to_be_bytes());
+        bytes[572..576].copy_from_slice(&2_u32.to_be_bytes());
         fs::write(&fixed, &bytes).unwrap();
         let spec = validate_disk_image(&fixed).unwrap();
         assert_eq!(spec.tsk_image_type, Some("raw"));
 
         let dynamic = temp.path().join("dynamic.vhd");
-        bytes[528..536].copy_from_slice(&512_u64.to_be_bytes());
-        fs::write(&dynamic, &bytes).unwrap();
-        let error = validate_disk_image(&dynamic).unwrap_err().to_string();
-        assert!(error.contains("dynamic or differencing VHD"));
+        let mut dyn_bytes = vec![0_u8; 2_048];
+        dyn_bytes[0..8].copy_from_slice(b"conectix");
+        dyn_bytes[512..520].copy_from_slice(b"cxsparse");
+        let ftr = dyn_bytes.len() - 512;
+        dyn_bytes[ftr..ftr + 8].copy_from_slice(b"conectix");
+        dyn_bytes[ftr + 16..ftr + 24].copy_from_slice(&512_u64.to_be_bytes());
+        dyn_bytes[ftr + 60..ftr + 64].copy_from_slice(&3_u32.to_be_bytes());
+        fs::write(&dynamic, &dyn_bytes).unwrap();
+        let dyn_spec = validate_disk_image(&dynamic).unwrap();
+        assert_eq!(dyn_spec.tsk_image_type, Some("vhd"));
+
+        let diff = temp.path().join("differencing.vhd");
+        dyn_bytes[ftr + 60..ftr + 64].copy_from_slice(&4_u32.to_be_bytes());
+        fs::write(&diff, &dyn_bytes).unwrap();
+        let error = validate_disk_image(&diff).unwrap_err().to_string();
+        assert!(error.contains("differencing VHD"));
     }
 
     #[test]

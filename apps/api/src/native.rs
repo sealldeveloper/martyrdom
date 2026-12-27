@@ -492,6 +492,18 @@ impl NativeCore {
         crate::commands::create_configured_source(&self.state, case_id, input, Some(config))
     }
 
+    pub fn open_nested_source(
+        &self,
+        case_id: &str,
+        file_id: &str,
+    ) -> AppResult<DataSourceRecord> {
+        let _admission = self
+            .runtime
+            .block_on(self.state.deletion.admission.clone().lock_owned());
+        let _runtime = self.runtime.enter();
+        crate::commands::open_nested_source_command(&self.state, case_id, file_id)
+    }
+
     /// Point-in-time verification only. Recheck after any external snapshot operation.
     pub fn verified_memory_path(
         &self,
@@ -791,6 +803,86 @@ impl NativeCore {
                     && f.kind == "file"
             })
             .ok_or_else(|| AppError::NotFound("linked file".into()))
+    }
+
+    /// Resolve the file *mentioned* inside an artifact (e.g. a path referenced
+    /// by an `$MFT` record, Linux `recently-used.xbel`, `.lnk`, or Prefetch
+    /// entry) against indexed files in the same data source.
+    pub fn artifact_mentioned_file(
+        &self,
+        case: &str,
+        source: &str,
+        id: &str,
+    ) -> AppResult<FileRecord> {
+        let _lease = self.index_read_lease(case, Some(source))?;
+        self.get_case(case)?;
+        let row = self
+            .state
+            .analytics
+            .get_artifact(case, id)?
+            .filter(|r| r.case_id == case && r.data_source_id == source && r.id == id)
+            .ok_or_else(|| AppError::NotFound("artifact".into()))?;
+
+        let candidates = extract_mentioned_paths(&row);
+        if candidates.is_empty() {
+            return Err(AppError::NotFound("mentioned file path on artifact".into()));
+        }
+
+        let mut best: Option<(i32, FileRecord)> = None;
+        let mut searched_basenames = std::collections::HashSet::new();
+        for cand in &candidates {
+            let norm = normalize_mentioned_path(cand);
+            if norm.is_empty() {
+                continue;
+            }
+            let Some(basename) = norm.rsplit('/').next().filter(|b| !b.is_empty()) else {
+                continue;
+            };
+            let base_lower = basename.to_ascii_lowercase();
+            if !searched_basenames.insert(base_lower.clone()) {
+                continue;
+            }
+            let page = self.state.analytics.list_files(
+                case,
+                &FileQuery {
+                    data_source_id: Some(source.to_owned()),
+                    search: Some(basename.to_owned()),
+                    limit: Some(100),
+                    ..FileQuery::default()
+                },
+            )?;
+            for file in page.items {
+                if file.kind != "file" {
+                    continue;
+                }
+                let f_norm = normalize_mentioned_path(&file.path);
+                let f_name_lower = file.name.to_ascii_lowercase();
+                let mut score = if f_norm == norm {
+                    1000i32
+                } else if f_norm.ends_with(&format!("/{norm}"))
+                    || norm.ends_with(&format!("/{f_norm}"))
+                {
+                    let segs = norm.matches('/').count().min(f_norm.matches('/').count()) as i32;
+                    500 + segs * 20
+                } else if f_name_lower == base_lower {
+                    150
+                } else {
+                    continue;
+                };
+                if row.file_id.as_deref() == Some(file.id.as_str()) {
+                    score -= 200;
+                }
+                if file.allocation == "allocated" {
+                    score += 10;
+                }
+                if best.as_ref().is_none_or(|(s, _)| score > *s) {
+                    best = Some((score, file));
+                }
+            }
+        }
+
+        best.map(|(_, file)| file)
+            .ok_or_else(|| AppError::NotFound("mentioned file in this source".into()))
     }
 
     pub fn list_artifacts(
@@ -1514,6 +1606,105 @@ fn validate_account_cursor(cursor: Option<&OpaqueCursor>) -> AppResult<()> {
             .map_err(|error| AppError::BadRequest(error.to_string()))?;
     }
     Ok(())
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex_str, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn normalize_mentioned_path(raw: &str) -> String {
+    let mut s = raw.trim().trim_matches('"').trim_matches('\'').to_owned();
+    if let Some(rest) = s
+        .strip_prefix("file://localhost/")
+        .or_else(|| s.strip_prefix("file:///"))
+        .or_else(|| s.strip_prefix("file://"))
+    {
+        s = percent_decode_utf8(rest);
+    }
+    s = s.replace('\\', "/");
+    if let Some(rest) = s.strip_prefix("//?/") {
+        s = rest.to_owned();
+    }
+    // Strip Windows drive prefix like `C:/`
+    let b = s.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/' {
+        s = s[3..].to_owned();
+    }
+    s.trim_matches('/').to_ascii_lowercase()
+}
+
+fn extract_mentioned_paths(row: &ArtifactRecord) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |val: &str| {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() && trimmed.len() <= 4096 && !out.iter().any(|e| e == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    };
+    const PATH_KEYS: &[&str] = &[
+        "path",
+        "filePath",
+        "file_path",
+        "targetPath",
+        "target_path",
+        "localPath",
+        "local_path",
+        "fullPath",
+        "full_path",
+        "uri",
+        "fileUri",
+        "file_uri",
+        "sourcePath",
+        "source_path",
+        "originalPath",
+        "original_path",
+        "executablePath",
+        "executable_path",
+        "target",
+        "recentPath",
+        "document",
+        "fileName",
+        "filename",
+        "name",
+    ];
+    for container in [row.details.get("attributes"), Some(&row.details)]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(obj) = container.as_object() {
+            for &key in PATH_KEYS {
+                if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                    push(s);
+                }
+            }
+        }
+    }
+    if row.title.contains('/') || row.title.contains('\\') || row.title.starts_with("file://") {
+        push(&row.title);
+    }
+    if row.value.contains('/') || row.value.contains('\\') || row.value.starts_with("file://") {
+        push(&row.value);
+    }
+    if !row.source.is_empty() {
+        push(&row.source);
+    }
+    out
 }
 
 #[cfg(test)]

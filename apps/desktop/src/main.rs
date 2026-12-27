@@ -50,6 +50,7 @@ mod registry_view;
 mod safe_preview;
 mod source_summary;
 mod sqlite_preview;
+mod stego_view;
 mod strings_view;
 mod structured;
 mod summary_navigation;
@@ -1400,6 +1401,10 @@ enum Command {
         input: CreateDataSource,
         memory_config: Option<serde_json::Value>,
     },
+    OpenNestedSource {
+        case_id: String,
+        file_id: String,
+    },
     ProbeBitlockerSource {
         path: String,
     },
@@ -1497,10 +1502,17 @@ enum Command {
     MemorySnapshot(String, String, PathBuf),
     AutoFilesystem(String, String),
     Extract(Box<FileRecord>, PathBuf, Arc<extract::Progress>),
+    ExtractBatch(
+        Vec<extract_view::BatchExtractTarget>,
+        PathBuf,
+        Arc<extract::Progress>,
+    ),
+    RunStego(stego_view::RunRequest),
     OpenEditor(Box<FileRecord>, &'static str),
     Mail(u64, Box<ArtifactRecord>),
     InlineFile(u64, String, String, String),
     SourceFile(u64, String, String, String),
+    MentionedFile(u64, String, String, String),
     LocateSourceFile(u64, Box<FileRecord>),
 }
 
@@ -1627,6 +1639,10 @@ enum Event {
         case_id: String,
         result: Result<DataSourceRecord>,
     },
+    NestedSourceOpened {
+        case_id: String,
+        result: Result<DataSourceRecord>,
+    },
     BitlockerSourceProbed {
         path: String,
         result: Result<BitlockerProbeResponse>,
@@ -1743,10 +1759,12 @@ enum Event {
     MemorySnapshotReady(String, Result<PathBuf>),
     FilesystemReady(String, Result<String>),
     Extracted(Result<String>),
+    StegoComplete(u64, Result<stego_view::RunReport>),
     EditorOpened(String, Result<()>),
     Mail(u64, String, Result<artifact_reader::Preview>),
     InlineFile(u64, Result<FileRecord>),
     SourceFile(u64, String, Result<ExplorerFileLocation>),
+    MentionedFile(u64, String, Result<ExplorerFileLocation>),
     LocatedSourceFile(u64, Result<ExplorerFileLocation>),
     Preview {
         request: PreviewRequest,
@@ -1758,6 +1776,102 @@ enum Event {
         detail: String,
     },
     StartupError(String),
+}
+
+fn artifact_mime_hint(artifact: &ArtifactRecord) -> String {
+    for container in [artifact.details.get("attributes"), Some(&artifact.details)]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(obj) = container.as_object() {
+            for key in ["mimeType", "mime_type", "detectedMime", "detected_mime", "mime"] {
+                if let Some(m) = obj.get(key).and_then(|v| v.as_str())
+                    && !m.trim().is_empty()
+                {
+                    return m.trim().to_owned();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn artifact_is_stego_candidate(artifact: &ArtifactRecord) -> bool {
+    let mime = artifact_mime_hint(artifact);
+    if stego_view::is_stego_candidate(&artifact.source, &mime)
+        || stego_view::is_stego_candidate(&artifact.title, &mime)
+    {
+        return true;
+    }
+    let atype = artifact.artifact_type.to_ascii_lowercase();
+    atype.contains("image") || atype.contains("picture") || atype.contains("audio") || atype.contains("stego")
+}
+
+fn extract_batch_files(
+    core: &NativeCore,
+    items: Vec<extract_view::BatchExtractTarget>,
+    destination: &Path,
+    max_content_bytes: u64,
+    progress: &extract::Progress,
+) -> Result<String> {
+    let mut seen_file_ids = std::collections::HashSet::new();
+    let mut extracted_count = 0usize;
+    let mut errors = Vec::new();
+    for item in items {
+        let mut record = match item {
+            extract_view::BatchExtractTarget::File(f) => f,
+            extract_view::BatchExtractTarget::FileId {
+                case_id, file_id, ..
+            } => match core.get_file(&case_id, &file_id) {
+                Ok(f) => f,
+                Err(e) => {
+                    errors.push(format!("{file_id}: {e}"));
+                    continue;
+                }
+            },
+        };
+        if !seen_file_ids.insert(record.id.clone()) {
+            continue;
+        }
+        // Disambiguate colliding basenames inside destination without overwriting.
+        if destination.join(&record.name).exists() {
+            let orig = record.name.clone();
+            let (stem, ext) = match orig.rsplit_once('.') {
+                Some((s, e)) if !s.is_empty() => (s, Some(e)),
+                _ => (orig.as_str(), None),
+            };
+            for n in 2..10_000u32 {
+                let candidate = match ext {
+                    Some(e) => format!("{stem}_{n}.{e}"),
+                    None => format!("{stem}_{n}"),
+                };
+                if !destination.join(&candidate).exists() {
+                    record.name = candidate;
+                    break;
+                }
+            }
+        }
+        match extract::run(core, &record, destination, max_content_bytes, progress) {
+            Ok(_) => extracted_count += 1,
+            Err(e) => errors.push(format!("{}: {e}", record.name)),
+        }
+    }
+    if errors.is_empty() {
+        Ok(format!(
+            "Extracted {extracted_count} file{} to {}",
+            if extracted_count == 1 { "" } else { "s" },
+            destination.display()
+        ))
+    } else if extracted_count > 0 {
+        Ok(format!(
+            "Extracted {extracted_count} file(s) to {}; {} failed: {}",
+            destination.display(),
+            errors.len(),
+            errors.into_iter().take(3).collect::<Vec<_>>().join("; ")
+        ))
+    } else {
+        Err(errors.into_iter().take(3).collect::<Vec<_>>().join("; "))
+    }
 }
 
 fn is_workspace_lock_conflict(error: &str) -> bool {
@@ -2989,6 +3103,41 @@ fn run_core(
                     Err(e) => Event::Extracted(Err(e.to_string())),
                 }
             }
+            Command::ExtractBatch(items, destination, progress) => {
+                let reader = core.clone();
+                let replies = tx.clone();
+                let repaint = ctx.clone();
+                match thread::Builder::new()
+                    .name("martyrdom-extract-batch".into())
+                    .spawn(move || {
+                        let result = extract_batch_files(
+                            &reader,
+                            items,
+                            &destination,
+                            max_content_bytes,
+                            &progress,
+                        );
+                        send_event(&replies, &repaint, Event::Extracted(result));
+                    }) {
+                    Ok(_) => continue,
+                    Err(e) => Event::Extracted(Err(e.to_string())),
+                }
+            }
+            Command::RunStego(req) => {
+                let reader = core.clone();
+                let replies = tx.clone();
+                let repaint = ctx.clone();
+                let generation = req.generation;
+                match thread::Builder::new()
+                    .name("martyrdom-stego".into())
+                    .spawn(move || {
+                        let result = stego_view::execute(&reader, req, max_content_bytes);
+                        send_event(&replies, &repaint, Event::StegoComplete(generation, result));
+                    }) {
+                    Ok(_) => continue,
+                    Err(e) => Event::StegoComplete(generation, Err(e.to_string())),
+                }
+            }
             Command::OpenEditor(file, program) => Event::EditorOpened(
                 file.case_id.clone(),
                 editor::open(&core, &file, max_content_bytes, program),
@@ -3003,10 +3152,23 @@ fn run_core(
                 core.artifact_source_file(&case, &source, &id)
                     .map_err(|e| e.to_string()),
             ),
+            Command::OpenNestedSource { case_id, file_id } => Event::NestedSourceOpened {
+                case_id: case_id.clone(),
+                result: core
+                    .open_nested_source(&case_id, &file_id)
+                    .map_err(|e| e.to_string()),
+            },
             Command::SourceFile(g, case, source, id) => Event::SourceFile(
                 g,
                 id.clone(),
                 core.artifact_source_file(&case, &source, &id)
+                    .map_err(|e| e.to_string())
+                    .and_then(|file| resolve_explorer_location(&core, file)),
+            ),
+            Command::MentionedFile(g, case, source, id) => Event::MentionedFile(
+                g,
+                id.clone(),
+                core.artifact_mentioned_file(&case, &source, &id)
                     .map_err(|e| e.to_string())
                     .and_then(|file| resolve_explorer_location(&core, file)),
             ),
@@ -3336,6 +3498,11 @@ struct Desktop {
     snapshot_busy: bool,
     pending_filesystems: std::collections::HashSet<(String, String)>,
     extraction: extract_view::Extraction,
+    stego: stego_view::StegoToolkit,
+    selected_files: std::collections::HashSet<String>,
+    file_selection_anchor: Option<String>,
+    selected_artifacts: std::collections::HashSet<String>,
+    artifact_selection_anchor: Option<String>,
     notice: Option<String>,
     cases: Vec<CaseRecord>,
     techniques: Vec<TechniqueSummary>,
@@ -3375,6 +3542,7 @@ struct Desktop {
     pending_open_case_retry: Option<String>,
     pending_source_scope: Option<SourceRef>,
     pending_explorer_source: Option<SourceRef>,
+    pending_nested_source: Option<(String, String)>,
     pending_file: Option<Selection>,
     pending_artifact: Option<Selection>,
     explorer: SourceExplorer,
@@ -3680,6 +3848,11 @@ impl Desktop {
             snapshot_busy: false,
             pending_filesystems: Default::default(),
             extraction: Default::default(),
+            stego: stego_view::StegoToolkit::default(),
+            selected_files: std::collections::HashSet::new(),
+            file_selection_anchor: None,
+            selected_artifacts: std::collections::HashSet::new(),
+            artifact_selection_anchor: None,
             notice: None,
             case_list: CaseListState::Loading,
             cases: vec![],
@@ -3720,6 +3893,7 @@ impl Desktop {
             pending_open_case_retry: None,
             pending_source_scope: None,
             pending_explorer_source: None,
+            pending_nested_source: None,
             pending_file: None,
             pending_artifact: None,
             explorer: SourceExplorer::new(""),
@@ -6149,6 +6323,31 @@ impl Desktop {
                     }
                     Err(error) => self.error = Some(error),
                 },
+                Event::NestedSourceOpened { case_id, result }
+                    if self.active_case.as_deref() == Some(&case_id) =>
+                {
+                    match result {
+                        Ok(source) => {
+                            if source.status == "ready" {
+                                self.pending_nested_source = None;
+                                self.tab = ResultsTab::Explorer;
+                                self.invalidate_hex_search();
+                                self.invalidate_content();
+                                self.selected_file = None;
+                                if let Some(request) = self.explorer.select_source(&source.id) {
+                                    self.dispatch_explorer(request);
+                                }
+                                self.notice = Some(format!("Opened {}", source.name));
+                            } else {
+                                self.pending_nested_source =
+                                    Some((case_id.clone(), source.id.clone()));
+                                self.notice = Some(format!("Exploring {}...", source.name));
+                            }
+                            self.dispatch(Command::OpenCase(case_id));
+                        }
+                        Err(error) => self.error = Some(error),
+                    }
+                }
                 Event::SourceCreated { case_id, result }
                     if self.active_case.as_deref() == Some(&case_id) =>
                 {
@@ -6428,6 +6627,32 @@ impl Desktop {
                             {
                                 if let Some(request) = self.explorer.select_source(saved_source) {
                                     self.dispatch_explorer(request);
+                                }
+                            }
+                            if let Some((pending_case, pending_id)) =
+                                self.pending_nested_source.clone()
+                                && pending_case == case_id
+                                && let Some(nested) =
+                                    sources.iter().find(|s| s.id == pending_id)
+                            {
+                                if nested.status == "ready" {
+                                    self.pending_nested_source = None;
+                                    self.tab = ResultsTab::Explorer;
+                                    self.invalidate_hex_search();
+                                    self.invalidate_content();
+                                    self.selected_file = None;
+                                    if let Some(request) = self.explorer.select_source(&nested.id) {
+                                        self.dispatch_explorer(request);
+                                    }
+                                    self.notice = Some(format!("Opened {}", nested.name));
+                                } else if nested.status == "failed" {
+                                    self.pending_nested_source = None;
+                                    self.error = Some(
+                                        nested
+                                            .error
+                                            .clone()
+                                            .unwrap_or_else(|| "Could not open archive".into()),
+                                    );
                                 }
                             }
                             if self.summary_source.as_ref().is_some_and(|source_id| {
@@ -7008,6 +7233,33 @@ impl Desktop {
                             _ => {}
                         }
                     }
+                }
+                Event::MentionedFile(g, id, result) => {
+                    if g == self.artifact_request_id
+                        && self.tab == ResultsTab::Artifacts
+                        && self.selected_artifact.as_ref() == Some(&id)
+                    {
+                        match result {
+                            Ok(location)
+                                if self.registry_scope_valid(
+                                    &location.file.case_id,
+                                    Some(&location.file.data_source_id),
+                                ) =>
+                            {
+                                let preferred = file_tab(&location.file);
+                                self.open_file_in_explorer(location, preferred);
+                            }
+                            Err(_) => {
+                                self.notice = Some(
+                                    "Mentioned file was not found in this data source.".into(),
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Event::StegoComplete(generation, result) => {
+                    self.stego.receive(generation, result);
                 }
                 Event::LocatedSourceFile(g, result) => {
                     if g == self.file_request_id {
@@ -11786,10 +12038,29 @@ impl Desktop {
         }
     }
 
+    fn is_explorable_container(file: &FileRecord) -> bool {
+        file.kind == "file"
+            && file.allocation == "allocated"
+            && martyrdom_api::image::image_type_for_path(Path::new(&file.name)).is_some()
+    }
+
     fn entry_menu(&mut self, response: &egui::Response, entry: &FileRecord) {
+        let mut open_nested = None;
         response.context_menu(|ui| {
+            if Self::is_explorable_container(entry) && ui.button("Explore contents").clicked() {
+                open_nested = Some(entry.clone());
+                ui.close();
+            }
             if self.extract_button(ui, entry) {
                 self.extraction.pending = Some(entry.clone());
+            }
+            if entry.kind == "file"
+                && stego_view::is_stego_candidate(&entry.name, &entry.mime_type)
+                && ui.button("Run steganography toolkit…").clicked()
+            {
+                self.stego
+                    .open_for(vec![stego_view::StegoTarget::from_file(entry)]);
+                ui.close();
             }
             let host = self
                 .sources
@@ -11837,6 +12108,14 @@ impl Desktop {
                 });
             }
         });
+        if let Some(file) = open_nested
+            && let Some(case_id) = self.active_id()
+        {
+            self.dispatch(Command::OpenNestedSource {
+                case_id,
+                file_id: file.id,
+            });
+        }
     }
 
     fn table_keys_available(&self, ui: &egui::Ui) -> bool {
@@ -12104,6 +12383,7 @@ impl Desktop {
             false,
         );
         let mut enter = None;
+        let mut explore_nested = None;
         if let Some(i) = index {
             let entry = &entries[i];
             if self.selected_file.as_ref() != Some(&entry.id) {
@@ -12112,14 +12392,18 @@ impl Desktop {
                 self.inspector_tab = file_tab(entry);
                 self.selected_file = Some(entry.id.clone());
             }
-            if entry.kind == "directory"
+            if (entry.kind == "directory" || Self::is_explorable_container(entry))
                 && self.table_keys_available(ui)
                 && ui.input_mut(|input| {
                     !input.modifiers.any()
                         && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
                 })
             {
-                enter = Some(entry.clone());
+                if entry.kind == "directory" {
+                    enter = Some(entry.clone());
+                } else {
+                    explore_nested = Some(entry.clone());
+                }
             }
         }
         let reveal = Self::reveal_row(ui, "explorer", index.map(|i| (entries[i].id.as_str(), i)));
@@ -12215,8 +12499,11 @@ impl Desktop {
                                 });
                         });
                     }
-                    self.entry_menu(&row.response(), entry);
-                    if row.response().clicked() {
+                    let resp = row.response();
+                    self.entry_menu(&resp, entry);
+                    if resp.double_clicked() && !dir && Self::is_explorable_container(entry) {
+                        explore_nested = Some(entry.clone());
+                    } else if resp.clicked() {
                         if dir {
                             enter = Some(entry.clone());
                         } else {
@@ -12228,6 +12515,14 @@ impl Desktop {
                     }
                 })
             });
+        if let Some(file) = explore_nested
+            && let Some(case_id) = self.active_id()
+        {
+            self.dispatch(Command::OpenNestedSource {
+                case_id,
+                file_id: file.id,
+            });
+        }
         if let Some(directory) = enter {
             match self.explorer.enter_directory(&directory) {
                 Ok(request) => {
@@ -12352,8 +12647,11 @@ impl Desktop {
 
     fn files_table(&mut self, ui: &mut egui::Ui) {
         let mut extraction = None;
+        let mut batch_extract: Vec<extract_view::BatchExtractTarget> = Vec::new();
+        let mut stego_targets: Vec<stego_view::StegoTarget> = Vec::new();
         let mut history = None;
-        let mut selected = None;
+        let mut explore_nested = None;
+        let mut clicked_row: Option<(usize, egui::Modifiers, bool)> = None;
         let mut requested_sort = None;
         let table_height = (ui.available_height() - 66.0).max(36.0);
         let row_height = Self::result_row_height(ui, table_height);
@@ -12383,6 +12681,7 @@ impl Desktop {
         }
         let target = index.map(|i| (self.files[i].id.as_str(), i));
         let reveal = Self::reveal_row(ui, "files", target);
+        let mods = ui.input(|i| i.modifiers);
         let mut table = TableBuilder::new(ui);
         if let Some(index) = reveal {
             table = table.scroll_to_row(index, None);
@@ -12428,8 +12727,10 @@ impl Desktop {
             })
             .body(|body| {
                 body.rows(row_height, self.files.len(), |mut row| {
-                    let file = &self.files[row.index()];
-                    let is_selected = self.selected_file.as_deref() == Some(&file.id);
+                    let row_idx = row.index();
+                    let file = &self.files[row_idx];
+                    let is_selected = self.selected_file.as_deref() == Some(&file.id)
+                        || self.selected_files.contains(&file.id);
                     row.set_selected(is_selected);
                     row.col(|ui| {
                         ui.add(
@@ -12485,22 +12786,114 @@ impl Desktop {
                         });
                     }
                     let response = row.response();
+                    if response.secondary_clicked() && !is_selected {
+                        clicked_row = Some((row_idx, egui::Modifiers::NONE, true));
+                    }
+                    let multi_ids: Vec<&FileRecord> = if self.selected_files.len() > 1
+                        && self.selected_files.contains(&file.id)
+                    {
+                        self.files
+                            .iter()
+                            .filter(|f| self.selected_files.contains(&f.id))
+                            .collect()
+                    } else {
+                        vec![file]
+                    };
+                    let multi_extractable: Vec<&FileRecord> = multi_ids
+                        .iter()
+                        .copied()
+                        .filter(|f| {
+                            f.kind == "file"
+                                && self.sources.iter().any(|s| {
+                                    s.id == f.data_source_id && s.kind == "disk-image"
+                                })
+                        })
+                        .collect();
+                    let multi_stego: Vec<&FileRecord> = multi_ids
+                        .iter()
+                        .copied()
+                        .filter(|f| {
+                            f.kind == "file"
+                                && stego_view::is_stego_candidate(&f.name, &f.mime_type)
+                        })
+                        .collect();
                     response.context_menu(|ui| {
-                        if self.extract_button(ui, file) {
+                        if Self::is_explorable_container(file)
+                            && ui.button("Explore contents").clicked()
+                        {
+                            explore_nested = Some(file.clone());
+                            ui.close();
+                        }
+                        if multi_extractable.len() > 1 {
+                            let ready = self.sources_verified
+                                && !self.extraction.busy
+                                && self.deletion_pending.is_none();
+                            if ui
+                                .add_enabled(
+                                    ready,
+                                    egui::Button::new(format!(
+                                        "Extract {} selected files…",
+                                        multi_extractable.len()
+                                    )),
+                                )
+                                .clicked()
+                            {
+                                batch_extract = multi_extractable
+                                    .iter()
+                                    .map(|f| {
+                                        extract_view::BatchExtractTarget::File((*f).clone())
+                                    })
+                                    .collect();
+                                ui.close();
+                            }
+                        } else if self.extract_button(ui, file) {
                             extraction = Some(file.clone());
+                        }
+                        if !multi_stego.is_empty() {
+                            let label = if multi_stego.len() > 1 {
+                                format!(
+                                    "Run steganography toolkit on {} files…",
+                                    multi_stego.len()
+                                )
+                            } else {
+                                "Run steganography toolkit…".into()
+                            };
+                            if ui.button(label).clicked() {
+                                stego_targets = multi_stego
+                                    .iter()
+                                    .map(|f| stego_view::StegoTarget::from_file(f))
+                                    .collect();
+                                ui.close();
+                            }
                         }
                         if ui.button("View file history").clicked() {
                             history = Some(file.clone());
                             ui.close();
                         }
                     });
-                    if response.clicked() {
-                        selected = Some(file.id.clone());
+                    if response.double_clicked() && Self::is_explorable_container(file) {
+                        clicked_row = Some((row_idx, egui::Modifiers::NONE, false));
+                        explore_nested = Some(file.clone());
+                    } else if response.clicked() {
+                        clicked_row = Some((row_idx, mods, false));
                     }
                 });
             });
-        if extraction.is_some() {
+        if let Some(file) = explore_nested
+            && let Some(case_id) = self.active_id()
+        {
+            self.dispatch(Command::OpenNestedSource {
+                case_id,
+                file_id: file.id,
+            });
+        }
+        if !batch_extract.is_empty() {
+            self.extraction.pending_batch = batch_extract;
+        } else if extraction.is_some() {
             self.extraction.pending = extraction;
+        }
+        if !stego_targets.is_empty() {
+            self.stego.open_for(stego_targets);
         }
         if let Some(file) = history {
             self.open_history(file);
@@ -12508,7 +12901,37 @@ impl Desktop {
         if let Some(key) = requested_sort {
             self.sort_files(key);
         }
-        if let Some(id) = selected {
+        if let Some((row_idx, mods, _)) = clicked_row
+            && let Some(file) = self.files.get(row_idx)
+        {
+            let id = file.id.clone();
+            if mods.shift {
+                let anchor_idx = self
+                    .file_selection_anchor
+                    .as_deref()
+                    .and_then(|a| self.files.iter().position(|f| f.id == a))
+                    .unwrap_or(row_idx);
+                let (lo, hi) = if anchor_idx <= row_idx {
+                    (anchor_idx, row_idx)
+                } else {
+                    (row_idx, anchor_idx)
+                };
+                if !mods.command {
+                    self.selected_files.clear();
+                }
+                for item in &self.files[lo..=hi] {
+                    self.selected_files.insert(item.id.clone());
+                }
+            } else if mods.command {
+                if !self.selected_files.remove(&id) {
+                    self.selected_files.insert(id.clone());
+                }
+                self.file_selection_anchor = Some(id.clone());
+            } else {
+                self.selected_files.clear();
+                self.selected_files.insert(id.clone());
+                self.file_selection_anchor = Some(id.clone());
+            }
             self.select_files_row(id);
         }
         let prev = !self.files_loading && !self.file_history.is_empty();
@@ -12600,6 +13023,7 @@ impl Desktop {
         let mut focus_group: Option<String> = None;
         let mut selected: Option<String> = None;
         let mut open_source: Option<(String, String)> = None;
+        let mut open_mentioned: Option<(String, String)> = None;
         let mixed = self.applied_artifact_type.is_empty();
 
         let scroll_h = (ui.available_height() - 32.0).max(80.0);
@@ -12660,6 +13084,28 @@ impl Desktop {
                                             open_source =
                                                 Some((art.data_source_id.clone(), fid.clone()));
                                         }
+                                        resp.context_menu(|ui| {
+                                            if ui.button("Go to mentioned file").clicked() {
+                                                selected = Some(art.id.clone());
+                                                open_mentioned = Some((
+                                                    art.data_source_id.clone(),
+                                                    art.id.clone(),
+                                                ));
+                                                ui.close();
+                                            }
+                                            if let Some(fid) = &art.file_id
+                                                && ui
+                                                    .button(
+                                                        "Go to source of artifact · Read verbatim",
+                                                    )
+                                                    .clicked()
+                                            {
+                                                selected = Some(art.id.clone());
+                                                open_source =
+                                                    Some((art.data_source_id.clone(), fid.clone()));
+                                                ui.close();
+                                            }
+                                        });
                                     }
                                 });
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -12681,6 +13127,13 @@ impl Desktop {
         if let Some(aid) = selected {
             self.selected_artifact = Some(aid);
             self.invalidate_content();
+        }
+        if let Some((sid, aid)) = open_mentioned
+            && let Some(case_id) = self.active_id()
+        {
+            self.content_request_id = self.content_request_id.wrapping_add(1);
+            let g = self.content_request_id;
+            self.dispatch(Command::MentionedFile(g, case_id, sid, aid));
         }
         if let Some((sid, fid)) = open_source
             && let Some(case_id) = self.active_id()
@@ -12708,7 +13161,9 @@ impl Desktop {
             self.artifacts_split_view(ui);
             return;
         }
-        let mut selected = None;
+        let mut clicked_art: Option<(usize, egui::Modifiers)> = None;
+        let mut batch_extract: Vec<extract_view::BatchExtractTarget> = Vec::new();
+        let mut stego_targets: Vec<stego_view::StegoTarget> = Vec::new();
         use artifact_columns::Field::Display;
         let table_height = (ui.available_height() - 66.0).max(36.0);
         let row_height = Self::result_row_height(ui, table_height);
@@ -12729,6 +13184,7 @@ impl Desktop {
         let mixed = self.applied_artifact_type.is_empty();
         let mut preview = None;
         let mut source = None;
+        let mods = ui.input(|i| i.modifiers);
         let requested_sort = artifact_columns::table(
             ui,
             &self.applied_artifact_type,
@@ -12738,8 +13194,10 @@ impl Desktop {
             &self.artifacts,
             |body, fields, schema| {
                 body.rows(row_height, self.artifacts.len(), |mut row| {
-                    let artifact = &self.artifacts[row.index()];
-                    let is_selected = self.selected_artifact.as_deref() == Some(&artifact.id);
+                    let row_idx = row.index();
+                    let artifact = &self.artifacts[row_idx];
+                    let is_selected = self.selected_artifact.as_deref() == Some(&artifact.id)
+                        || self.selected_artifacts.contains(&artifact.id);
                     row.set_selected(is_selected);
                     let cells = artifact_display::cells(artifact, mixed);
                     for &field in fields {
@@ -12809,30 +13267,148 @@ impl Desktop {
                         });
                     }
                     let response = row.response();
-                    if response.clicked() || response.secondary_clicked() {
-                        selected = Some(artifact.id.clone());
+                    if response.clicked() {
+                        clicked_art = Some((row_idx, mods));
+                    } else if response.secondary_clicked() && !is_selected {
+                        clicked_art = Some((row_idx, egui::Modifiers::NONE));
                     }
-                    if artifact.file_id.is_some() && artifact_allows_source_navigation(artifact) {
-                        let mut open = response.double_clicked();
-                        response.context_menu(|ui| {
-                            if ui.button("Go to source file · Read verbatim").clicked() {
-                                open = true;
-                                ui.close();
-                            }
-                        });
-                        if open {
-                            selected = Some(artifact.id.clone());
+                    let multi_arts: Vec<&ArtifactRecord> = if self.selected_artifacts.len() > 1
+                        && self.selected_artifacts.contains(&artifact.id)
+                    {
+                        self.artifacts
+                            .iter()
+                            .filter(|a| self.selected_artifacts.contains(&a.id))
+                            .collect()
+                    } else {
+                        vec![artifact]
+                    };
+                    let extractable_arts: Vec<&ArtifactRecord> = multi_arts
+                        .iter()
+                        .copied()
+                        .filter(|a| {
+                            a.file_id.is_some()
+                                && self.sources.iter().any(|s| {
+                                    s.id == a.data_source_id && s.kind == "disk-image"
+                                })
+                        })
+                        .collect();
+                    let stego_arts: Vec<&ArtifactRecord> = multi_arts
+                        .iter()
+                        .copied()
+                        .filter(|a| a.file_id.is_some() && artifact_is_stego_candidate(a))
+                        .collect();
+                    let can_source =
+                        artifact.file_id.is_some() && artifact_allows_source_navigation(artifact);
+                    if response.double_clicked() && can_source {
+                        clicked_art = Some((row_idx, egui::Modifiers::NONE));
+                        source = Some(Command::SourceFile(
+                            self.artifact_request_id,
+                            artifact.case_id.clone(),
+                            artifact.data_source_id.clone(),
+                            artifact.id.clone(),
+                        ));
+                    }
+                    response.context_menu(|ui| {
+                        if ui.button("Go to mentioned file").clicked() {
+                            clicked_art = Some((row_idx, egui::Modifiers::NONE));
+                            source = Some(Command::MentionedFile(
+                                self.artifact_request_id,
+                                artifact.case_id.clone(),
+                                artifact.data_source_id.clone(),
+                                artifact.id.clone(),
+                            ));
+                            ui.close();
+                        }
+                        if can_source
+                            && ui
+                                .button("Go to source of artifact · Read verbatim")
+                                .clicked()
+                        {
+                            clicked_art = Some((row_idx, egui::Modifiers::NONE));
                             source = Some(Command::SourceFile(
                                 self.artifact_request_id,
                                 artifact.case_id.clone(),
                                 artifact.data_source_id.clone(),
                                 artifact.id.clone(),
                             ));
+                            ui.close();
                         }
-                    }
+                        if !extractable_arts.is_empty() {
+                            let ready = self.sources_verified
+                                && !self.extraction.busy
+                                && self.deletion_pending.is_none();
+                            let label = if extractable_arts.len() > 1 {
+                                format!("Extract {} selected files…", extractable_arts.len())
+                            } else {
+                                "Extract file…".into()
+                            };
+                            if ui
+                                .add_enabled(ready, egui::Button::new(label))
+                                .clicked()
+                            {
+                                batch_extract = extractable_arts
+                                    .iter()
+                                    .filter_map(|a| {
+                                        let fid = a.file_id.clone()?;
+                                        Some(extract_view::BatchExtractTarget::FileId {
+                                            case_id: a.case_id.clone(),
+                                            file_id: fid,
+                                            label: if a.title.is_empty() {
+                                                a.source.clone()
+                                            } else {
+                                                a.title.clone()
+                                            },
+                                        })
+                                    })
+                                    .collect();
+                                ui.close();
+                            }
+                        }
+                        if !stego_arts.is_empty() {
+                            let label = if stego_arts.len() > 1 {
+                                format!(
+                                    "Run steganography toolkit on {} files…",
+                                    stego_arts.len()
+                                )
+                            } else {
+                                "Run steganography toolkit…".into()
+                            };
+                            if ui.button(label).clicked() {
+                                stego_targets = stego_arts
+                                    .iter()
+                                    .filter_map(|a| {
+                                        let fid = a.file_id.clone()?;
+                                        let name = a
+                                            .source
+                                            .rsplit(['/', '\\'])
+                                            .next()
+                                            .filter(|s| !s.is_empty())
+                                            .unwrap_or(a.title.as_str())
+                                            .to_owned();
+                                        let mime = artifact_mime_hint(a);
+                                        Some(stego_view::StegoTarget {
+                                            case_id: a.case_id.clone(),
+                                            file_id: fid,
+                                            name,
+                                            path: a.source.clone(),
+                                            mime_type: mime,
+                                            size: None,
+                                        })
+                                    })
+                                    .collect();
+                                ui.close();
+                            }
+                        }
+                    });
                 });
             },
         );
+        if !batch_extract.is_empty() {
+            self.extraction.pending_batch = batch_extract;
+        }
+        if !stego_targets.is_empty() {
+            self.stego.open_for(stego_targets);
+        }
         if let Some(cmd) = source {
             self.dispatch(cmd);
         }
@@ -12845,7 +13421,37 @@ impl Desktop {
         if let Some(key) = requested_sort {
             self.sort_artifacts(key);
         }
-        if let Some(id) = selected {
+        if let Some((row_idx, mods)) = clicked_art
+            && let Some(art) = self.artifacts.get(row_idx)
+        {
+            let id = art.id.clone();
+            if mods.shift {
+                let anchor_idx = self
+                    .artifact_selection_anchor
+                    .as_deref()
+                    .and_then(|a| self.artifacts.iter().position(|x| x.id == a))
+                    .unwrap_or(row_idx);
+                let (lo, hi) = if anchor_idx <= row_idx {
+                    (anchor_idx, row_idx)
+                } else {
+                    (row_idx, anchor_idx)
+                };
+                if !mods.command {
+                    self.selected_artifacts.clear();
+                }
+                for item in &self.artifacts[lo..=hi] {
+                    self.selected_artifacts.insert(item.id.clone());
+                }
+            } else if mods.command {
+                if !self.selected_artifacts.remove(&id) {
+                    self.selected_artifacts.insert(id.clone());
+                }
+                self.artifact_selection_anchor = Some(id.clone());
+            } else {
+                self.selected_artifacts.clear();
+                self.selected_artifacts.insert(id.clone());
+                self.artifact_selection_anchor = Some(id.clone());
+            }
             self.selected_artifact = Some(id);
         }
         let prev = !self.artifacts_loading && !self.artifact_history.is_empty();
@@ -12915,6 +13521,34 @@ impl Desktop {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
     }
 
+    fn is_archive_hint(path: &str) -> bool {
+        let lower = path.trim().to_ascii_lowercase();
+        lower.ends_with(".zip")
+            || lower.ends_with(".7z")
+            || lower.ends_with(".rar")
+            || lower.ends_with(".ova")
+            || lower.ends_with(".tar")
+            || lower.ends_with(".tar.gz")
+            || lower.ends_with(".tgz")
+            || lower.ends_with(".tar.bz2")
+            || lower.ends_with(".tbz2")
+            || lower.ends_with(".tbz")
+            || lower.ends_with(".tar.xz")
+            || lower.ends_with(".txz")
+            || lower.ends_with(".tar.zst")
+            || lower.ends_with(".tzst")
+            || lower.ends_with(".gz")
+            || lower.ends_with(".bz2")
+            || lower.ends_with(".xz")
+            || lower.ends_with(".zst")
+    }
+
+    fn is_ntfs(path: &str) -> bool {
+        Path::new(path.trim())
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("ntfs"))
+    }
+
     // Only route paths here. The coordinator validates file type, layout and conversion limits.
     fn dropped_vmdk<'a>(mut paths: impl Iterator<Item = &'a Path>) -> Result<String> {
         let Some(path) = paths.next().filter(|_| paths.next().is_none()) else {
@@ -12927,10 +13561,10 @@ impl Desktop {
         };
         if !path.is_absolute()
             || text.trim() != text
-            || !(Self::is_vmdk(text) || Self::is_ad1(text) || Self::is_zip(text))
+            || martyrdom_api::image::image_type_for_path(path).is_none()
         {
             return Err(
-                "Drop a local .vmdk, .ad1, or .zip file, or use Add data source for other formats."
+                "Drop a supported local disk image, or use Add data source for other formats."
                     .into(),
             );
         }
@@ -13105,9 +13739,10 @@ impl Desktop {
                         if self.source_picker.show_source_types(ui, &mut self.source_kind) {
                             if self.source_kind == "directory" {
                                 self.clear_source_bitlocker();
-                                if Self::is_vmdk(&self.source_path)
-                                    || Self::is_ad1(&self.source_path)
-                                    || Self::is_zip(&self.source_path)
+                                if martyrdom_api::image::image_type_for_path(Path::new(
+                                    self.source_path.trim(),
+                                ))
+                                .is_some()
                                 {
                                     self.source_path.clear();
                                 }
@@ -13166,12 +13801,14 @@ impl Desktop {
                                         if self.source_kind == "disk-image" {
                                             if let Some(paths) = rfd::FileDialog::new()
                                                 .add_filter(
-                                                    "Disk images",
+                                                    "Disk images & archives",
                                                     &[
-                                                        "raw", "img", "dd", "001", "e01", "E01",
-                                                        "ex01", "Ex01", "iso", "aff", "afd", "afm",
-                                                        "vhd", "vmdk", "VMDK", "ad1", "AD1", "zip",
-                                                        "ZIP",
+                                                        "raw", "img", "dd", "ntfs", "NTFS", "001",
+                                                        "e01", "E01", "ex01", "Ex01", "iso", "aff",
+                                                        "afd", "afm", "vhd", "VHD", "vmdk", "VMDK",
+                                                        "ad1", "AD1", "zip", "ZIP", "7z", "7Z",
+                                                        "ova", "OVA", "tar", "tgz", "tbz2", "tbz", "txz", "tzst",
+                                                        "rar", "RAR", "gz", "bz2", "xz", "zst",
                                                     ],
                                                 )
                                                 .add_filter("All files", &["*"])
@@ -13255,12 +13892,14 @@ impl Desktop {
                                             .clicked()
                                             && let Some(paths) = rfd::FileDialog::new()
                                                 .add_filter(
-                                                    "Disk images",
+                                                    "Disk images & archives",
                                                     &[
-                                                        "raw", "img", "dd", "001", "e01", "E01",
-                                                        "ex01", "Ex01", "iso", "aff", "afd", "afm",
-                                                        "vhd", "vmdk", "VMDK", "ad1", "AD1", "zip",
-                                                        "ZIP",
+                                                        "raw", "img", "dd", "ntfs", "NTFS", "001",
+                                                        "e01", "E01", "ex01", "Ex01", "iso", "aff",
+                                                        "afd", "afm", "vhd", "VHD", "vmdk", "VMDK",
+                                                        "ad1", "AD1", "zip", "ZIP", "7z", "7Z",
+                                                        "ova", "OVA", "tar", "tgz", "tbz2", "tbz", "txz", "tzst",
+                                                        "rar", "RAR", "gz", "bz2", "xz", "zst",
                                                     ],
                                                 )
                                                 .add_filter("All files", &["*"])
@@ -13320,7 +13959,9 @@ impl Desktop {
                                 let vmdk = Self::is_vmdk(&self.source_path);
                                 let ad1 = Self::is_ad1(&self.source_path);
                                 let zip = Self::is_zip(&self.source_path);
-                                if (vmdk || ad1 || zip) && self.source_kind == "directory" {
+                                let archive = Self::is_archive_hint(&self.source_path);
+                                let ntfs = Self::is_ntfs(&self.source_path);
+                                if (vmdk || ad1 || archive || ntfs) && self.source_kind == "directory" {
                                     self.source_kind = "disk-image".into();
                                     self.invalidate_source_bitlocker_probe();
                                     self.source_picker.sync_for_kind(
@@ -13334,9 +13975,9 @@ impl Desktop {
 
                                 if self.source_kind == "disk-image" {
                                     ui.add_space(4.);
-                                    if zip {
+                                    if zip || archive {
                                         ui.small(
-                                            "ZIP container detected: logical file collections are indexed directly without full extraction; single wrapped disk images (raw, E01, AD1, ISO, VHD) are unpacked into the case workspace.",
+                                            "Archive container detected: logical file collections are indexed for browsing; wrapped disk images (raw, NTFS, E01, AD1, ISO, VHD) are unpacked into the case workspace.",
                                         );
                                     } else if vmdk {
                                         ui.small(
@@ -13348,7 +13989,7 @@ impl Desktop {
                                         );
                                     } else {
                                         ui.small(format!(
-                                            "Supported formats: {}. Drag and drop supported for .vmdk, .ad1, and .zip.",
+                                            "Supported formats: {}. Drag and drop supported for disk images.",
                                             martyrdom_api::image::supported_image_extensions()
                                         ));
                                     }
@@ -13373,7 +14014,7 @@ impl Desktop {
                             });
 
                         let is_logical_hint =
-                            Self::is_ad1(&self.source_path) || Self::is_zip(&self.source_path);
+                            Self::is_ad1(&self.source_path) || Self::is_archive_hint(&self.source_path);
                         let bitlocker_active = self.source_bitlocker_loading
                             || self.source_bitlocker_probe.is_some()
                             || self.source_bitlocker_error.is_some()
@@ -18174,6 +18815,7 @@ impl eframe::App for Desktop {
         self.new_case_dialog(&ctx);
         self.edit_case_dialog(&ctx);
         self.extract_dialog(&ctx);
+        self.stego_dialog(&ctx);
         self.source_dialog(&ctx);
         self.analysis_dialog(&ctx);
         self.group_editor_dialog(&ctx);
@@ -19031,6 +19673,8 @@ mod tests {
         assert!(super::Desktop::dropped_vmdk([logical.as_path()].into_iter()).is_ok());
         let zipped = std::env::temp_dir().join("sample.ZIP");
         assert!(super::Desktop::dropped_vmdk([zipped.as_path()].into_iter()).is_ok());
+        let ntfs = std::env::temp_dir().join("challenge.ntfs");
+        assert!(super::Desktop::dropped_vmdk([ntfs.as_path()].into_iter()).is_ok());
         let image = std::env::temp_dir().join("sample image.VMDK");
         let path = image.as_path();
         assert_eq!(

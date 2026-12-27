@@ -28,6 +28,7 @@ use crate::{
 };
 
 pub(crate) mod ad1_catalog;
+pub(crate) mod archive_catalog;
 pub(crate) mod fatx_catalog;
 pub(crate) mod native_fs;
 pub(crate) mod zip_catalog;
@@ -2032,6 +2033,16 @@ impl TskImageContentReader {
             )?
             .read(offset, length as u64);
         }
+        if crate::image::is_archive(&spec.primary) {
+            return archive_catalog::Member::load(
+                &self.data_dir,
+                &catalog_path,
+                source,
+                &locator,
+                expected_size,
+            )?
+            .read(offset, length as u64);
+        }
         if fatx_catalog::is_fatx_catalog(&catalog_path) {
             return fatx_catalog::Member::load(
                 self.direct_reader.as_deref(),
@@ -2101,8 +2112,7 @@ impl TskImageContentReader {
             load_catalog_invocation_with_connection(&connection, object_id, expected_size, true)?;
         drop(connection);
         if let Some(cache) = &self.direct_reader
-            && !crate::image::is_ad1(&spec.primary)
-            && !crate::image::is_zip(&spec.primary)
+            && !crate::image::is_logical_container(&spec.primary)
             && let Some(fs_offset) = invocation
                 .filesystem_offset_sectors
                 .checked_mul(invocation.sector_size)
@@ -2156,16 +2166,12 @@ impl TskImageContentReader {
         }
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
         let spec = resolve_image(&self.data_dir, source)?;
-        let invocations = if !crate::image::is_ad1(&spec.primary)
-            && !crate::image::is_zip(&spec.primary)
-        {
+        let invocations = if !crate::image::is_logical_container(&spec.primary) {
             self.load_or_cache_session_invocations(&catalog_path)
         } else {
             None
         };
-        let opened_image = if !crate::image::is_ad1(&spec.primary)
-            && !crate::image::is_zip(&spec.primary)
-        {
+        let opened_image = if !crate::image::is_logical_container(&spec.primary) {
             self.direct_reader
                 .as_ref()
                 .and_then(|cache| cache.open_image(&spec.segments, spec.tsk_image_type))
@@ -2321,6 +2327,16 @@ impl TskImageContentReader {
             )?
             .stage(target, expected_size);
         }
+        if crate::image::is_archive(&spec.primary) {
+            return archive_catalog::Member::load(
+                &self.data_dir,
+                catalog_path,
+                source,
+                &locator,
+                expected_size,
+            )?
+            .stage(target, expected_size);
+        }
         if fatx_catalog::is_fatx_catalog(catalog_path) {
             return fatx_catalog::Member::load(
                 self.direct_reader.as_deref(),
@@ -2423,9 +2439,7 @@ impl TskImageContentReader {
         if crate::bitlocker::decoded_object_id(&source.id, file_id).is_some() {
             return None;
         }
-        if crate::image::is_ad1(&session.spec.primary)
-            || crate::image::is_zip(&session.spec.primary)
-        {
+        if crate::image::is_logical_container(&session.spec.primary) {
             return None;
         }
         let locator = parse_image_locator(&source.id, file_id).ok()?;
@@ -2509,7 +2523,7 @@ impl TskImageContentReader {
                 spec_ref = &owned_spec;
             }
         }
-        if crate::image::is_ad1(&spec_ref.primary) || crate::image::is_zip(&spec_ref.primary) {
+        if crate::image::is_logical_container(&spec_ref.primary) {
             return Ok(false);
         }
         let invocation =
@@ -2661,6 +2675,16 @@ impl TskImageContentReader {
         }
         if crate::image::is_zip(&spec.primary) {
             return zip_catalog::Member::load(
+                &self.data_dir,
+                catalog_path,
+                source,
+                &locator,
+                expected_logical_size,
+            )?
+            .stage(target, expected_logical_size.min(prefix_length as u64));
+        }
+        if crate::image::is_archive(&spec.primary) {
+            return archive_catalog::Member::load(
                 &self.data_dir,
                 catalog_path,
                 source,
@@ -2832,8 +2856,7 @@ impl TskImageContentReader {
         let spec = self.resolve_image_for_read(source)?;
         let invocation = deleted_candidate_invocation(&verified)?;
         let direct_done = if let Some(cache) = &self.direct_reader
-            && !crate::image::is_ad1(&spec.primary)
-            && !crate::image::is_zip(&spec.primary)
+            && !crate::image::is_logical_container(&spec.primary)
             && let Some(fs_offset) = invocation
                 .filesystem_offset_sectors
                 .checked_mul(invocation.sector_size)
@@ -3142,8 +3165,7 @@ impl TskImageContentReader {
             .checked_mul(verified.block_size)
             .and_then(|off| verified.filesystem_offset.checked_add(off));
         let direct_done = if let Some(cache) = &self.direct_reader
-            && !crate::image::is_ad1(&spec.primary)
-            && !crate::image::is_zip(&spec.primary)
+            && !crate::image::is_logical_container(&spec.primary)
             && let Some(start_byte) = start_byte
         {
             cache.try_extract_raw_range_to(
@@ -4468,15 +4490,22 @@ fn load_verified_deleted_file_candidates(
     })?;
     let raw = rows.collect::<Result<Vec<_>, _>>()?;
 
-    let mut stream_identities = HashMap::<(i64, i64, Option<i64>), HashSet<(i64, i64)>>::new();
+    let mut stream_identities = HashMap::<(i64, i64, Option<i64>), HashSet<Option<(i64, i64)>>>::new();
     for row in &raw {
-        if let (Some(attribute_type), Some(attribute_id)) = (row.2, row.3) {
-            if attribute_type > 0 && attribute_id >= 0 {
+        match (row.2, row.3) {
+            (Some(attribute_type), Some(attribute_id)) if attribute_type > 0 && attribute_id >= 0 => {
                 stream_identities
                     .entry((row.1, row.4, row.5))
                     .or_default()
-                    .insert((attribute_type, attribute_id));
+                    .insert(Some((attribute_type, attribute_id)));
             }
+            (None, None) => {
+                stream_identities
+                    .entry((row.1, row.4, row.5))
+                    .or_default()
+                    .insert(None);
+            }
+            _ => {}
         }
     }
 
@@ -4499,11 +4528,10 @@ fn load_verified_deleted_file_candidates(
         if candidates.len() == maximum_files {
             break;
         }
-        let Some(attribute_type) = attribute_type.filter(|value| *value > 0) else {
-            continue;
-        };
-        let Some(attribute_id) = attribute_id.filter(|value| *value >= 0) else {
-            continue;
+        let parsed_attr = match (attribute_type, attribute_id) {
+            (Some(t), Some(id)) if t > 0 && id >= 0 => Some((t, id)),
+            (None, None) => None,
+            _ => continue,
         };
         if stream_identities
             .get(&(filesystem_object_id, metadata_address, metadata_sequence))
@@ -4564,10 +4592,21 @@ fn load_verified_deleted_file_candidates(
         if logical_path.len() > 4_096 {
             continue;
         }
-        let attribute_type = u32::try_from(attribute_type)
-            .map_err(|_| AppError::Conflict("deleted-file attribute type exceeds u32".into()))?;
-        let attribute_id = u16::try_from(attribute_id)
-            .map_err(|_| AppError::Conflict("deleted-file attribute id exceeds u16".into()))?;
+        let (attribute_type, attribute_id) = match parsed_attr {
+            Some((t, id)) => (
+                Some(
+                    u32::try_from(t).map_err(|_| {
+                        AppError::Conflict("deleted-file attribute type exceeds u32".into())
+                    })?,
+                ),
+                Some(
+                    u16::try_from(id).map_err(|_| {
+                        AppError::Conflict("deleted-file attribute id exceeds u16".into())
+                    })?,
+                ),
+            ),
+            None => (None, None),
+        };
         let metadata_address_u64 = u64::try_from(metadata_address)
             .map_err(|_| AppError::Conflict("deleted-file metadata address is negative".into()))?;
         let metadata_sequence_u64 = metadata_sequence
@@ -4577,9 +4616,12 @@ fn load_verified_deleted_file_candidates(
                 })
             })
             .transpose()?;
-        let id = format!(
-            "tsk-deleted:{object_id}:{filesystem_object_id}:{metadata_address}:{attribute_type}:{attribute_id}"
-        );
+        let id = match (attribute_type, attribute_id) {
+            (Some(t), Some(id)) => format!(
+                "tsk-deleted:{object_id}:{filesystem_object_id}:{metadata_address}:{t}:{id}"
+            ),
+            _ => format!("tsk-deleted:{object_id}:{filesystem_object_id}:{metadata_address}"),
+        };
         candidates.push(DeletedFileCandidate {
             id,
             source_object_id: object_id,
@@ -4588,8 +4630,8 @@ fn load_verified_deleted_file_candidates(
             sector_size,
             metadata_address: metadata_address_u64,
             metadata_sequence: metadata_sequence_u64,
-            attribute_type: Some(attribute_type),
-            attribute_id: Some(attribute_id),
+            attribute_type,
+            attribute_id,
             logical_path,
             name,
             size,
@@ -4655,11 +4697,10 @@ fn verify_single_deleted_file_candidate(
         filesystem_offset,
         sector_size,
     ) = row;
-    let Some(attribute_type) = attribute_type.filter(|value| *value > 0) else {
-        return Err(AppError::NotFound("deleted image file".into()));
-    };
-    let Some(attribute_id) = attribute_id.filter(|value| *value >= 0) else {
-        return Err(AppError::NotFound("deleted image file".into()));
+    let parsed_attr = match (attribute_type, attribute_id) {
+        (Some(t), Some(id)) if t > 0 && id >= 0 => Some((t, id)),
+        (None, None) => None,
+        _ => return Err(AppError::NotFound("deleted image file".into())),
     };
     let mut sibling_stmt = connection.prepare_cached(
         "SELECT attr_type, attr_id FROM tsk_files
@@ -4669,15 +4710,21 @@ fn verify_single_deleted_file_candidate(
             AND (COALESCE(dir_flags,0)&2)<>0
             AND (COALESCE(meta_flags,0)&2)<>0
             AND meta_seq IS ?3
-            AND attr_type > 0 AND attr_id >= 0",
+            AND ((attr_type IS NULL AND attr_id IS NULL)
+                 OR (attr_type > 0 AND attr_id >= 0))",
     )?;
-    let mut distinct_streams = HashSet::new();
+    let mut distinct_streams: HashSet<Option<(i64, i64)>> = HashSet::new();
     let siblings = sibling_stmt.query_map(
         params![filesystem_object_id, metadata_address, metadata_sequence],
-        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?)),
     )?;
     for s in siblings {
-        distinct_streams.insert(s?);
+        let pair = match s? {
+            (Some(t), Some(id)) => Some((t, id)),
+            (None, None) => None,
+            _ => continue,
+        };
+        distinct_streams.insert(pair);
         if distinct_streams.len() > 1 {
             return Err(AppError::NotFound("deleted image file".into()));
         }
@@ -4732,10 +4779,21 @@ fn verify_single_deleted_file_candidate(
     if logical_path.len() > 4_096 {
         return Err(AppError::NotFound("deleted image file".into()));
     }
-    let attribute_type = u32::try_from(attribute_type)
-        .map_err(|_| AppError::Conflict("deleted-file attribute type exceeds u32".into()))?;
-    let attribute_id = u16::try_from(attribute_id)
-        .map_err(|_| AppError::Conflict("deleted-file attribute id exceeds u16".into()))?;
+    let (attribute_type, attribute_id) = match parsed_attr {
+        Some((t, id)) => (
+            Some(
+                u32::try_from(t).map_err(|_| {
+                    AppError::Conflict("deleted-file attribute type exceeds u32".into())
+                })?,
+            ),
+            Some(
+                u16::try_from(id).map_err(|_| {
+                    AppError::Conflict("deleted-file attribute id exceeds u16".into())
+                })?,
+            ),
+        ),
+        None => (None, None),
+    };
     let metadata_address_u64 = u64::try_from(metadata_address)
         .map_err(|_| AppError::Conflict("deleted-file metadata address is negative".into()))?;
     let metadata_sequence_u64 = metadata_sequence
@@ -4745,9 +4803,12 @@ fn verify_single_deleted_file_candidate(
             })
         })
         .transpose()?;
-    let id = format!(
-        "tsk-deleted:{object_id}:{filesystem_object_id}:{metadata_address}:{attribute_type}:{attribute_id}"
-    );
+    let id = match (attribute_type, attribute_id) {
+        (Some(t), Some(id)) => format!(
+            "tsk-deleted:{object_id}:{filesystem_object_id}:{metadata_address}:{t}:{id}"
+        ),
+        _ => format!("tsk-deleted:{object_id}:{filesystem_object_id}:{metadata_address}"),
+    };
     Ok(DeletedFileCandidate {
         id,
         source_object_id: object_id,
@@ -4756,8 +4817,8 @@ fn verify_single_deleted_file_candidate(
         sector_size,
         metadata_address: metadata_address_u64,
         metadata_sequence: metadata_sequence_u64,
-        attribute_type: Some(attribute_type),
-        attribute_id: Some(attribute_id),
+        attribute_type,
+        attribute_id,
         logical_path,
         name,
         size,
@@ -10052,7 +10113,8 @@ fn load_catalog_invocation_with_connection(
             "{LOAD_INVOCATION_SQL}
             AND f.obj_id>0 AND f.fs_obj_id>0 AND img.obj_id>0 AND f.type=0
             AND (f.dir_flags & 3)=2 AND (f.meta_flags & 3)=2
-            AND f.attr_type BETWEEN 1 AND 4294967295 AND f.attr_id BETWEEN 0 AND 65535
+            AND ((f.attr_type IS NULL AND f.attr_id IS NULL)
+                 OR (f.attr_type BETWEEN 1 AND 4294967295 AND f.attr_id BETWEEN 0 AND 65535))
             AND f.meta_addr>=0 AND COALESCE(img.ssize,0)>=0
             AND NOT EXISTS (SELECT 1 FROM tsk_files other
                  WHERE other.fs_obj_id=f.fs_obj_id AND other.meta_addr=f.meta_addr

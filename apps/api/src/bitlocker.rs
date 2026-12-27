@@ -694,12 +694,12 @@ fn source_spec(spec: &DiskImageSpec) -> Value {
 
 fn format_hint(format: &str) -> &str {
     match format {
-        "Raw image" | "ISO image" => "raw",
+        "Raw image" | "ISO image" | "NTFS image" => "raw",
         "Split raw image" => "split_raw",
         "Expert Witness image" => "ewf_e01",
         "AFF image" | "AFF segmented image" | "AFF metadata image" => "aff",
         "VMware disk candidate (representation required for sparse)" => "vmdk",
-        "Fixed/raw-compatible virtual hard disk" => "vhd",
+        "Virtual hard disk (VHD)" | "Fixed/raw-compatible virtual hard disk" => "vhd",
         _ => "unknown",
     }
 }
@@ -782,6 +782,7 @@ mod tests {
     #[test]
     fn coordinator_format_names_map_to_worker_hints() {
         assert_eq!(format_hint("Raw image"), "raw");
+        assert_eq!(format_hint("NTFS image"), "raw");
         assert_eq!(format_hint("Split raw image"), "split_raw");
         assert_eq!(format_hint("Expert Witness image"), "ewf_e01");
         assert_eq!(format_hint("AD1 logical image"), "unknown");

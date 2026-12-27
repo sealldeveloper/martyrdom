@@ -1,8 +1,19 @@
 use super::{Command, Desktop, FileRecord, Path, PathBuf, egui};
 
+#[derive(Clone, Debug)]
+pub(super) enum BatchExtractTarget {
+    File(FileRecord),
+    FileId {
+        case_id: String,
+        file_id: String,
+        label: String,
+    },
+}
+
 #[derive(Default)]
 pub(super) struct Extraction {
     pub pending: Option<FileRecord>,
+    pub pending_batch: Vec<BatchExtractTarget>,
     pub busy: bool,
     destination: String,
     name: String,
@@ -131,6 +142,89 @@ impl Desktop {
 
     pub(super) fn extract_dialog(&mut self, ctx: &egui::Context) {
         self.extraction.status(ctx);
+        if !self.extraction.pending_batch.is_empty() {
+            if self.deletion_pending.is_some() {
+                self.extraction.pending_batch.clear();
+                return;
+            }
+            let count = self.extraction.pending_batch.len();
+            let mut start = false;
+            let mut cancel = false;
+            let destination = &mut self.extraction.destination;
+            let modal = egui::Modal::new(egui::Id::unique("extract-batch-entries")).show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 56.).clamp(240., 480.));
+                ui.heading(format!(
+                    "Extract {count} selected file{}",
+                    if count == 1 { "" } else { "s" }
+                ));
+                let preview: Vec<&str> = self
+                    .extraction
+                    .pending_batch
+                    .iter()
+                    .take(5)
+                    .map(|item| match item {
+                        BatchExtractTarget::File(f) => f.name.as_str(),
+                        BatchExtractTarget::FileId { label, .. } => label.as_str(),
+                    })
+                    .collect();
+                let more = if count > 5 {
+                    format!(" (+{} more)", count - 5)
+                } else {
+                    String::new()
+                };
+                ui.add(egui::Label::new(format!("{}{}", preview.join(", "), more)).wrap());
+                ui.add_space(6.);
+                ui.label("Destination folder");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(destination)
+                            .hint_text("Absolute path to an existing folder")
+                            .desired_width((ui.available_width() - 85.).max(100.)),
+                    );
+                    if ui.button("Browse…").clicked()
+                        && let Some(path) = rfd::FileDialog::new().pick_folder()
+                    {
+                        if let Some(path) = path.to_str() {
+                            *destination = path.to_owned();
+                        } else {
+                            destination.clear();
+                        }
+                    }
+                });
+                ui.weak("Copies each selected file into the destination folder without overwriting existing files.");
+                ui.horizontal(|ui| {
+                    cancel = ui.button("Cancel").clicked();
+                    start = ui
+                        .add_enabled(
+                            self.sources_verified && Path::new(destination).is_absolute(),
+                            egui::Button::new(format!("Extract {count} files")),
+                        )
+                        .clicked();
+                });
+            });
+            if start {
+                let items = std::mem::take(&mut self.extraction.pending_batch);
+                let progress = std::sync::Arc::new(super::extract::Progress::default());
+                let command = Command::ExtractBatch(
+                    items,
+                    PathBuf::from(destination.as_str()),
+                    progress.clone(),
+                );
+                if self.dispatch(command) {
+                    self.extraction.busy = true;
+                    self.extraction.progress = progress;
+                    self.extraction.name = format!("{count} files");
+                    self.extraction.total = None;
+                    self.extraction.result = None;
+                    ctx.request_repaint();
+                } else {
+                    self.error = Some("Extraction worker unavailable".into());
+                }
+            } else if cancel || modal.should_close() {
+                self.extraction.pending_batch.clear();
+            }
+            return;
+        }
         let Some(file) = self.extraction.pending.as_ref() else {
             return;
         };

@@ -2,7 +2,7 @@
 //! engine replacing The Sleuth Kit (`tsk_loaddb`, `icat`, `fls`, `blkcat`).
 //!
 //! Supported containers (via `direct_image::DiskImageBackend`):
-//! - Raw (`.img`, `.dd`, `.raw`, `.iso`, fixed `.vhd`)
+//! - Raw (`.img`, `.dd`, `.raw`, `.ntfs`, `.iso`, fixed `.vhd`)
 //! - Split-Raw (`.001`, `.002`, ...)
 //! - Expert Witness EWF v1 (`.E01`–`.Exx`) with `zlib-rs` SIMD + sharded LRU cache
 //! - Dynamic VHD (`.vhd` with `cxsparse` BAT + sector bitmap)
@@ -17,7 +17,9 @@
 //! - ext2 / ext3 / ext4 (`ext_fs.rs`)
 //! - FAT12 / FAT16 / FAT32 & exFAT (`fat_fs.rs`)
 //! - ISO 9660 / Joliet (`iso9660_fs.rs`)
+//! - BTRFS (`btrfs_fs.rs`)
 
+pub(crate) mod btrfs_fs;
 pub(crate) mod catalog_writer;
 pub(crate) mod ext_fs;
 pub(crate) mod fat_fs;
@@ -32,6 +34,7 @@ use crate::direct_image::{DirectNtfsVolume, DiskImageBackend};
 use crate::error::{AppError, AppResult};
 use crate::image::DiskImageSpec;
 
+use self::btrfs_fs::DirectBtrfsVolume;
 use self::catalog_writer::NativeCatalogBuilder;
 use self::ext_fs::DirectExtVolume;
 use self::fat_fs::{DirectExfatVolume, DirectFatVolume};
@@ -46,6 +49,7 @@ pub(crate) enum DirectVolume {
     Fat(DirectFatVolume),
     Exfat(DirectExfatVolume),
     Iso(DirectIsoVolume),
+    Btrfs(DirectBtrfsVolume),
 }
 
 impl DirectVolume {
@@ -77,6 +81,9 @@ impl DirectVolume {
         if let Some(iso) = DirectIsoVolume::open(backend, fs_offset) {
             return Some(Self::Iso(iso));
         }
+        if let Some(btrfs) = DirectBtrfsVolume::open(backend, fs_offset) {
+            return Some(Self::Btrfs(btrfs));
+        }
         None
     }
 
@@ -87,6 +94,7 @@ impl DirectVolume {
             Self::Fat(_) => "FAT",
             Self::Exfat(_) => "exFAT",
             Self::Iso(_) => "ISO 9660",
+            Self::Btrfs(_) => "BTRFS",
         }
     }
 
@@ -126,6 +134,9 @@ impl DirectVolume {
             ),
             Self::Iso(iso) => {
                 iso.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
+            }
+            Self::Btrfs(btrfs) => {
+                btrfs.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
             }
         }
     }
@@ -180,6 +191,7 @@ pub(crate) fn catalog_disk_image(
             DirectVolume::Fat(fat) => fat.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Exfat(exfat) => exfat.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Iso(iso) => iso.catalog_into(&backend, parent_obj_id, &mut builder),
+            DirectVolume::Btrfs(btrfs) => btrfs.catalog_into(&backend, parent_obj_id, &mut builder),
         };
         if added > 0 {
             total_entries += added;
@@ -220,6 +232,9 @@ pub(crate) fn catalog_disk_image(
                 DirectVolume::Iso(iso) => {
                     iso.catalog_into(&backend, builder.image_obj_id, &mut builder)
                 }
+                DirectVolume::Btrfs(btrfs) => {
+                    btrfs.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
             };
             total_entries += added;
             if added > 0 {
@@ -230,7 +245,7 @@ pub(crate) fn catalog_disk_image(
 
     if builder.filesystems.is_empty() || total_entries == 0 {
         let hint = if builder.vs_obj_id.is_some() {
-            "recognized partition topology, but no supported filesystem (NTFS, ext2/3/4, FAT12/16/32, exFAT, ISO 9660, FATX/XTAF)"
+            "recognized partition topology, but no supported filesystem (NTFS, ext2/3/4, FAT12/16/32, exFAT, ISO 9660, BTRFS, FATX/XTAF)"
         } else {
             "no supported filesystem or partition topology (possible encrypted or raw unformatted media)"
         };
@@ -524,6 +539,193 @@ mod tests {
             .unwrap()
             .expect("direct ISO read");
         assert_eq!(&bytes, b"Hello pure-Rust ISO!\n");
+    }
+
+    #[test]
+    fn catalogs_and_reads_ntfs_extension_with_resident_compressed_ads() {
+        let cluster_size = 4096usize;
+        let mut img = vec![0u8; 32 * cluster_size];
+        // Partitionless NTFS boot sector (like TCP1P 2023 hide_and_split challenge.ntfs)
+        img[0..3].copy_from_slice(&[0xEB, 0x52, 0x90]);
+        img[3..11].copy_from_slice(b"NTFS    ");
+        img[11..13].copy_from_slice(&512u16.to_le_bytes()); // bytes/sector
+        img[13] = 8; // sectors/cluster (4096 B)
+        img[40..48].copy_from_slice(&((32 * 8 - 1) as u64).to_le_bytes()); // total sectors
+        img[48..56].copy_from_slice(&4u64.to_le_bytes()); // $MFT at cluster 4
+        img[64] = (-10i8) as u8; // 1024-byte MFT records
+        img[510] = 0x55;
+        img[511] = 0xAA;
+
+        let finalize_mft = |rec: &mut [u8; 1024], used_end: usize, flags: u16| {
+            rec[0..4].copy_from_slice(b"FILE");
+            rec[4..6].copy_from_slice(&48u16.to_le_bytes()); // USA offset
+            rec[6..8].copy_from_slice(&3u16.to_le_bytes()); // USA count (seq + 2 sectors)
+            rec[16..18].copy_from_slice(&1u16.to_le_bytes()); // sequence number
+            rec[20..22].copy_from_slice(&56u16.to_le_bytes()); // first attr offset
+            rec[22..24].copy_from_slice(&flags.to_le_bytes());
+            let end_off = used_end + 4;
+            rec[used_end..used_end + 4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+            rec[24..28].copy_from_slice(&(end_off as u32).to_le_bytes());
+            rec[28..32].copy_from_slice(&1024u32.to_le_bytes());
+            // USA fixup sequence number 1, preserve original last 2 bytes of each 512-byte sector
+            let s1 = [rec[510], rec[511]];
+            let s2 = [rec[1022], rec[1023]];
+            rec[48..50].copy_from_slice(&1u16.to_le_bytes());
+            rec[50..52].copy_from_slice(&s1);
+            rec[52..54].copy_from_slice(&s2);
+            rec[510..512].copy_from_slice(&1u16.to_le_bytes());
+            rec[1022..1024].copy_from_slice(&1u16.to_le_bytes());
+        };
+
+        // MFT record #0 ($MFT): 2 clusters (8 records) at LCN 4
+        let mut mft0 = [0u8; 1024];
+        let mut pos = 56;
+        let mft_run = [0x11u8, 0x02, 0x04, 0x00];
+        let attr0_len = 72usize;
+        mft0[pos..pos + 4].copy_from_slice(&0x80u32.to_le_bytes());
+        mft0[pos + 4..pos + 8].copy_from_slice(&(attr0_len as u32).to_le_bytes());
+        mft0[pos + 8] = 1; // non-resident
+        mft0[pos + 14..pos + 16].copy_from_slice(&0u16.to_le_bytes());
+        mft0[pos + 24..pos + 32].copy_from_slice(&1u64.to_le_bytes()); // highest_vcn = 1
+        mft0[pos + 32..pos + 34].copy_from_slice(&64u16.to_le_bytes());
+        mft0[pos + 40..pos + 48].copy_from_slice(&8192u64.to_le_bytes());
+        mft0[pos + 48..pos + 56].copy_from_slice(&8192u64.to_le_bytes());
+        mft0[pos + 56..pos + 64].copy_from_slice(&8192u64.to_le_bytes());
+        mft0[pos + 64..pos + 64 + mft_run.len()].copy_from_slice(&mft_run);
+        pos += attr0_len;
+        finalize_mft(&mut mft0, pos, 0x0001);
+        img[4 * cluster_size..4 * cluster_size + 1024].copy_from_slice(&mft0);
+
+        // MFT record #5 (Root dir ".")
+        let mut mft5 = [0u8; 1024];
+        finalize_mft(&mut mft5, 56, 0x0003);
+        img[4 * cluster_size + 5 * 1024..4 * cluster_size + 6 * 1024].copy_from_slice(&mft5);
+
+        // MFT record #7: flag00.txt with resident compressed-flagged default $DATA + ADS :flag0
+        let mut rec7 = [0u8; 1024];
+        let mut rpos = 56;
+        // $FILE_NAME (0x30)
+        let fname_utf16: Vec<u16> = "flag00.txt".encode_utf16().collect();
+        let fn_val_len = 66 + fname_utf16.len() * 2;
+        let fn_attr_len = (24 + fn_val_len).div_ceil(8) * 8;
+        rec7[rpos..rpos + 4].copy_from_slice(&0x30u32.to_le_bytes());
+        rec7[rpos + 4..rpos + 8].copy_from_slice(&(fn_attr_len as u32).to_le_bytes());
+        rec7[rpos + 14..rpos + 16].copy_from_slice(&1u16.to_le_bytes());
+        rec7[rpos + 16..rpos + 20].copy_from_slice(&(fn_val_len as u32).to_le_bytes());
+        rec7[rpos + 20..rpos + 22].copy_from_slice(&24u16.to_le_bytes());
+        rec7[rpos + 24..rpos + 32].copy_from_slice(&5u64.to_le_bytes()); // parent = root (5)
+        rec7[rpos + 24 + 64] = fname_utf16.len() as u8;
+        rec7[rpos + 24 + 65] = 3; // Win32+DOS namespace
+        for (i, ch) in fname_utf16.iter().enumerate() {
+            rec7[rpos + 24 + 66 + i * 2..rpos + 24 + 68 + i * 2]
+                .copy_from_slice(&ch.to_le_bytes());
+        }
+        rpos += fn_attr_len;
+
+        // Default resident $DATA (128-2) with NTFS_FLAG_COMPRESSED (0x0001) set!
+        let default_payload = b"dummy decoy text";
+        let d1_len = (24 + default_payload.len()).div_ceil(8) * 8;
+        rec7[rpos..rpos + 4].copy_from_slice(&0x80u32.to_le_bytes());
+        rec7[rpos + 4..rpos + 8].copy_from_slice(&(d1_len as u32).to_le_bytes());
+        rec7[rpos + 12..rpos + 14].copy_from_slice(&0x0001u16.to_le_bytes()); // NTFS_FLAG_COMPRESSED
+        rec7[rpos + 14..rpos + 16].copy_from_slice(&2u16.to_le_bytes());
+        rec7[rpos + 16..rpos + 20].copy_from_slice(&(default_payload.len() as u32).to_le_bytes());
+        rec7[rpos + 20..rpos + 22].copy_from_slice(&24u16.to_le_bytes());
+        rec7[rpos + 24..rpos + 24 + default_payload.len()].copy_from_slice(default_payload);
+        rpos += d1_len;
+
+        // Named resident ADS $DATA :flag0 (128-4) with NTFS_FLAG_COMPRESSED (0x0001) set!
+        let ads_name_utf16: Vec<u16> = "flag0".encode_utf16().collect();
+        let ads_payload = b"89504e470d0a1a0a";
+        let ads_name_off = 24usize;
+        let ads_val_off = (ads_name_off + ads_name_utf16.len() * 2).div_ceil(8) * 8;
+        let d2_len = (ads_val_off + ads_payload.len()).div_ceil(8) * 8;
+        rec7[rpos..rpos + 4].copy_from_slice(&0x80u32.to_le_bytes());
+        rec7[rpos + 4..rpos + 8].copy_from_slice(&(d2_len as u32).to_le_bytes());
+        rec7[rpos + 9] = ads_name_utf16.len() as u8;
+        rec7[rpos + 10..rpos + 12].copy_from_slice(&(ads_name_off as u16).to_le_bytes());
+        rec7[rpos + 12..rpos + 14].copy_from_slice(&0x0001u16.to_le_bytes()); // NTFS_FLAG_COMPRESSED
+        rec7[rpos + 14..rpos + 16].copy_from_slice(&4u16.to_le_bytes());
+        rec7[rpos + 16..rpos + 20].copy_from_slice(&(ads_payload.len() as u32).to_le_bytes());
+        rec7[rpos + 20..rpos + 22].copy_from_slice(&(ads_val_off as u16).to_le_bytes());
+        for (i, ch) in ads_name_utf16.iter().enumerate() {
+            rec7[rpos + ads_name_off + i * 2..rpos + ads_name_off + 2 + i * 2]
+                .copy_from_slice(&ch.to_le_bytes());
+        }
+        rec7[rpos + ads_val_off..rpos + ads_val_off + ads_payload.len()]
+            .copy_from_slice(ads_payload);
+        rpos += d2_len;
+
+        finalize_mft(&mut rec7, rpos, 0x0001);
+        img[4 * cluster_size + 7 * 1024..4 * cluster_size + 8 * 1024].copy_from_slice(&rec7);
+
+        let temp = tempfile::tempdir().unwrap();
+        let ntfs_path = temp.path().join("challenge.ntfs");
+        std::fs::write(&ntfs_path, &img).unwrap();
+
+        let spec = validate_disk_image(&ntfs_path).unwrap();
+        assert_eq!(spec.format, "NTFS image");
+        let cat = temp.path().join("ntfs.sqlite");
+        let msg = catalog_disk_image(&cat, &spec, |_, _| {}).unwrap();
+        assert!(msg.contains("NTFS"), "{msg}");
+
+        let conn = Connection::open(&cat).unwrap();
+        let (def_addr, def_size): (String, u64) = conn
+            .query_row(
+                "SELECT meta_addr || '-' || attr_type || '-' || attr_id, size FROM tsk_files WHERE name = 'flag00.txt'",
+                [],
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)),
+            )
+            .unwrap();
+        assert_eq!(def_addr, "7-128-2");
+        assert_eq!(def_size, default_payload.len() as u64);
+
+        let (ads_addr, ads_size): (String, u64) = conn
+            .query_row(
+                "SELECT meta_addr || '-' || attr_type || '-' || attr_id, size FROM tsk_files WHERE name = 'flag00.txt:flag0'",
+                [],
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)),
+            )
+            .unwrap();
+        assert_eq!(ads_addr, "7-128-4");
+        assert_eq!(ads_size, ads_payload.len() as u64);
+
+        let cache = DirectImageCache::new();
+        let got_def = cache
+            .try_read_range(
+                &spec.segments,
+                spec.tsk_image_type,
+                0,
+                &def_addr,
+                Some(""),
+                false,
+                false,
+                0,
+                def_size,
+                0,
+                def_size as usize,
+            )
+            .unwrap()
+            .expect("resident compressed-flagged default stream must read natively");
+        assert_eq!(&got_def, default_payload);
+
+        let got_ads = cache
+            .try_read_range(
+                &spec.segments,
+                spec.tsk_image_type,
+                0,
+                &ads_addr,
+                Some("flag0"),
+                false,
+                false,
+                0,
+                ads_size,
+                0,
+                ads_size as usize,
+            )
+            .unwrap()
+            .expect("resident compressed-flagged ADS stream must read natively");
+        assert_eq!(&got_ads, ads_payload);
     }
 
     #[test]

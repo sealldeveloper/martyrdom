@@ -47,7 +47,7 @@ pub(crate) enum ZipLayout {
     WrappedDiskImage(Vec<WrappedMember>),
 }
 
-fn open_readonly(path: &Path) -> Result<File, String> {
+pub(crate) fn open_readonly(path: &Path) -> Result<File, String> {
     let info = fs::symlink_metadata(path).map_err(|e| format!("cannot inspect ZIP image: {e}"))?;
     if info.file_type().is_symlink() || !info.is_file() {
         return Err("ZIP disk-image source must be a regular non-symlink file".into());
@@ -68,7 +68,7 @@ fn is_symlink_mode(unix_mode: Option<u32>) -> bool {
     unix_mode.is_some_and(|mode| (mode & 0o170000) == 0o120000)
 }
 
-fn normalize_zip_path(raw: &str) -> Result<(String, bool), String> {
+pub(crate) fn normalize_zip_path(raw: &str) -> Result<(String, bool), String> {
     if raw.contains('\0') {
         return Err("ZIP entry path contains NUL byte".into());
     }
@@ -115,7 +115,7 @@ fn dos_datetime_to_unix(dt: Option<zip::DateTime>) -> Option<i64> {
     Some(naive.and_utc().timestamp())
 }
 
-fn is_macosx_clutter(normalized_path: &str) -> bool {
+pub(crate) fn is_macosx_clutter(normalized_path: &str) -> bool {
     normalized_path == "__MACOSX"
         || normalized_path.starts_with("__MACOSX/")
         || normalized_path
@@ -124,7 +124,7 @@ fn is_macosx_clutter(normalized_path: &str) -> bool {
             .is_some_and(|name| name == ".DS_Store" || name.starts_with("._"))
 }
 
-fn looks_like_wrapped_disk_header(extension: &str, prefix: &[u8], size: u64) -> bool {
+pub(crate) fn looks_like_wrapped_disk_header(extension: &str, prefix: &[u8], size: u64) -> bool {
     match extension {
         "ad1" => prefix.starts_with(b"ADSEGMENTEDFILE\0"),
         "aff" | "afd" | "afm" => prefix.starts_with(b"AFF10\r\n\0"),
@@ -133,17 +133,19 @@ fn looks_like_wrapped_disk_header(extension: &str, prefix: &[u8], size: u64) -> 
         }
         "vhd" => size >= 512 && size % 512 == 0,
         "vmdk" => {
-            // Only unwrap flat/raw VMDK extents cross-platform; sparse VMDKs
-            // require dedicated isolated conversion rather than raw extraction.
-            !prefix.starts_with(b"KDMV")
-                && !prefix
-                    .windows(b"# Disk DescriptorFile".len())
-                    .any(|w| w == b"# Disk DescriptorFile")
+            // Support both flat/raw VMDK extents and valid monolithic/streamOptimized
+            // KDMV sparse VMDKs (read directly in pure Rust via `VmdkSparseImage`).
+            if prefix.starts_with(b"KDMV") {
+                return prefix.len() >= 512 && size >= 1024;
+            }
+            !prefix
+                .windows(b"# Disk DescriptorFile".len())
+                .any(|w| w == b"# Disk DescriptorFile")
                 && size >= 512
                 && size % 512 == 0
         }
         "iso" => size >= 2048,
-        "img" | "dd" | "raw" => {
+        "img" | "dd" | "raw" | "ntfs" => {
             if size < 512 {
                 return false;
             }
@@ -172,7 +174,7 @@ fn looks_like_wrapped_disk_header(extension: &str, prefix: &[u8], size: u64) -> 
     }
 }
 
-fn is_acquisition_sidecar(normalized_path: &str, size: u64) -> bool {
+pub(crate) fn is_acquisition_sidecar(normalized_path: &str, size: u64) -> bool {
     if size > MAX_COMPANION_METADATA_BYTES {
         return false;
     }
@@ -188,6 +190,10 @@ fn is_acquisition_sidecar(normalized_path: &str, size: u64) -> bool {
                 || ext.eq_ignore_ascii_case("sha256")
                 || ext.eq_ignore_ascii_case("log")
                 || ext.eq_ignore_ascii_case("csv")
+                || ext.eq_ignore_ascii_case("ovf")
+                || ext.eq_ignore_ascii_case("mf")
+                || ext.eq_ignore_ascii_case("cert")
+                || ext.eq_ignore_ascii_case("nvram")
         })
 }
 

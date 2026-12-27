@@ -219,20 +219,21 @@ pub fn ensure_quiescent(data_dir: &Path, case: &str, source: Option<&str>) -> Ap
 /// back to interpreting a sparse VMDK as raw bytes.
 pub fn resolve(data_dir: &Path, source: &DataSourceRecord) -> AppResult<DiskImageSpec> {
     let source_path = Path::new(&source.canonical_path);
-    if crate::image::is_zip(source_path) {
+    if crate::image::is_zip(source_path) || crate::image::is_archive(source_path) {
         let root = scoped_root(data_dir, &source.case_id, &source.id)?;
         if root.join("zip-manifest.json").try_exists()? {
             return resolve_zip_wrapped(data_dir, source);
         }
         let info = fs::symlink_metadata(source_path)?;
         if info.file_type().is_symlink() || !info.is_file() {
-            return Err(refused("ZIP disk-image source must be a regular file"));
+            return Err(refused("archive disk-image source must be a regular file"));
         }
         let canonical = source_path.canonicalize()?;
+        let format = crate::image::image_type_for_path(&canonical).unwrap_or("ZIP logical image");
         return Ok(DiskImageSpec {
             primary: canonical.clone(),
             segments: vec![canonical],
-            format: "ZIP logical image",
+            format,
             tsk_image_type: None,
             requires_representation: false,
             requires_zip_extraction: false,
@@ -427,13 +428,29 @@ fn prepare_zip_wrapped(
     if manifest_path.try_exists()? {
         return resolve_zip_wrapped(data_dir, source);
     }
-    let zip_path = Path::new(&source.canonical_path);
-    let stamp = zip_source_stamp(zip_path)?;
-    let members = match crate::zip_image::validate_zip(zip_path)? {
-        crate::zip_image::ZipLayout::WrappedDiskImage(members) => members,
-        crate::zip_image::ZipLayout::Logical => {
-            return Err(refused("ZIP archive no longer wraps a disk image"));
+    let archive_path = Path::new(&source.canonical_path);
+    let stamp = zip_source_stamp(archive_path)?;
+    let is_zip = crate::image::is_zip(archive_path);
+    let zip_members = if is_zip {
+        match crate::zip_image::validate_zip(archive_path)? {
+            crate::zip_image::ZipLayout::WrappedDiskImage(members) => Some(members),
+            crate::zip_image::ZipLayout::Logical => {
+                return Err(refused("ZIP archive no longer wraps a disk image"));
+            }
         }
+    } else {
+        None
+    };
+    let archive_members = if !is_zip {
+        let (kind, layout) = crate::archive_image::validate_archive(archive_path)?;
+        match layout {
+            crate::archive_image::ArchiveLayout::WrappedDiskImage(members) => Some((kind, members)),
+            crate::archive_image::ArchiveLayout::Logical => {
+                return Err(refused("archive no longer wraps a disk image"));
+            }
+        }
+    } else {
+        None
     };
     let parent = root
         .parent()
@@ -456,21 +473,34 @@ fn prepare_zip_wrapped(
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&extracted_dir, fs::Permissions::from_mode(0o700))?;
     }
-    let extracted = match crate::zip_image::extract_wrapped_members_with_progress(
-        zip_path,
-        &members,
-        &extracted_dir,
-        on_progress,
-    ) {
+    let extract_result = if let Some(members) = zip_members {
+        crate::zip_image::extract_wrapped_members_with_progress(
+            archive_path,
+            &members,
+            &extracted_dir,
+            on_progress,
+        )
+    } else if let Some((kind, members)) = archive_members {
+        crate::archive_image::extract_wrapped_members_with_progress(
+            archive_path,
+            kind,
+            &members,
+            &extracted_dir,
+            on_progress,
+        )
+    } else {
+        Err(refused("unsupported wrapped archive container"))
+    };
+    let extracted = match extract_result {
         Ok(items) => items,
         Err(error) => {
             let _ = fs::remove_dir_all(&root);
             return Err(error);
         }
     };
-    if zip_source_stamp(zip_path)? != stamp {
+    if zip_source_stamp(archive_path)? != stamp {
         let _ = fs::remove_dir_all(&root);
-        return Err(refused("ZIP archive changed during extraction"));
+        return Err(refused("archive changed during extraction"));
     }
     let files_json: Vec<Value> = extracted
         .iter()

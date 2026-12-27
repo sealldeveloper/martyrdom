@@ -215,7 +215,7 @@ fn detect_format(source: &SourceSpec) -> (ImageFormat, ProbeConfidence) {
         "vmdk" => ImageFormat::Vmdk,
         "vhd" => ImageFormat::Vhd,
         "vhdx" => ImageFormat::Vhdx,
-        "001" | "002" | "003" | "raw" | "dd" | "img" => ImageFormat::Raw,
+        "001" | "002" | "003" | "raw" | "dd" | "img" | "ntfs" => ImageFormat::Raw,
         _ => ImageFormat::Unknown,
     };
     let confidence = if format == ImageFormat::Unknown {
@@ -250,6 +250,7 @@ mod tests {
         let temp = tempdir().unwrap();
         for (name, expected) in [
             ("disk.img", ImageFormat::Raw),
+            ("volume.ntfs", ImageFormat::Raw),
             ("disk.E01", ImageFormat::EwfE01),
             ("disk.aff4", ImageFormat::Aff),
             ("disk.vmdk", ImageFormat::Vmdk),

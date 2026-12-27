@@ -2644,10 +2644,13 @@ impl IngestService {
         job.total = None;
         let is_ad1 = crate::image::is_ad1(&spec.primary);
         let is_zip = crate::image::is_zip(&spec.primary);
+        let is_archive = crate::image::is_archive(&spec.primary);
         job.message = if is_ad1 {
             "Cataloging AD1 logical image".into()
         } else if is_zip {
             "Cataloging ZIP logical image".into()
+        } else if is_archive {
+            format!("Cataloging {} archive", spec.format)
         } else {
             format!("Cataloging {image_scope} with native filesystem engine")
         };
@@ -2672,6 +2675,9 @@ impl IngestService {
         } else if is_zip {
             crate::image_content::zip_catalog::create(&catalog_path, &source, &spec.primary)?;
             ("Importing ZIP logical image catalog".into(), true)
+        } else if is_archive {
+            crate::image_content::archive_catalog::create(&catalog_path, &source, &spec.primary)?;
+            (format!("Importing {} catalog", spec.format), true)
         } else if crate::image_content::fatx_catalog::has_fatx_partitions(&spec) {
             job.message = format!("Cataloging Xbox FATX/XTAF partitions in {image_scope}");
             self.control.update_job(&job)?;
@@ -25133,7 +25139,16 @@ fn file_record(
         data_source_id: source_id.into(),
         parent_id,
         name,
-        path: relative.to_string_lossy().replace('\\', "/"),
+        path: {
+            #[cfg(windows)]
+            {
+                relative.to_string_lossy().replace('\\', "/")
+            }
+            #[cfg(not(windows))]
+            {
+                relative.to_string_lossy().into_owned()
+            }
+        },
         extension,
         mime_type: mime_type.clone(),
         acquisition_mime_type: mime_type,

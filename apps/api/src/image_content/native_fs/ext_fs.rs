@@ -34,6 +34,8 @@ const EXT4_FEATURE_INCOMPAT_FLEX_BG: u32 = 0x0200;
 
 const EXT4_EXTENTS_FL: u32 = 0x0008_0000;
 const EXT4_INLINE_DATA_FL: u32 = 0x1000_0000;
+const EXT4_XATTR_MAGIC: u32 = 0xEA02_0000;
+const EXT4_XATTR_INDEX_SYSTEM: u8 = 7;
 
 const S_IFMT: u16 = 0xF000;
 const S_IFDIR: u16 = 0x4000;
@@ -88,6 +90,8 @@ struct ParsedInode {
     blocks_512: u64,
     flags: u32,
     i_block: [u8; 60],
+    file_acl: u64,
+    inline_xattr_tail: Vec<u8>,
 }
 
 impl ParsedInode {
@@ -270,9 +274,8 @@ impl DirectExtVolume {
             .fs_offset
             .checked_add(group.inode_table.checked_mul(self.block_size)?)?
             .checked_add(in_group.checked_mul(self.inode_size as u64)?)?;
-        let mut raw = [0u8; 256];
-        let read_len = self.inode_size.min(256);
-        image.read_exact(disk_off, &mut raw[..read_len]).ok()?;
+        let mut raw = vec![0u8; self.inode_size];
+        image.read_exact(disk_off, &mut raw).ok()?;
 
         let mode = u16::from_le_bytes([raw[0x00], raw[0x01]]);
         let uid_lo = u16::from_le_bytes([raw[0x02], raw[0x03]]) as u32;
@@ -287,23 +290,32 @@ impl DirectExtVolume {
         let flags = u32::from_le_bytes(raw[0x20..0x24].try_into().ok()?);
         let mut i_block = [0u8; 60];
         i_block.copy_from_slice(&raw[0x28..0x64]);
+        let file_acl_lo = u32::from_le_bytes(raw[0x68..0x6C].try_into().ok()?) as u64;
         let size_hi = if (mode & S_IFMT) == S_IFREG {
             u32::from_le_bytes(raw[0x6C..0x70].try_into().ok()?) as u64
         } else {
             0
         };
+        let file_acl_hi = u16::from_le_bytes([raw[0x76], raw[0x77]]) as u64;
         let uid_hi = u16::from_le_bytes([raw[0x78], raw[0x79]]) as u32;
         let gid_hi = u16::from_le_bytes([raw[0x7A], raw[0x7B]]) as u32;
-        let crtime = if read_len >= 0x94 {
-            let extra_isize = u16::from_le_bytes([raw[0x80], raw[0x81]]) as usize;
-            if extra_isize >= 20 {
-                let raw_cr = u32::from_le_bytes(raw[0x90..0x94].try_into().ok()?) as i32 as i64;
-                (raw_cr != 0).then_some(raw_cr)
-            } else {
-                None
-            }
+        let extra_isize = if raw.len() >= 0x82 {
+            u16::from_le_bytes([raw[0x80], raw[0x81]]) as usize
+        } else {
+            0
+        };
+        let crtime = if raw.len() >= 0x94 && extra_isize >= 20 {
+            let raw_cr = u32::from_le_bytes(raw[0x90..0x94].try_into().ok()?) as i32 as i64;
+            (raw_cr != 0).then_some(raw_cr)
         } else {
             None
+        };
+        let inline_xattr_tail = if (flags & EXT4_INLINE_DATA_FL) != 0
+            && raw.len() > 128 + extra_isize + 4
+        {
+            raw[128 + extra_isize..].to_vec()
+        } else {
+            Vec::new()
         };
 
         Some(ParsedInode {
@@ -321,6 +333,8 @@ impl DirectExtVolume {
             blocks_512: blocks_lo,
             flags,
             i_block,
+            file_acl: file_acl_lo | (file_acl_hi << 32),
+            inline_xattr_tail,
         })
     }
 
@@ -465,7 +479,21 @@ impl DirectExtVolume {
             return Ok(true);
         }
         if inode.uses_inline_data() {
-            return Ok(false);
+            let Some(full_inline) = self.read_inline_data(image, inode) else {
+                return Ok(false);
+            };
+            let start = usize::try_from(offset).ok();
+            let end = offset
+                .checked_add(remaining)
+                .and_then(|v| usize::try_from(v).ok());
+            let (Some(start), Some(end)) = (start, end) else {
+                return Ok(false);
+            };
+            if end > full_inline.len() {
+                return Ok(false);
+            }
+            writer.write_all(&full_inline[start..end])?;
+            return Ok(true);
         }
         // Fast inline symlink stored directly inside i_block[0..60].
         if inode.is_lnk() && inode.blocks_512 == 0 && inode.size <= 60 {
@@ -601,6 +629,32 @@ impl DirectExtVolume {
             return Ok(false);
         }
         self.stream_inode_slice(image, &inode, offset, length, writer)
+    }
+
+    fn read_inline_data(&self, image: &DiskImageBackend, inode: &ParsedInode) -> Option<Vec<u8>> {
+        let size = usize::try_from(inode.size).ok()?;
+        let mut out = Vec::with_capacity(size);
+        let head_len = size.min(60);
+        out.extend_from_slice(&inode.i_block[..head_len]);
+        if size > 60 {
+            let extra = find_xattr_system_data(&inode.inline_xattr_tail, 4, 4).or_else(|| {
+                if inode.file_acl == 0 || inode.file_acl >= self.blocks_count {
+                    return None;
+                }
+                let off = self
+                    .fs_offset
+                    .checked_add(inode.file_acl.checked_mul(self.block_size)?)?;
+                let mut blk = vec![0u8; self.block_size as usize];
+                image.read_exact(off, &mut blk).ok()?;
+                find_xattr_system_data(&blk, 32, 0)
+            })?;
+            let need = size - 60;
+            if extra.len() < need {
+                return None;
+            }
+            out.extend_from_slice(&extra[..need]);
+        }
+        Some(out)
     }
 
     fn read_inode_bytes(
@@ -1136,6 +1190,48 @@ fn parse_ext_dir_entries(data: &[u8], block_size: usize) -> Vec<ExtDirEntry> {
         block_start = block_end;
     }
     out
+}
+
+fn find_xattr_system_data(
+    buf: &[u8],
+    entries_start: usize,
+    value_base: usize,
+) -> Option<Vec<u8>> {
+    if buf.len() < entries_start + 4 {
+        return None;
+    }
+    let magic = u32::from_le_bytes(buf[0..4].try_into().ok()?);
+    if magic != EXT4_XATTR_MAGIC {
+        return None;
+    }
+    let mut pos = entries_start;
+    while pos + 16 <= buf.len() {
+        let name_len = buf[pos] as usize;
+        let name_index = buf[pos + 1];
+        let value_offs = u16::from_le_bytes([buf[pos + 2], buf[pos + 3]]) as usize;
+        let value_inum = u32::from_le_bytes(buf[pos + 4..pos + 8].try_into().ok()?);
+        let value_size = u32::from_le_bytes(buf[pos + 8..pos + 12].try_into().ok()?) as usize;
+        if name_len == 0 && name_index == 0 && value_offs == 0 && value_inum == 0 {
+            break;
+        }
+        let name_start = pos + 16;
+        let name_end = name_start.checked_add(name_len)?;
+        if name_end > buf.len() {
+            break;
+        }
+        if name_index == EXT4_XATTR_INDEX_SYSTEM
+            && &buf[name_start..name_end] == b"data"
+            && value_inum == 0
+        {
+            let val_start = value_base.checked_add(value_offs)?;
+            let val_end = val_start.checked_add(value_size)?;
+            return buf.get(val_start..val_end).map(|s| s.to_vec());
+        }
+        // ext4_xattr_entry is 4-byte aligned: (16 + name_len + 3) & !3
+        let entry_len = (16 + name_len + 3) & !3;
+        pos = pos.checked_add(entry_len)?;
+    }
+    None
 }
 
 fn write_zeros<W: Write>(writer: &mut W, mut count: usize, zeros: &[u8]) -> io::Result<()> {

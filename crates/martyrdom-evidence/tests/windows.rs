@@ -185,3 +185,16 @@ fn rejects_reparse_points_when_symlink_creation_is_permitted() {
         Err(EvidenceError::LinkRejected { .. })
     ));
 }
+
+#[test]
+fn accepts_canonicalized_verbatim_disk_root_paths() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path().join("####DOWNLOADS").join("memory-liar");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("memory.raw"), b"MEMORYDUMP").unwrap();
+    let canonical = fs::canonicalize(&dir).unwrap();
+    // On Windows, fs::canonicalize produces a \\?\X:\... verbatim disk path.
+    let root = EvidenceRoot::open(&canonical, RootOptions::default()).unwrap();
+    let file = root.open_file("memory.raw").unwrap();
+    assert_eq!(file.read_at(0, 10).unwrap(), b"MEMORYDUMP");
+}
