@@ -137,6 +137,33 @@ fn container(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<
     } else if h.starts_with(b"KDUMP   ") || h.starts_with(b"DISKDUMP") {
         a["platform"] = json!("linux");
         "vmcore"
+    } else if h[..h.len().min(512)]
+        .windows(34)
+        .any(|w| w == b"-----BEGIN BREAKPAD MICRODUMP-----")
+    {
+        if let Ok(text) = std::str::from_utf8(h) {
+            for line in text.lines().take(24) {
+                let body = line
+                    .split_once(": ")
+                    .map(|(_, r)| r)
+                    .unwrap_or(line)
+                    .trim_start();
+                if let Some(rest) = body.strip_prefix("O ") {
+                    let mut parts = rest.split_whitespace();
+                    match parts.next() {
+                        Some("L" | "A") => a["platform"] = json!("linux"),
+                        Some("M") => a["platform"] = json!("macos"),
+                        Some("W") => a["platform"] = json!("windows"),
+                        _ => {}
+                    }
+                    if let Some(arch) = parts.next() {
+                        a["architecture"] = json!(arch);
+                    }
+                    break;
+                }
+            }
+        }
+        "breakpad-microdump"
     } else if h.starts_with(b"EVF\x09\x0d\x0a\xff\0") || h.starts_with(b"LVF\x09\x0d\x0a\xff\0") {
         a["container_version"] = json!(1);
         "ewf"

@@ -28,6 +28,9 @@ pub(crate) const FS_TYPE_APFS: i64 = 0x8000;
 pub(crate) const FS_TYPE_XFS: i64 = 0x8100;
 pub(crate) const FS_TYPE_SQUASHFS: i64 = 0x8200;
 pub(crate) const FS_TYPE_UDF: i64 = 0x8300;
+pub(crate) const FS_TYPE_XISO: i64 = 0x8400;
+pub(crate) const FS_TYPE_CPIO: i64 = 0x8500;
+pub(crate) const FS_TYPE_REFS: i64 = 0x8600;
 
 /// TSK `tsk_files.type` constants.
 pub(crate) const FILE_DB_TYPE_FS: i64 = 0;
@@ -115,7 +118,7 @@ impl NativeCatalogBuilder {
     pub(crate) fn new(image_size: u64, topology: VolumeTopology) -> Self {
         let image_obj_id = 1_i64;
         let mut next_obj_id = 2_i64;
-        let sector_size = topology.sector_size.max(512);
+        let sector_size = if topology.sector_size == 0 { 512 } else { topology.sector_size };
         let vs_obj_id = if topology.kind != super::partitions::VolumeSystemKind::None {
             let id = next_obj_id;
             next_obj_id += 1;

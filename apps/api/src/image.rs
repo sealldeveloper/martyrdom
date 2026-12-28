@@ -371,7 +371,14 @@ fn classify_extension(extension: &str) -> Option<(&'static str, bool)> {
         "exfat" => Some(("exFAT image", false)),
         "hfs" | "hfsplus" | "apfs" => Some(("Apple filesystem image", false)),
         "xfs" => Some(("XFS image", false)),
+        "btrfs" => Some(("BTRFS image", false)),
+        "udf" => Some(("UDF image", false)),
+        "refs" => Some(("ReFS image", false)),
+        "cpio" => Some(("CPIO initramfs image", false)),
         "squashfs" | "sqsh" | "sfs" => Some(("SquashFS image", false)),
+        "bin" | "trx" | "chk" | "ubi" | "fw" | "rom" | "jffs2" | "cramfs" | "romfs" => {
+            Some(("Firmware image", false))
+        }
         "iso" => Some(("ISO image", false)),
         "dmg" => Some(("Apple DMG image", false)),
         "vhdx" => Some(("Hyper-V virtual disk (VHDX)", false)),

@@ -169,6 +169,8 @@ pub fn browser_context(input: &InputMessage) -> Map<String, Value> {
                 "Brave".to_owned()
             } else if is_vivaldi_path(&lower) {
                 "Vivaldi".to_owned()
+            } else if is_epic_path(&lower) {
+                "Epic Privacy Browser".to_owned()
             } else if is_opera_gx_path(&lower) {
                 "Opera GX".to_owned()
             } else if is_opera_path(&lower) {
@@ -219,6 +221,7 @@ fn is_edge_path(path: &str) -> bool {
     normalized.contains("/microsoft/edge/")
         || normalized.contains("/microsoft edge/")
         || normalized.contains("/edge/user data/")
+        || normalized.contains("/com.microsoft.emmx/")
 }
 
 fn is_brave_path(path: &str) -> bool {
@@ -226,10 +229,17 @@ fn is_brave_path(path: &str) -> bool {
     normalized.contains("/bravesoftware/brave-browser/")
         || normalized.contains("/brave-browser/")
         || normalized.contains("/brave/user data/")
+        || normalized.contains("/com.brave.browser/")
 }
 
 fn is_vivaldi_path(path: &str) -> bool {
     path.replace('\\', "/").contains("/vivaldi/")
+}
+
+fn is_epic_path(path: &str) -> bool {
+    let normalized = path.replace('\\', "/");
+    normalized.contains("/appdata/local/epic privacy browser/user data/")
+        || normalized.contains("/library/application support/hiddenreflex/epic/")
 }
 
 fn is_opera_gx_path(path: &str) -> bool {
@@ -243,6 +253,7 @@ fn is_opera_path(path: &str) -> bool {
     normalized.contains("/opera software/opera stable/")
         || normalized.contains("/library/application support/com.operasoftware.opera/")
         || normalized.contains("/.config/opera/")
+        || normalized.contains("/com.opera.browser/")
 }
 
 fn is_arc_path(path: &str) -> bool {
@@ -286,6 +297,7 @@ fn is_google_chrome_path(path: &str) -> bool {
         || normalized.contains("/google chrome/")
         || normalized.contains("/google-chrome/")
         || normalized.contains("/chrome/user data/")
+        || normalized.contains("/com.android.chrome/")
 }
 
 fn infer_profile(path: &str) -> Option<String> {
@@ -410,6 +422,22 @@ mod tests {
         assert_eq!(
             context("/evidence/Vivaldi/User Data/Profile 3/History")["browser"],
             "Vivaldi"
+        );
+        assert_eq!(
+            context("/Users/alice/Library/Application Support/HiddenReflex/Epic/Default/History")["browser"],
+            "Epic Privacy Browser"
+        );
+        assert_eq!(
+            context("C:\\Users\\Alice\\AppData\\Local\\Epic Privacy Browser\\User Data\\Default\\History")["browser"],
+            "Epic Privacy Browser"
+        );
+        assert_eq!(
+            context("/Dump/data/data/com.android.chrome/app_chrome/Default/History")["browser"],
+            "Google Chrome"
+        );
+        assert_eq!(
+            context("/Dump/data/data/com.opera.browser/app_opera/History")["browser"],
+            "Opera"
         );
         let gx = context("C:\\Users\\u\\AppData\\Roaming\\Opera Software\\Opera GX Stable\\History");
         assert_eq!(gx["browser"], "Opera GX");

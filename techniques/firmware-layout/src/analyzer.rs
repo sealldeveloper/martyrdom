@@ -63,6 +63,10 @@ enum CandidateKind {
     Jffs2,
     Cpio,
     UImage,
+    Fdt,
+    UefiFv,
+    CramFs,
+    RomFs,
 }
 
 impl CandidateKind {
@@ -74,6 +78,10 @@ impl CandidateKind {
             Self::Jffs2 => "jffs2",
             Self::Cpio => "cpio-newc",
             Self::UImage => "u-boot-uimage",
+            Self::Fdt => "u-boot-fit-fdt",
+            Self::UefiFv => "uefi-fv",
+            Self::CramFs => "cramfs",
+            Self::RomFs => "romfs",
         }
     }
 }
@@ -170,6 +178,15 @@ pub fn parse_input(
     }
 
     let mut file = File::open(&input.staged_path)?;
+    emit_header_firmware_images(
+        &mut file,
+        file_size,
+        bytes_scanned,
+        &source,
+        config,
+        sink,
+        &mut stats,
+    )?;
     let esp_partitions =
         validate_esp_partitions(&mut file, file_size, bytes_scanned, &candidates, cancelled)?;
     emit_esp_layout(
@@ -197,6 +214,10 @@ pub fn parse_input(
             CandidateKind::Jffs2 => 12,
             CandidateKind::Cpio => 110,
             CandidateKind::UImage => 64,
+            CandidateKind::Fdt => 40,
+            CandidateKind::UefiFv => 56,
+            CandidateKind::CramFs => 64,
+            CandidateKind::RomFs => 32,
         };
         if offset.saturating_add(required_header) > bytes_scanned {
             continue;
@@ -213,6 +234,16 @@ pub fn parse_input(
             CandidateKind::Cpio => parse_cpio(&mut file, offset, file_size, &source, bytes_scanned),
             CandidateKind::UImage => {
                 parse_uimage(&mut file, offset, file_size, &source, bytes_scanned)
+            }
+            CandidateKind::Fdt => parse_fdt(&mut file, offset, file_size, &source, bytes_scanned),
+            CandidateKind::UefiFv => {
+                parse_uefi_fv(&mut file, offset, file_size, &source, bytes_scanned)
+            }
+            CandidateKind::CramFs => {
+                parse_cramfs(&mut file, offset, file_size, &source, bytes_scanned)
+            }
+            CandidateKind::RomFs => {
+                parse_romfs(&mut file, offset, file_size, &source, bytes_scanned)
             }
         }?;
         if let Some(artifact) = artifact {
@@ -269,6 +300,11 @@ const CANDIDATE_FIRST_BYTE: [bool; 256] = {
     table[0x85] = true; // JFFS2 (0x85 0x19)
     table[b'0' as usize] = true; // CPIO newc ("070701" / "070702")
     table[0x27] = true; // U-Boot uImage (0x27 0x05 0x19 0x56)
+    table[0xd0] = true; // FDT / U-Boot FIT (0xd0 0x0d 0xfe 0xed)
+    table[b'_' as usize] = true; // UEFI Firmware Volume ("_FVH" at +0x28)
+    table[0x45] = true; // CramFS LE (0x45 0x3d 0xcd 0x28)
+    table[0x28] = true; // CramFS BE (0x28 0xcd 0x3d 0x45)
+    table[b'-' as usize] = true; // RomFS ("-rom1fs-")
     table
 };
 
@@ -390,7 +426,7 @@ fn scan_candidates(
 ) -> Result<(BTreeSet<(CandidateKind, u64)>, u64, BTreeSet<CandidateKind>), PluginError> {
     let mut file = File::open(path)?;
     let mut candidates = BTreeSet::new();
-    let mut counts = [0usize; 6];
+    let mut counts = [0usize; 10];
     let mut capped = BTreeSet::new();
     let mut window = vec![0_u8; OVERLAP + config.scan_chunk_bytes];
     let mut carry_len = 0usize;
@@ -440,7 +476,7 @@ fn scan_window(
     file_size: u64,
     config: &ParseConfig,
     out: &mut BTreeSet<(CandidateKind, u64)>,
-    counts: &mut [usize; 6],
+    counts: &mut [usize; 10],
     capped: &mut BTreeSet<CandidateKind>,
 ) {
     let min_offset = new_data_start.saturating_sub(OVERLAP as u64);
@@ -529,6 +565,70 @@ fn scan_window(
                         .is_some_and(|end| end <= file_size)
                 {
                     CandidateKind::UImage
+                } else {
+                    continue;
+                }
+            }
+            0xd0 if rest.len() >= 40 && rest.starts_with(&[0xd0, 0x0d, 0xfe, 0xed]) => {
+                let totalsize = u32::from_be_bytes(rest[4..8].try_into().unwrap()) as u64;
+                let version = u32::from_be_bytes(rest[20..24].try_into().unwrap());
+                if totalsize >= 40
+                    && (16..=17).contains(&version)
+                    && offset
+                        .checked_add(totalsize)
+                        .is_some_and(|end| end <= file_size)
+                {
+                    CandidateKind::Fdt
+                } else {
+                    continue;
+                }
+            }
+            b'_' if offset >= 0x28 && rest.len() >= 16 && rest.starts_with(b"_FVH") => {
+                let fv_off = offset - 0x28;
+                let hdr_len = u16::from_le_bytes(rest[8..10].try_into().unwrap()) as u64;
+                if (48..=4096).contains(&hdr_len) && fv_off % 8 == 0 {
+                    // Record the start of the FV header (offset - 0x28)
+                    let kind = CandidateKind::UefiFv;
+                    if !out.contains(&(kind, fv_off)) {
+                        let count = &mut counts[kind as usize];
+                        if *count >= config.max_matches_per_format {
+                            capped.insert(kind);
+                        } else {
+                            out.insert((kind, fv_off));
+                            *count += 1;
+                        }
+                    }
+                    continue;
+                } else {
+                    continue;
+                }
+            }
+            0x45 if rest.len() >= 64 && rest.starts_with(&[0x45, 0x3d, 0xcd, 0x28]) => {
+                let sz = u32::from_le_bytes(rest[4..8].try_into().unwrap()) as u64;
+                if sz >= 64
+                    && &rest[16..32] == b"Compressed ROMFS"
+                    && offset.checked_add(sz).is_some_and(|end| end <= file_size)
+                {
+                    CandidateKind::CramFs
+                } else {
+                    continue;
+                }
+            }
+            0x28 if rest.len() >= 64 && rest.starts_with(&[0x28, 0xcd, 0x3d, 0x45]) => {
+                let sz = u32::from_be_bytes(rest[4..8].try_into().unwrap()) as u64;
+                if sz >= 64
+                    && &rest[16..32] == b"Compressed ROMFS"
+                    && offset.checked_add(sz).is_some_and(|end| end <= file_size)
+                {
+                    CandidateKind::CramFs
+                } else {
+                    continue;
+                }
+            }
+            b'-' if rest.len() >= 32 && rest.starts_with(b"-rom1fs-") => {
+                let sz = u32::from_be_bytes(rest[8..12].try_into().unwrap()) as u64;
+                if sz >= 32 && offset.checked_add(sz).is_some_and(|end| end <= file_size) {
+                    CandidateKind::RomFs
                 } else {
                     continue;
                 }
@@ -1133,6 +1233,442 @@ fn parse_uimage(
         "validated U-Boot legacy image header",
         offset,
         64,
+    )))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_header_firmware_images(
+    file: &mut File,
+    file_size: u64,
+    bytes_scanned: u64,
+    source: &str,
+    config: &ParseConfig,
+    sink: &mut dyn ArtifactSink,
+    stats: &mut ParseStats,
+) -> Result<(), PluginError> {
+    if stats.artifacts as usize >= config.max_artifacts || file_size < 32 {
+        return Ok(());
+    }
+    let read_len = (file_size as usize).min(512);
+    let mut h = vec![0u8; read_len];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut h)?;
+
+    let mut emit = |format: &str,
+                    method: &str,
+                    hdr_len: u64,
+                    extra: Vec<(&str, Value)>,
+                    conf_msg: &str|
+     -> Result<(), PluginError> {
+        if stats.artifacts as usize >= config.max_artifacts {
+            return Ok(());
+        }
+        let mut attrs = Map::new();
+        insert_str(&mut attrs, "format", format);
+        insert_u64(&mut attrs, "offset", 0);
+        insert_u64(&mut attrs, "header_size", hdr_len);
+        insert_u64(&mut attrs, "file_size", file_size);
+        insert_u64(&mut attrs, "bytes_scanned", bytes_scanned);
+        for (k, v) in extra {
+            attrs.insert(k.to_owned(), v);
+        }
+        confidence(&mut attrs, "high", 96, conf_msg);
+        sink.artifact(make_artifact(
+            "firmware.image",
+            attrs,
+            source,
+            bytes_scanned,
+            method,
+            0,
+            hdr_len,
+        ))?;
+        stats.record(format);
+        Ok(())
+    };
+
+    // 1. Microsoft UF2 firmware image (512-byte blocks: 0x0a324655, 0x9e5d5157, end 0x0ab16f30)
+    if h.len() >= 512
+        && file_size % 512 == 0
+        && &h[0..4] == b"UF2\n"
+        && u32::from_le_bytes(h[4..8].try_into().unwrap()) == 0x9e5d_5157
+        && u32::from_le_bytes(h[508..512].try_into().unwrap()) == 0x0ab1_6f30
+    {
+        let flags = u32::from_le_bytes(h[8..12].try_into().unwrap());
+        let target_addr = u32::from_le_bytes(h[12..16].try_into().unwrap()) as u64;
+        let payload_sz = u32::from_le_bytes(h[16..20].try_into().unwrap()) as u64;
+        let num_blocks = u32::from_le_bytes(h[24..28].try_into().unwrap()) as u64;
+        let family_id = u32::from_le_bytes(h[28..32].try_into().unwrap());
+        let family_name = match family_id {
+            0xe48b_ff56 => "Raspberry Pi RP2040",
+            0xe48b_ff57 => "Raspberry Pi RP2350 (Absolute)",
+            0xe48b_ff59 => "Raspberry Pi RP2350 (ARM-S)",
+            0xe48b_ff5a => "Raspberry Pi RP2350 (RISC-V)",
+            0xbfdd_4eee => "ESP32-S2",
+            0xc47e_5767 => "ESP32-S3",
+            0x1c5f_21b0 => "ESP32",
+            0x5775_5a57 => "STM32F4",
+            0xada5_2840 => "Nordic nRF52840",
+            0x68ed_2b88 => "Microchip SAMD21",
+            0x5511_4460 => "Microchip SAMD51",
+            _ => "unknown",
+        };
+        let mut extra = vec![
+            ("target_address", Value::Number(Number::from(target_addr))),
+            ("block_payload_bytes", Value::Number(Number::from(payload_sz))),
+            ("block_count", Value::Number(Number::from(num_blocks))),
+        ];
+        if (flags & 0x2000) != 0 {
+            extra.push(("family_id", Value::String(format!("{family_id:#010x}"))));
+            extra.push(("family_name", Value::String(family_name.to_owned())));
+        }
+        emit(
+            "uf2-firmware",
+            "validated Microsoft UF2 firmware container",
+            32,
+            extra,
+            "UF2 block start/second/end magics and 512-byte block alignment are valid",
+        )?;
+        return Ok(());
+    }
+
+    // 2. Broadcom TRX router firmware ("HDR0")
+    if h.len() >= 28 && &h[0..4] == b"HDR0" {
+        let trx_len = u32::from_le_bytes(h[4..8].try_into().unwrap()) as u64;
+        let flags_ver = u32::from_le_bytes(h[12..16].try_into().unwrap());
+        let off0 = u32::from_le_bytes(h[16..20].try_into().unwrap()) as u64;
+        let off1 = u32::from_le_bytes(h[20..24].try_into().unwrap()) as u64;
+        let off2 = u32::from_le_bytes(h[24..28].try_into().unwrap()) as u64;
+        if trx_len >= 28 && trx_len <= file_size && off0 >= 28 && off0 <= trx_len {
+            emit(
+                "broadcom-trx",
+                "validated Broadcom TRX firmware header",
+                28,
+                vec![
+                    ("declared_size", Value::Number(Number::from(trx_len))),
+                    ("trx_version", Value::Number(Number::from((flags_ver >> 16) as u64))),
+                    ("partition_offsets", Value::Array(vec![
+                        Value::Number(Number::from(off0)),
+                        Value::Number(Number::from(off1)),
+                        Value::Number(Number::from(off2)),
+                    ])),
+                ],
+                "Broadcom TRX magic, bounded length, and partition offsets are valid",
+            )?;
+        }
+    }
+
+    // 3. Netgear CHK router firmware ("*#$^")
+    if h.len() >= 40 && &h[0..4] == b"*#$^" {
+        let hdr_len = u32::from_be_bytes(h[4..8].try_into().unwrap()) as u64;
+        let kernel_len = u32::from_be_bytes(h[24..28].try_into().unwrap()) as u64;
+        let rootfs_len = u32::from_be_bytes(h[28..32].try_into().unwrap()) as u64;
+        if (40..=256).contains(&hdr_len) && hdr_len + kernel_len + rootfs_len <= file_size {
+            let board_slice = &h[40..(hdr_len as usize).min(h.len())];
+            let board_end = board_slice
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(board_slice.len());
+            let board_id = String::from_utf8_lossy(&board_slice[..board_end]).into_owned();
+            let mut extra = vec![
+                ("kernel_size", Value::Number(Number::from(kernel_len))),
+                ("rootfs_size", Value::Number(Number::from(rootfs_len))),
+            ];
+            if !board_id.is_empty() {
+                extra.push(("board_id", Value::String(board_id)));
+            }
+            emit(
+                "netgear-chk",
+                "validated Netgear CHK firmware header",
+                hdr_len,
+                extra,
+                "Netgear CHK magic, header length, and kernel/rootfs bounds are valid",
+            )?;
+        }
+    }
+
+    // 4. Linux ARM64 boot executable Image ("ARM\x64" at +0x38)
+    if h.len() >= 64 && &h[0x38..0x3c] == b"ARMd" {
+        let text_off = u64::from_le_bytes(h[8..16].try_into().unwrap());
+        let image_size = u64::from_le_bytes(h[16..24].try_into().unwrap());
+        if image_size > 0 && image_size <= 256 * 1024 * 1024 {
+            emit(
+                "linux-arm64-image",
+                "validated Linux ARM64 boot image header",
+                64,
+                vec![
+                    ("text_offset", Value::Number(Number::from(text_off))),
+                    ("image_size", Value::Number(Number::from(image_size))),
+                    ("architecture", Value::String("arm64".into())),
+                ],
+                "Linux ARM64 kernel boot magic at +0x38 and bounded image_size are valid",
+            )?;
+        }
+    }
+
+    // 5. Buffalo "bgn\0" router firmware container
+    if h.len() >= 32 && &h[0..4] == b"bgn\0" && &h[20..25] == b"start" {
+        emit(
+            "buffalo-bgn",
+            "validated Buffalo bgn firmware container header",
+            32,
+            vec![("vendor", Value::String("Buffalo".into()))],
+            "Buffalo bgn firmware container magic and start tag are valid",
+        )?;
+    }
+
+    // 6. Netgear DNI/Sercomm/EAX firmware header ("NETGEAR" marker inside first 256 bytes)
+    if h.len() >= 256 && h[0..32].iter().take_while(|&&b| b.is_ascii_alphanumeric() || b == b'-').count() >= 4
+        && h[0x80..0x100].windows(7).any(|w| w == b"NETGEAR")
+    {
+        let model_end = h[0..32].iter().position(|&b| b == 0).unwrap_or(0);
+        let model = String::from_utf8_lossy(&h[0..model_end]).into_owned();
+        if !model.is_empty() && model.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            emit(
+                "netgear-firmware",
+                "validated Netgear model firmware header",
+                256,
+                vec![("model", Value::String(model))],
+                "Netgear model header and vendor marker are valid",
+            )?;
+        }
+    }
+
+    // 7. ARM Cortex-M bare-metal MCU vector table (SRAM initial SP + odd Thumb vectors in Flash)
+    if h.len() >= 32 {
+        let sp = u32::from_le_bytes(h[0..4].try_into().unwrap());
+        let reset = u32::from_le_bytes(h[4..8].try_into().unwrap());
+        let nmi = u32::from_le_bytes(h[8..12].try_into().unwrap());
+        let hardfault = u32::from_le_bytes(h[12..16].try_into().unwrap());
+        let sp_in_sram = (0x2000_0000..=0x2010_0000).contains(&sp) && (sp & 0x3 == 0 || (sp & 0x3 == 3 && sp.wrapping_add(1) & 0x3 == 0));
+        let in_flash = |v: u32| {
+            (v & 1) == 1
+                && (((0x0800_0000..0x0840_0000).contains(&v))
+                    || ((0x0000_0040..0x0040_0000).contains(&v) && (v as u64) < file_size + 0x1000))
+        };
+        if sp_in_sram && in_flash(reset) && in_flash(nmi) && in_flash(hardfault) {
+            let flash_base = reset & 0xFF00_0000;
+            if (nmi & 0xFF00_0000) == flash_base && (hardfault & 0xFF00_0000) == flash_base {
+                emit(
+                    "arm-cortex-m-firmware",
+                    "validated ARM Cortex-M vector table",
+                    32,
+                    vec![
+                        ("initial_sp", Value::String(format!("{sp:#010x}"))),
+                        ("reset_vector", Value::String(format!("{reset:#010x}"))),
+                        ("nmi_vector", Value::String(format!("{nmi:#010x}"))),
+                        ("hardfault_vector", Value::String(format!("{hardfault:#010x}"))),
+                        ("architecture", Value::String("arm-cortex-m".into())),
+                    ],
+                    "ARM Cortex-M SRAM initial SP and Thumb Reset/NMI/HardFault vectors are valid",
+                )?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn parse_fdt(
+    file: &mut File,
+    offset: u64,
+    file_size: u64,
+    source: &str,
+    bytes_scanned: u64,
+) -> Result<Option<Artifact>, PluginError> {
+    let Some(h) = read_exact_array::<40>(file, offset)? else {
+        return Ok(None);
+    };
+    if h[0..4] != [0xd0, 0x0d, 0xfe, 0xed] {
+        return Ok(None);
+    }
+    let totalsize = u32::from_be_bytes(h[4..8].try_into().unwrap()) as u64;
+    let off_dt_struct = u32::from_be_bytes(h[8..12].try_into().unwrap()) as u64;
+    let off_dt_strings = u32::from_be_bytes(h[12..16].try_into().unwrap()) as u64;
+    let version = u32::from_be_bytes(h[20..24].try_into().unwrap());
+    let size_dt_strings = u32::from_be_bytes(h[32..36].try_into().unwrap()) as u64;
+    let size_dt_struct = u32::from_be_bytes(h[36..40].try_into().unwrap()) as u64;
+    if !(16..=17).contains(&version)
+        || totalsize < 40
+        || offset.checked_add(totalsize).is_none_or(|e| e > file_size)
+        || off_dt_struct < 40
+        || off_dt_struct + size_dt_struct > totalsize
+        || off_dt_strings + size_dt_strings > totalsize
+    {
+        return Ok(None);
+    }
+    let mut attrs = Map::new();
+    insert_str(&mut attrs, "format", "u-boot-fit-fdt");
+    insert_u64(&mut attrs, "offset", offset);
+    insert_u64(&mut attrs, "total_size", totalsize);
+    insert_u64(&mut attrs, "fdt_version", version as u64);
+    insert_u64(&mut attrs, "struct_size", size_dt_struct);
+    insert_u64(&mut attrs, "strings_size", size_dt_strings);
+    insert_u64(&mut attrs, "file_size", file_size);
+    insert_u64(&mut attrs, "bytes_scanned", bytes_scanned);
+    confidence(
+        &mut attrs,
+        "high",
+        98,
+        "FDT/FIT magic, version, totalsize, and struct/strings block bounds are valid",
+    );
+    Ok(Some(make_artifact(
+        "firmware.image",
+        attrs,
+        source,
+        bytes_scanned,
+        "validated U-Boot FIT / Flattened Device Tree header",
+        offset,
+        40,
+    )))
+}
+
+fn parse_uefi_fv(
+    file: &mut File,
+    offset: u64,
+    file_size: u64,
+    source: &str,
+    bytes_scanned: u64,
+) -> Result<Option<Artifact>, PluginError> {
+    let Some(h) = read_exact_array::<56>(file, offset)? else {
+        return Ok(None);
+    };
+    if &h[0x28..0x2c] != b"_FVH" {
+        return Ok(None);
+    }
+    let fv_len = u64::from_le_bytes(h[0x20..0x28].try_into().unwrap());
+    let hdr_len = u16::from_le_bytes(h[0x30..0x32].try_into().unwrap()) as usize;
+    let revision = h[0x37];
+    if fv_len < 64
+        || offset.checked_add(fv_len).is_none_or(|e| e > file_size)
+        || !(48..=4096).contains(&hdr_len)
+        || hdr_len % 2 != 0
+        || offset.checked_add(hdr_len as u64).is_none_or(|e| e > file_size)
+        || revision == 0
+    {
+        return Ok(None);
+    }
+    let mut full_hdr = vec![0u8; hdr_len];
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(&mut full_hdr)?;
+    let sum: u16 = full_hdr
+        .chunks_exact(2)
+        .fold(0u16, |acc, c| acc.wrapping_add(u16::from_le_bytes([c[0], c[1]])));
+    if sum != 0 {
+        return Ok(None);
+    }
+    let g = &h[0x10..0x20];
+    let guid = format!(
+        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        u32::from_le_bytes(g[0..4].try_into().unwrap()),
+        u16::from_le_bytes(g[4..6].try_into().unwrap()),
+        u16::from_le_bytes(g[6..8].try_into().unwrap()),
+        g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]
+    );
+    let mut attrs = Map::new();
+    insert_str(&mut attrs, "format", "uefi-fv");
+    insert_u64(&mut attrs, "offset", offset);
+    insert_u64(&mut attrs, "volume_length", fv_len);
+    insert_u64(&mut attrs, "header_length", hdr_len as u64);
+    insert_u64(&mut attrs, "revision", revision as u64);
+    insert_str(&mut attrs, "filesystem_guid", &guid);
+    attrs.insert("header_checksum_valid".into(), Value::Bool(true));
+    insert_u64(&mut attrs, "file_size", file_size);
+    insert_u64(&mut attrs, "bytes_scanned", bytes_scanned);
+    confidence(
+        &mut attrs,
+        "high",
+        99,
+        "UEFI Firmware Volume _FVH signature, length bounds, and 16-bit header checksum are valid",
+    );
+    Ok(Some(make_artifact(
+        "firmware.image",
+        attrs,
+        source,
+        bytes_scanned,
+        "validated UEFI Firmware Volume header",
+        offset,
+        hdr_len as u64,
+    )))
+}
+
+fn parse_cramfs(
+    file: &mut File,
+    offset: u64,
+    file_size: u64,
+    source: &str,
+    bytes_scanned: u64,
+) -> Result<Option<Artifact>, PluginError> {
+    let Some(h) = read_exact_array::<64>(file, offset)? else {
+        return Ok(None);
+    };
+    let (little, sz) = if h[0..4] == [0x45, 0x3d, 0xcd, 0x28] {
+        (true, u32::from_le_bytes(h[4..8].try_into().unwrap()) as u64)
+    } else if h[0..4] == [0x28, 0xcd, 0x3d, 0x45] {
+        (false, u32::from_be_bytes(h[4..8].try_into().unwrap()) as u64)
+    } else {
+        return Ok(None);
+    };
+    if &h[16..32] != b"Compressed ROMFS" || sz < 64 || offset.checked_add(sz).is_none_or(|e| e > file_size) {
+        return Ok(None);
+    }
+    let mut attrs = base_fs_attributes(file_size, bytes_scanned, offset, "cramfs");
+    insert_str(&mut attrs, "endianness", if little { "little" } else { "big" });
+    insert_u64(&mut attrs, "declared_size", sz);
+    confidence(
+        &mut attrs,
+        "high",
+        98,
+        "CramFS magic, signature string, and declared size bounds are valid",
+    );
+    Ok(Some(make_artifact(
+        "storage.filesystem_signature",
+        attrs,
+        source,
+        bytes_scanned,
+        "validated CramFS superblock",
+        offset,
+        64,
+    )))
+}
+
+fn parse_romfs(
+    file: &mut File,
+    offset: u64,
+    file_size: u64,
+    source: &str,
+    bytes_scanned: u64,
+) -> Result<Option<Artifact>, PluginError> {
+    let Some(h) = read_exact_array::<32>(file, offset)? else {
+        return Ok(None);
+    };
+    if &h[0..8] != b"-rom1fs-" {
+        return Ok(None);
+    }
+    let sz = u32::from_be_bytes(h[8..12].try_into().unwrap()) as u64;
+    if sz < 32 || offset.checked_add(sz).is_none_or(|e| e > file_size) {
+        return Ok(None);
+    }
+    let vol_end = h[16..32].iter().position(|&b| b == 0).unwrap_or(16);
+    let vol_name = String::from_utf8_lossy(&h[16..16 + vol_end]).into_owned();
+    let mut attrs = base_fs_attributes(file_size, bytes_scanned, offset, "romfs");
+    insert_u64(&mut attrs, "declared_size", sz);
+    if !vol_name.is_empty() {
+        insert_str(&mut attrs, "volume_name", &vol_name);
+    }
+    confidence(
+        &mut attrs,
+        "high",
+        97,
+        "RomFS magic and declared size bounds are valid",
+    );
+    Ok(Some(make_artifact(
+        "storage.filesystem_signature",
+        attrs,
+        source,
+        bytes_scanned,
+        "validated RomFS superblock",
+        offset,
+        32,
     )))
 }
 

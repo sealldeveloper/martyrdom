@@ -292,7 +292,11 @@ impl DirectSquashfsVolume {
                     mtime,
                     file_size: le32(&b, 20),
                     dir_block_start: le32(&b, 24),
-                    dir_offset: le16(&b, 36),
+                    // SquashFS 4.0 extended directory inode layout:
+                    // +20 file_size (u32), +24 dir_block_start (u32),
+                    // +28 parent_inode (u32), +32 i_count (u16),
+                    // +34 dir_offset (u16), +36 xattr_idx (u32).
+                    dir_offset: le16(&b, 34),
                 })
             }
             INODE_BASIC_FILE => {

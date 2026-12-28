@@ -51,6 +51,13 @@ pub(super) fn detect(path: &Path) -> io::Result<Option<&'static str>> {
             }
         } else if is_macho_core(&head) {
             return Ok(Some("mac"));
+        } else if head[..head.len().min(512)]
+            .windows(34)
+            .any(|w| w == b"-----BEGIN BREAKPAD MICRODUMP-----")
+        {
+            if let Some(os) = detect_breakpad_microdump_platform(&head) {
+                return Ok(Some(os));
+            }
         }
         file.seek(SeekFrom::Start(0))?;
     }
@@ -395,6 +402,26 @@ fn detect_elf_core_platform_file(
     Ok(detect_elf_core_platform(bytes))
 }
 
+fn detect_breakpad_microdump_platform(bytes: &[u8]) -> Option<&'static str> {
+    let head = std::str::from_utf8(&bytes[..bytes.len().min(4096)]).ok()?;
+    for line in head.lines().take(24) {
+        let body = line
+            .split_once(": ")
+            .map(|(_, r)| r)
+            .unwrap_or(line)
+            .trim_start();
+        if let Some(rest) = body.strip_prefix("O ") {
+            return match rest.split_whitespace().next() {
+                Some("L" | "A") => Some("linux"),
+                Some("M") => Some("mac"),
+                Some("W") => Some("windows"),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
 fn detect_elf_core_platform(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() < 64 || !bytes.starts_with(b"\x7fELF") {
         return None;
@@ -725,6 +752,10 @@ mod tests {
         big_elf[note_off + 12..note_off + 18].copy_from_slice(b"LINUX\0");
         fs::write(&elf_p, &big_elf).unwrap();
         assert_eq!(detect(&elf_p).unwrap(), Some("linux"));
+
+        // Breakpad Linux/Android microdump text header
+        let md = b"-----BEGIN BREAKPAD MICRODUMP-----\nV Chrome:1\nO L arm64 4 little\n";
+        check(md, Some("linux"));
 
         // PAGEDU64 Win10 19041 Vol2 profile detection
         let dir = tempfile::tempdir().unwrap();

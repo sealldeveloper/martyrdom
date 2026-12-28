@@ -136,10 +136,18 @@ fn manifest_declares_only_web_cache_and_no_network() {
             .any(|selector| selector["basename"] == "data_1")
     );
     assert!(selectors.iter().all(|selector| {
-        selector.get("basename").is_some()
+        let is_exact_basename = selector.get("basename").is_some()
+            && selector.get("pathSuffix").is_none();
+        let is_scoped_simple_cache = selector.get("basename").is_none()
+            && selector.get("pathSuffix").and_then(Value::as_str) == Some("_0")
+            && matches!(
+                selector.get("pathContains").and_then(Value::as_str),
+                Some("/Cache/" | "/Cache_Data/")
+            )
+            && selector.get("pathContainsAny").is_some_and(Value::is_array);
+        (is_exact_basename || is_scoped_simple_cache)
             && selector.get("extension").is_none()
             && selector.get("mimeType").is_none()
-            && selector.get("pathSuffix").is_none()
             && selector["caseSensitive"] == false
             && (selector["sourceRootOnly"] == true
                 || selector.get("pathContainsAny").is_some_and(Value::is_array))

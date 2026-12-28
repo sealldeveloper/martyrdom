@@ -22,14 +22,17 @@
 pub(crate) mod apfs_fs;
 pub(crate) mod btrfs_fs;
 pub(crate) mod catalog_writer;
+pub(crate) mod cpio_fs;
 pub(crate) mod ext_fs;
 pub(crate) mod fat_fs;
 pub(crate) mod iso9660_fs;
 pub(crate) mod ntfs_catalog;
 pub(crate) mod partitions;
+pub(crate) mod refs_fs;
 pub(crate) mod squashfs_fs;
 pub(crate) mod udf_fs;
 pub(crate) mod xfs_fs;
+pub(crate) mod xiso_fs;
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -41,13 +44,16 @@ use crate::image::DiskImageSpec;
 use self::apfs_fs::DirectApfsVolume;
 use self::btrfs_fs::DirectBtrfsVolume;
 use self::catalog_writer::NativeCatalogBuilder;
+use self::cpio_fs::DirectCpioVolume;
 use self::ext_fs::DirectExtVolume;
 use self::fat_fs::{DirectExfatVolume, DirectFatVolume};
 use self::iso9660_fs::DirectIsoVolume;
 use self::partitions::{VolumeSystemKind, discover_topology};
+use self::refs_fs::DirectRefsVolume;
 use self::squashfs_fs::DirectSquashfsVolume;
 use self::udf_fs::DirectUdfVolume;
 use self::xfs_fs::DirectXfsVolume;
+use self::xiso_fs::DirectXisoVolume;
 
 /// Polymorphic pure-Rust in-process filesystem volume reader cached inside
 /// `direct_image::OpenedImage` keyed by byte offset `fs_offset`.
@@ -58,6 +64,9 @@ pub(crate) enum DirectVolume {
     Exfat(DirectExfatVolume),
     Iso(DirectIsoVolume),
     Udf(DirectUdfVolume),
+    Xiso(DirectXisoVolume),
+    Cpio(DirectCpioVolume),
+    Refs(DirectRefsVolume),
     Btrfs(DirectBtrfsVolume),
     Apfs(DirectApfsVolume),
     Xfs(DirectXfsVolume),
@@ -96,6 +105,15 @@ impl DirectVolume {
         if let Some(udf) = DirectUdfVolume::open(backend, fs_offset) {
             return Some(Self::Udf(udf));
         }
+        if let Some(xiso) = DirectXisoVolume::open(backend, fs_offset) {
+            return Some(Self::Xiso(xiso));
+        }
+        if let Some(refs) = DirectRefsVolume::open(backend, fs_offset) {
+            return Some(Self::Refs(refs));
+        }
+        if let Some(cpio) = DirectCpioVolume::open(backend, fs_offset) {
+            return Some(Self::Cpio(cpio));
+        }
         if let Some(btrfs) = DirectBtrfsVolume::open(backend, fs_offset) {
             return Some(Self::Btrfs(btrfs));
         }
@@ -119,6 +137,9 @@ impl DirectVolume {
             Self::Exfat(_) => "exFAT",
             Self::Iso(_) => "ISO 9660",
             Self::Udf(_) => "UDF",
+            Self::Xiso(_) => "Xbox XISO",
+            Self::Cpio(_) => "CPIO",
+            Self::Refs(_) => "ReFS",
             Self::Btrfs(_) => "BTRFS",
             Self::Apfs(_) => "APFS",
             Self::Xfs(_) => "XFS",
@@ -165,6 +186,15 @@ impl DirectVolume {
             }
             Self::Udf(udf) => {
                 udf.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
+            }
+            Self::Xiso(xiso) => {
+                xiso.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
+            }
+            Self::Cpio(cpio) => {
+                cpio.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
+            }
+            Self::Refs(refs) => {
+                refs.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
             }
             Self::Btrfs(btrfs) => {
                 btrfs.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
@@ -232,6 +262,9 @@ pub(crate) fn catalog_disk_image(
             DirectVolume::Exfat(exfat) => exfat.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Iso(iso) => iso.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Udf(udf) => udf.catalog_into(&backend, parent_obj_id, &mut builder),
+            DirectVolume::Xiso(xiso) => xiso.catalog_into(&backend, parent_obj_id, &mut builder),
+            DirectVolume::Cpio(cpio) => cpio.catalog_into(&backend, parent_obj_id, &mut builder),
+            DirectVolume::Refs(refs) => refs.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Btrfs(btrfs) => btrfs.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Apfs(apfs) => apfs.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Xfs(xfs) => xfs.catalog_into(&backend, parent_obj_id, &mut builder),
@@ -279,6 +312,15 @@ pub(crate) fn catalog_disk_image(
                 DirectVolume::Udf(udf) => {
                     udf.catalog_into(&backend, builder.image_obj_id, &mut builder)
                 }
+                DirectVolume::Xiso(xiso) => {
+                    xiso.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
+                DirectVolume::Cpio(cpio) => {
+                    cpio.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
+                DirectVolume::Refs(refs) => {
+                    refs.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
                 DirectVolume::Btrfs(btrfs) => {
                     btrfs.catalog_into(&backend, builder.image_obj_id, &mut builder)
                 }
@@ -294,6 +336,43 @@ pub(crate) fn catalog_disk_image(
             };
             total_entries += added;
             if added > 0 {
+                fs_names.push(label);
+            }
+        }
+    }
+
+    // Embedded firmware filesystem discovery: router/IoT firmware images (.bin,
+    // .trx, .chk, .ubi, .img) commonly prepend a bootloader/kernel header before
+    // an aligned SquashFS root filesystem or CPIO initramfs.
+    if builder.filesystems.is_empty() || total_entries == 0 {
+        if let Some((emb_off, vol)) = discover_embedded_firmware_fs(&backend) {
+            topology = partitions::VolumeTopology {
+                kind: VolumeSystemKind::None,
+                sector_size: if emb_off % partitions::DEFAULT_SECTOR_SIZE == 0 {
+                    partitions::DEFAULT_SECTOR_SIZE
+                } else {
+                    1
+                },
+                partitions: Vec::new(),
+            };
+            builder = NativeCatalogBuilder::new(backend.len(), topology);
+            let label = vol.kind_name();
+            on_progress(
+                0,
+                &format!("cataloging embedded {label} at {emb_off:#x}"),
+            );
+            let added = match &vol {
+                DirectVolume::Squashfs(sq) => {
+                    sq.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
+                DirectVolume::Cpio(cpio) => {
+                    cpio.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
+                _ => 0,
+            };
+            if added > 0 {
+                total_entries = added;
+                fs_names.clear();
                 fs_names.push(label);
             }
         }
@@ -370,6 +449,42 @@ fn detect_unparsed_volume_hint(
                 "Windows ReFS volume detected at offset {off:#x} (ReFS is not yet supported by native cataloger)"
             ));
         }
+    }
+    None
+}
+
+/// Scans firmware/container images (up to 32 MiB) for an embedded SquashFS v4
+/// root filesystem (e.g. OpenWrt/TP-Link/Netgear/Asus/Linksys `.bin`, `.trx`,
+/// `.chk`, `.ubi`, `.img`) or CPIO `newc` initramfs when no root or partition
+/// filesystem was found at offset 0.
+fn discover_embedded_firmware_fs(backend: &DiskImageBackend) -> Option<(u64, DirectVolume)> {
+    let total = backend.len();
+    if total < 4096 {
+        return None;
+    }
+    let scan_limit = total.min(32 * 1024 * 1024);
+    let chunk_size = 1024 * 1024usize;
+    let mut buf = vec![0u8; chunk_size + 128];
+    let mut pos = 0u64;
+    while pos < scan_limit {
+        let to_read = (scan_limit - pos).min(chunk_size as u64) as usize;
+        if backend.read_exact(pos, &mut buf[..to_read]).is_err() {
+            break;
+        }
+        let slice = &buf[..to_read];
+        // Scan all byte positions for SquashFS v4 superblock (Netgear CHK headers
+        // such as 58-byte U12H headers place SquashFS at 2-byte-aligned offsets).
+        for (i, w) in slice.windows(4).enumerate() {
+            if (w == b"hsqs" || w == b"sqsh") && i + 96 <= slice.len() {
+                let off = pos + i as u64;
+                if off > 0
+                    && let Some(sq) = DirectSquashfsVolume::open(backend, off)
+                {
+                    return Some((off, DirectVolume::Squashfs(sq)));
+                }
+            }
+        }
+        pos += to_read as u64;
     }
     None
 }

@@ -146,6 +146,38 @@ mod yandex_tests {
             assert_ne!(browser(path), "Yandex Browser", "{path}");
         }
     }
+
+    #[test]
+    fn parses_chromium_partitioned_cache_keys_and_mobile_browsers() {
+        let mut attrs = Map::new();
+        let key = b"1/0/_dk_https://google.com https://google.com https://www.google.com/complete/search?q=test";
+        let extracted = super::add_safe_key_attributes(&mut attrs, key).expect("partitioned url");
+        assert_eq!(extracted, "https://www.google.com/complete/search?q=test");
+        assert_eq!(attrs["url"], "https://www.google.com/complete/search?q=test");
+        assert_eq!(
+            attrs["cache_partition"],
+            "https://google.com https://google.com"
+        );
+
+        let mut attrs2 = Map::new();
+        let key2 = b"1/0/_dk_https://page.invalid https://video.invalid/part0.mp4?bytestart=0";
+        let extracted2 = super::add_safe_key_attributes(&mut attrs2, key2).expect("2-part url");
+        assert_eq!(extracted2, "https://video.invalid/part0.mp4?bytestart=0");
+        assert_eq!(attrs2["cache_partition"], "https://page.invalid");
+
+        assert_eq!(
+            browser("/data/data/com.android.chrome/cache/Cache_Data/0000000000000000_0"),
+            "Google Chrome"
+        );
+        assert_eq!(
+            browser("/data/data/com.opera.browser/app_opera/History"),
+            "Opera"
+        );
+        assert_eq!(
+            browser("/Users/alice/Library/Application Support/HiddenReflex/Epic/Default/Cache/data_0"),
+            "Epic Privacy Browser"
+        );
+    }
 }
 
 pub fn browser_context(
@@ -157,19 +189,31 @@ pub fn browser_context(
     let lower = source_path.replace('\\', "/").to_ascii_lowercase();
     let browser = metadata_string(&input.metadata, &["browser", "browser_name", "browserName"])
         .unwrap_or_else(|| match browser_family {
-            "chromium" if lower.contains("microsoft/edge") || lower.contains("/edge/") => {
+            "chromium" if lower.contains("microsoft/edge")
+                || lower.contains("/edge/")
+                || lower.contains("/com.microsoft.emmx/") =>
+            {
                 "Microsoft Edge".into()
             }
-            "chromium" if lower.contains("brave") => "Brave".into(),
+            "chromium" if lower.contains("brave") || lower.contains("/com.brave.browser/") => {
+                "Brave".into()
+            }
             "chromium" if lower.contains("vivaldi") => "Vivaldi".into(),
+            "chromium" if lower.contains("/appdata/local/epic privacy browser/user data/")
+                || lower.contains("/library/application support/hiddenreflex/epic/") =>
+            {
+                "Epic Privacy Browser".into()
+            }
             "chromium" if lower.contains("/appdata/roaming/opera software/opera gx stable/")
                 || lower.contains("/library/application support/com.operasoftware.operagx/") => "Opera GX".into(),
             "chromium" if lower.contains("/appdata/roaming/opera software/opera stable/")
                 || lower.contains("/library/application support/com.operasoftware.opera/")
-                || lower.contains("/.config/opera/") => "Opera".into(),
+                || lower.contains("/.config/opera/")
+                || lower.contains("/com.opera.browser/") => "Opera".into(),
             "chromium" if lower.contains("/library/application support/arc/user data/")
                 || lower.contains("/appdata/local/packages/thebrowsercompany.arc_ttt1ap7aakyb4/localcache/local/arc/user data/") => "Arc".into(),
             "chromium" if yandex_profile_path(&source_path) => "Yandex Browser".into(),
+            "chromium" if lower.contains("/com.android.chrome/") => "Google Chrome".into(),
             "chromium" if lower.contains("chromium") => "Chromium".into(),
             _ => fallback_browser.into(),
         });
@@ -286,26 +330,57 @@ pub fn add_safe_key_attributes(
         Value::String(hex_lower(&Sha256::digest(raw_key))),
     );
     let key = std::str::from_utf8(raw_key).ok()?;
-    let candidate = extract_http_url(key)?;
+    let (candidate, partition) = extract_http_url_and_partition(key)?;
     let (safe, redacted) = sanitize_url(candidate)?;
     attributes.insert("url".into(), Value::String(safe.clone()));
+    if let Some(partition) = partition {
+        attributes.insert("cache_partition".into(), Value::String(partition));
+    }
     if redacted {
         attributes.insert("url_redacted".into(), Value::Bool(true));
     }
     Some(safe)
 }
 
-fn extract_http_url(value: &str) -> Option<&str> {
-    let http = value.find("http://");
-    let https = value.find("https://");
+fn extract_http_url_and_partition(value: &str) -> Option<(&str, Option<String>)> {
+    let trimmed = match value.find(['\0', '\r', '\n']) {
+        Some(end) => &value[..end],
+        None => value,
+    };
+    // Chromium 85+ double/triple-keyed HTTP cache partitioning encodes keys as:
+    //   1/0/_dk_<top-frame-site> [<frame-site>] <resource-url>
+    // Extract the final whitespace-delimited HTTP(S) URL token and preserve
+    // the partition prefix when present.
+    if trimmed.contains(' ') {
+        let mut tokens = trimmed.split_ascii_whitespace().collect::<Vec<_>>();
+        if let Some(pos) = tokens
+            .iter()
+            .rposition(|token| token.starts_with("http://") || token.starts_with("https://"))
+        {
+            let url = tokens[pos];
+            let partition = if pos > 0 {
+                tokens.truncate(pos);
+                let joined = tokens.join(" ");
+                let cleaned = joined
+                    .find("_dk_")
+                    .map(|idx| &joined[idx + 4..])
+                    .unwrap_or(&joined)
+                    .trim();
+                (!cleaned.is_empty()).then(|| cleaned.to_owned())
+            } else {
+                None
+            };
+            return Some((url, partition));
+        }
+    }
+    let http = trimmed.find("http://");
+    let https = trimmed.find("https://");
     let start = match (http, https) {
         (Some(left), Some(right)) => left.min(right),
         (Some(value), None) | (None, Some(value)) => value,
         (None, None) => return None,
     };
-    let suffix = &value[start..];
-    let end = suffix.find(['\0', '\r', '\n']).unwrap_or(suffix.len());
-    Some(&suffix[..end])
+    Some((&trimmed[start..], None))
 }
 
 fn sanitize_url(value: &str) -> Option<(String, bool)> {
