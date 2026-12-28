@@ -1,7 +1,8 @@
 //! An independent, source-scoped reader. Never borrows the main artifact pager.
 use super::{
     ArtifactQuery, ArtifactRecord, DataSourceRecord, JobRecord, NativeCore, Result,
-    artifact_display, memory_compare, memory_process, memory_related, memory_view, theme,
+    artifact_display, memory_compare, memory_media_view, memory_process, memory_related,
+    memory_view, theme,
 };
 use eframe::egui;
 use std::time::{Duration, Instant};
@@ -11,6 +12,9 @@ const TYPES: &[(&str, &str)] = &[
     ("Processes", "memory.process"),
     ("Network", "memory.network"),
     ("Modules", "memory.module"),
+    ("Images", "memory.carved_image"),
+    ("Framebuffers", "memory.framebuffer"),
+    ("Indicators", "memory.process_indicator"),
     ("Services", "memory.service"),
     ("Hives", "memory.hive"),
     ("Map", "memory.map"),
@@ -141,6 +145,8 @@ pub struct Explorer {
     error: Option<String>,
     last: Option<Instant>,
     selected: Option<usize>,
+    selected_media: Option<usize>,
+    media_viewer: memory_media_view::MemoryMediaViewer,
     filter: String,
     table_cache: TableCache,
     process_cache: memory_process::Cache,
@@ -249,6 +255,7 @@ impl Explorer {
                     self.snapshot_version = self.snapshot_version.wrapping_add(1);
                     self.clear_caches();
                     self.selected = None;
+                    self.selected_media = None;
                     self.error = None;
                     self.filter.clear();
                 }
@@ -281,6 +288,38 @@ impl Explorer {
                             self.tab = "Processes";
                         },
                         "Overview" | "Map" => overview(ui, rows, self.tab == "Map"),
+                        "Images" | "Framebuffers" => {
+                            let kind = if self.tab == "Images" {
+                                "memory.carved_image"
+                            } else {
+                                "memory.framebuffer"
+                            };
+                            let clicked = media_table(
+                                ui,
+                                rows,
+                                kind,
+                                &mut self.filter,
+                                version,
+                                &mut self.table_cache,
+                                self.selected_media,
+                            );
+                            if let Some(idx) = clicked {
+                                self.selected_media = Some(idx);
+                            } else if self
+                                .selected_media
+                                .is_none_or(|idx| rows.get(idx).is_none_or(|r| r.artifact_type != kind))
+                            {
+                                self.selected_media =
+                                    rows.iter().position(|r| r.artifact_type == kind);
+                            }
+                            if let Some(idx) = self.selected_media
+                                && let Some(row) = rows.get(idx)
+                                && row.artifact_type == kind
+                            {
+                                ui.separator();
+                                self.media_viewer.show(ui, row, sources);
+                            }
+                        }
                         label => if let Some(&(_, kind)) = TYPES.iter().find(|t| t.0 == label) {
                             if let Some(i) = table(ui, rows, kind, &mut self.filter, version, &mut self.table_cache) {
                                 self.selected = Some(i);
@@ -351,7 +390,7 @@ fn coverage(
 ) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.strong("Latest technique runs");
-        let names: &[&str] = if snapshot { &["memprocfs"] } else { &["memory-overview", "memory-map", "volatility"] };
+        let names: &[&str] = if snapshot { &["memprocfs"] } else { &["memory-overview", "memory-process", "memory-map", "volatility"] };
         for &name in names {
             let id = format!("org.martyrdom.{name}");
             ui.horizontal_wrapped(|ui| {
@@ -531,4 +570,85 @@ fn table(
         }
     });
     open
+}
+
+fn media_table(
+    ui: &mut egui::Ui,
+    rows: &[ArtifactRecord],
+    kind: &'static str,
+    filter: &mut String,
+    version: u64,
+    cache: &mut TableCache,
+    selected: Option<usize>,
+) -> Option<usize> {
+    ui.add(egui::TextEdit::singleline(filter).hint_text("Filter records"));
+    if cache.kind_key != Some((version, kind)) {
+        cache.kind_indices.clear();
+        cache.kind_indices.extend(
+            rows.iter()
+                .enumerate()
+                .filter_map(|(i, r)| (r.artifact_type == kind).then_some(i)),
+        );
+        cache.searchable = None;
+        cache.filter_key = None;
+        cache.filtered.clear();
+        cache.kind_key = Some((version, kind));
+    }
+    let needle = filter.trim().to_lowercase();
+    let matches: &[usize] = if needle.is_empty() {
+        &cache.kind_indices
+    } else {
+        let needs_filter = cache
+            .filter_key
+            .as_ref()
+            .is_none_or(|(v, k, q)| *v != version || *k != kind || *q != needle);
+        if needs_filter {
+            let searchable = cache.searchable.get_or_insert_with(|| {
+                cache
+                    .kind_indices
+                    .iter()
+                    .map(|&i| artifact_display::redacted_record(&rows[i]).to_lowercase())
+                    .collect()
+            });
+            cache.filtered.clear();
+            cache.filtered.extend(
+                cache
+                    .kind_indices
+                    .iter()
+                    .zip(searchable.iter())
+                    .filter_map(|(&idx, text)| text.contains(&needle).then_some(idx)),
+            );
+            cache.filter_key = Some((version, kind, needle));
+        }
+        &cache.filtered
+    };
+    if matches.is_empty() {
+        ui.weak("No matching records. Run Process dump analyzer on this memory dump.");
+        return None;
+    }
+    let mut clicked = None;
+    let header = artifact_display::columns(kind);
+    ui.columns(4, |cols| {
+        for (col, (label, _)) in cols.iter_mut().zip(header) {
+            col.strong(label);
+        }
+    });
+    egui::ScrollArea::vertical()
+        .id_salt(("mem-media-list", kind))
+        .max_height(180.)
+        .show_rows(ui, 22., matches.len(), |ui, range| {
+            for &index in &matches[range] {
+                let row = &rows[index];
+                let is_sel = selected == Some(index);
+                ui.columns(4, |cols| {
+                    let cells = artifact_display::cells(row, false);
+                    for (col, value) in cols.iter_mut().zip(cells) {
+                        if col.selectable_label(is_sel, value).clicked() {
+                            clicked = Some(index);
+                        }
+                    }
+                });
+            }
+        });
+    clicked
 }

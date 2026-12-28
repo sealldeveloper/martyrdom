@@ -452,7 +452,7 @@ impl IngestService {
             if manifest.mode != TechniqueMode::DataSource
                 || !matches!(
                     manifest.id.as_str(),
-                    VOLATILITY | OVERVIEW | "org.martyrdom.memory-map"
+                    VOLATILITY | OVERVIEW | "org.martyrdom.memory-map" | "org.martyrdom.memory-process"
                 )
                 || !technique.definition.supports_source_kind("memory-dump")
             {

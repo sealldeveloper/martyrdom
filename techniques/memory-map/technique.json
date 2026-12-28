@@ -9,7 +9,10 @@
   "selectors": [
     {"extension": "raw", "caseSensitive": false},
     {"extension": "mem", "caseSensitive": false},
-    {"extension": "bin", "caseSensitive": false}
+    {"extension": "bin", "caseSensitive": false},
+    {"extension": "dmp", "caseSensitive": false},
+    {"extension": "mdmp", "caseSensitive": false},
+    {"extension": "dump", "caseSensitive": false}
   ],
   "outputs": ["memory.map"],
   "network": false,

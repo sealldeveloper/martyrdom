@@ -36,6 +36,9 @@ pub fn inspect(path: &Path, cancelled: &AtomicBool) -> io::Result<Value> {
         elf(&h[..len], &mut a);
     } else {
         container(&mut file, size, &h[..len], &mut a)?;
+        if a["format"] == "raw" && size >= 4096 {
+            kuser_shared_data(&mut file, &mut a)?;
+        }
     }
     a["format_basis"] = json!(if a["format"] == "raw" {
         "fallback"
@@ -92,6 +95,7 @@ fn format_hint(path: &Path) -> Option<&'static str> {
             "aff4" => "aff4",
             "e01" | "ex01" | "l01" | "lx01" => "ewf",
             "mdmp" => "minidump",
+            "dmp" | "dump" => "dump",
             "elf" => "elf",
             "core" => "elf-core",
             "raw" | "mem" | "bin" => "raw",
@@ -150,6 +154,83 @@ fn container(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<
 
 fn le32(b: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(b[offset..offset + 4].try_into().unwrap())
+}
+
+fn kuser_shared_data(file: &mut File, a: &mut Value) -> io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut page = [0u8; 4096];
+    file.read_exact(&mut page)?;
+    // KUSER_SHARED_DATA (0x7FFE0000) is commonly the first resident page in
+    // raw Windows process dumps (e.g. Volatility memmap --dump).
+    // Offset 0x04: TickCountMultiplier == 0x0fa00000 (standard 15.625 ms tick).
+    // Offset 0x30: NtSystemRoot UTF-16LE (e.g. "C:\Windows").
+    // Offset 0x260: NtBuildNumber, 0x264: NtProductType (1..=3),
+    // Offset 0x26c: NtMajorVersion (5..=10), 0x270: NtMinorVersion (0..=3).
+    if le32(&page, 0x04) != 0x0fa0_0000 {
+        return Ok(());
+    }
+    let major = le32(&page, 0x26c);
+    let minor = le32(&page, 0x270);
+    let product = le32(&page, 0x264);
+    if !(5..=10).contains(&major) || minor > 3 || !(1..=3).contains(&product) {
+        return Ok(());
+    }
+    let mut utf16 = Vec::with_capacity(64);
+    for chunk in page[0x30..0x30 + 260 * 2].chunks_exact(2) {
+        let code = u16::from_le_bytes([chunk[0], chunk[1]]);
+        if code == 0 {
+            break;
+        }
+        utf16.push(code);
+    }
+    let root = String::from_utf16_lossy(&utf16);
+    let root_bytes = root.as_bytes();
+    if root_bytes.len() < 3
+        || !root_bytes[0].is_ascii_alphabetic()
+        || root_bytes[1] != b':'
+        || root_bytes[2] != b'\\'
+        || !root.chars().all(|c| !c.is_control())
+    {
+        return Ok(());
+    }
+    a["format"] = json!("windows-process-raw");
+    a["platform"] = json!("windows");
+    a["endianness"] = json!("little");
+    a["version_major"] = json!(major);
+    a["version_minor"] = json!(minor);
+    let build = le32(&page, 0x260);
+    if (2000..=100_000).contains(&build) {
+        a["build_number"] = json!(build);
+    }
+    let edition = match product {
+        1 => "Workstation",
+        2 => "Domain Controller",
+        3 => "Server",
+        _ => "Unknown",
+    };
+    let sys_ver = if (2000..=100_000).contains(&build) {
+        format!("Windows {major}.{minor}.{build} ({edition})")
+    } else {
+        format!("Windows {major}.{minor} ({edition})")
+    };
+    a["system_version"] = json!(sys_ver);
+    a["system_root"] = json!(root);
+    let procs = le32(&page, 0x3c0);
+    if (1..=1024).contains(&procs) {
+        a["processor_count"] = json!(procs);
+    }
+    // SystemTime (KSYSTEM_TIME at 0x14): LowPart u32, High1Time i32
+    let low = le32(&page, 0x14) as u64;
+    let high = le32(&page, 0x18) as u64;
+    let filetime = (high << 32) | low;
+    const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+    if filetime > EPOCH_DIFF_100NS {
+        let unix_secs = (filetime - EPOCH_DIFF_100NS) / 10_000_000;
+        if (946_684_800..=4_102_444_800).contains(&unix_secs) {
+            a["timestamp_unix"] = json!(unix_secs);
+        }
+    }
+    Ok(())
 }
 
 fn crash(h: &[u8], a: &mut Value) {

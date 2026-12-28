@@ -37,6 +37,8 @@ fn projection(kind: &str) -> Option<Projection> {
                 ("Stream count", "stream_count"),
                 ("Bugcheck code", "bugcheck_code"),
                 ("Size (bytes)", "size_bytes"),
+                ("System root", "system_root"),
+                ("Capture time (Unix)", "timestamp_unix"),
                 ("Page size", "page_size"),
                 ("Total pages", "total_pages"),
                 ("Sampled pages", "sampled_pages"),
@@ -119,6 +121,9 @@ fn projection(kind: &str) -> Option<Projection> {
                 ("PID", "pid"),
                 ("Offset", "offset"),
                 ("Code size", "code_size"),
+                ("Architecture", "architecture"),
+                ("Timestamp (Unix)", "timestamp_unix"),
+                ("Source format", "source_format"),
             ],
         },
         "memory.network" => Projection {
@@ -136,6 +141,45 @@ fn projection(kind: &str) -> Option<Projection> {
                 ("Created", "created"),
                 ("Offset", "offset"),
             ],
+        },
+        "memory.carved_image" => Projection {
+            table: [
+                ("Format", "format"),
+                ("Dimensions", "dimensions"),
+                ("Offset", "offset"),
+                ("Category", "category_hint"),
+            ],
+            extra: &[
+                ("Size (bytes)", "size_bytes"),
+                ("Width", "width"),
+                ("Height", "height"),
+                ("SHA-256", "sha256"),
+                ("Offset (bytes)", "offset_bytes"),
+            ],
+        },
+        "memory.framebuffer" => Projection {
+            table: [
+                ("Pixel format", "pixel_format"),
+                ("Dimensions", "dimensions"),
+                ("Offset", "offset"),
+                ("Size (bytes)", "size_bytes"),
+            ],
+            extra: &[
+                ("Estimated width", "estimated_width"),
+                ("Estimated height", "estimated_height"),
+                ("Pixels", "pixel_count"),
+                ("Opaque alpha %", "alpha_opaque_pct"),
+                ("Offset (bytes)", "offset_bytes"),
+            ],
+        },
+        "memory.process_indicator" => Projection {
+            table: [
+                ("Kind", "kind"),
+                ("Value", "value"),
+                ("Encoding", "encoding"),
+                ("Offset", "offset"),
+            ],
+            extra: &[("Offset (bytes)", "offset_bytes")],
         },
         _ => return None,
     })

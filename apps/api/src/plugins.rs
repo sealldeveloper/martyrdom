@@ -943,7 +943,10 @@ fn discovered_definition(
         trusted_catalog_policy(&manifest, &package_directory);
     let memory = matches!(
         manifest.id.as_str(),
-        "org.martyrdom.volatility" | "org.martyrdom.memory-overview" | "org.martyrdom.memory-map"
+        "org.martyrdom.volatility"
+            | "org.martyrdom.memory-overview"
+            | "org.martyrdom.memory-map"
+            | "org.martyrdom.memory-process"
     );
     let enabled_by_default =
         enabled_by_default && (!memory || manifest.mode == TechniqueMode::DataSource);
@@ -1028,6 +1031,12 @@ fn trusted_catalog_policy(
             true,
             "memory-overview",
             "martyrdom-memory-overview",
+        ),
+        "org.martyrdom.memory-process" => (
+            "Extracts loaded PE modules, Minidump metadata, embedded images, raw DWM/GDI BGRA framebuffers, and remote-desktop/network indicators from process and raw memory dumps.",
+            true,
+            "memory-process",
+            "martyrdom-memory-process",
         ),
         "org.martyrdom.browser.chromium" => (
             "Extracts Chromium-family history, searches, downloads, and bookmarks from supported profile files.",
@@ -2132,6 +2141,7 @@ fn catalog_category(id: &str) -> &'static str {
         "org.martyrdom.volatility"
         | "org.martyrdom.memory-overview"
         | "org.martyrdom.memory-map"
+        | "org.martyrdom.memory-process"
         | "org.martyrdom.memprocfs"
         | "org.martyrdom.memory-filesystem" => "Memory",
         "org.martyrdom.yara.analyzer" | "org.martyrdom.malware.scanner" => "Malware",

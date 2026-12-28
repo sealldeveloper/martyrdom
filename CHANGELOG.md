@@ -13,6 +13,8 @@ Changes since the public [1.0.4 release](https://github.com/sealldeveloper/marty
 
 ## Desktop UI, exploration & review improvements
 
+- **Windows process dump & raw memory analysis (`org.martyrdom.memory-process`):** Added a new native Rust `memory-dump` technique (`martyrdom-memory-process`) for Windows Minidumps (`MDMP`) and raw process dumps (such as `KUSER_SHARED_DATA` / `memmap` dumps like `dwm.exe.dmp`), extracting loaded PE modules (with ImageBase, Export DLL names, and CodeView PDB paths), embedded PNG/JPEG/BMP images, raw 32-bit BGRA/BGRX DWM/GDI framebuffers, and remote-desktop/network/process indicators. Also upgraded `memory-overview` to recognize `KUSER_SHARED_DATA` headers and `memory-map` to accept `.dmp`/`.mdmp`/`.dump`.
+- **Interactive Carved Image & Raw Framebuffer viewer:** Added read-only on-demand visual preview and PNG export inside Memory Explorer (`Images`, `Framebuffers`, `Indicators` tabs) and the Artifacts inspector, including GIMP-style interactive width/stride, offset delta, pixel format (`BGRA`, `RGBA`, `BGR24`, `RGB24`, `RGB565`), vertical flip, and opaque-alpha controls for reconstructing raw DWM/GDI surfaces.
 - **Two-Column Split "Add data source" modal:** Redesigned the data source picker into a cleaner two-column split with a compact 4-way source-type selector (`Directory | Disk image | Memory dump | Firmware dump`), contextual configuration cards on the left, and concise `Analysis scope` presets on the right.
 - **Paginated PDF & Office document preview:** Added built-in bounded paginated previews (`apps/desktop/src/office_preview.rs`) for `.pdf` (with page navigation, `[Page view | Text]` toggle, zoom, metadata, in-document search, and automatic text fallback), `.docx`/`.docm`/`.dotx`, `.xlsx`/`.xlsm`/`.xltx` (multi-sheet tabs & row pagination), `.pptx`/`.pptm`/`.ppsx`, `.odt`, `.ods`, `.odp`, `.rtf`, and legacy binary `.doc`/`.xls`/`.ppt`, automatically opening on the **Preview** tab.
 - **Nested archive & image exploration:** Double-click archive files or embedded disk images directly inside **Source Explorer** and **Files** to browse inside them without manually extracting and re-adding sources.
@@ -22,7 +24,7 @@ Changes since the public [1.0.4 release](https://github.com/sealldeveloper/marty
 
 ## Distribution
 
-- Updated native builds for Linux, Windows, and macOS on x86-64 and ARM64 with all 205 packaged workers.
+- Updated native builds for Linux, Windows, and macOS on x86-64 and ARM64 with all 206 packaged workers.
 - Check downloaded files against the release's `SHA256SUMS`. Windows packages are unsigned. macOS builds use ad-hoc signing, not a Developer ID signature.
 
 [Full public source comparison](https://github.com/sealldeveloper/martyrdom/compare/v1.0.4...v1.0.5)

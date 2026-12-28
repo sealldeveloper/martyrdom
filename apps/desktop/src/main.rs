@@ -35,6 +35,7 @@ mod abi_session_view;
 mod media_playback;
 mod memory_compare;
 mod memory_explorer;
+mod memory_media_view;
 mod memory_process;
 mod memory_related;
 mod memory_snapshot;
@@ -3801,6 +3802,7 @@ struct Desktop {
     source_bitlocker_loading: bool,
     source_bitlocker_error: Option<String>,
     memory_explorer: memory_explorer::Explorer,
+    memory_media_view: memory_media_view::MemoryMediaViewer,
     memory_options: memory_view::MemoryOptions,
     core_handle: Arc<Mutex<Option<NativeCore>>>,
     abi_session: abi_session_view::Integration,
@@ -4162,6 +4164,7 @@ impl Desktop {
             source_bitlocker_error: None,
             memory_options: Default::default(),
             memory_explorer: Default::default(),
+            memory_media_view: Default::default(),
             core_handle,
             abi_session: Default::default(),
             autoscroll: Default::default(),
@@ -10886,6 +10889,10 @@ impl Desktop {
                     && !self.artifacts_loading
                     && self.reader.show(ui, artifact, self.artifact_request_id);
                 let mut reveal_request = None;
+                if memory_media_view::MemoryMediaViewer::supports(artifact) {
+                    self.memory_media_view.show(ui, artifact, &self.sources);
+                    ui.separator();
+                }
                 if favicon {
                     ui.collapsing("Record details and provenance", |ui| {
                         reveal_request =

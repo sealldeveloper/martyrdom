@@ -15,7 +15,7 @@ fn open_dump(path: &Path) -> io::Result<File> {
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or_default();
-    if !["raw", "mem", "bin"]
+    if !["raw", "mem", "bin", "dmp", "mdmp", "dump"]
         .iter()
         .any(|e| ext.eq_ignore_ascii_case(e))
         || !path.symlink_metadata()?.is_file()
