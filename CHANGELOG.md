@@ -1,3 +1,34 @@
+# Martyrdom Desktop 1.0.5
+
+Changes since the public [1.0.4 release](https://github.com/sealldeveloper/martyrdom/releases/tag/v1.0.4).
+
+## Expanded disk image, archive & filesystem support
+
+- **Raw `.ntfs` images & resident compressed attributes:** Added direct support for `.ntfs` raw partition images and fixed reading NTFS resident compressed attributes.
+- **Dynamic & differencing VHD without external adapters:** Removed the TSK boundary rejection so dynamic/differencing VHD containers open natively in-process.
+- **Pure-Rust BTRFS reader:** Added a built-in pure-Rust BTRFS filesystem reader (`apps/api/src/image_content/native_fs/btrfs_fs.rs`) for cataloging and direct file reads.
+- **Multi-format archive & OVA disk images:** Added support for `.7z`, `.ova` (with PAX `size=`, seekable TAR, and `streamOptimized` KDMV VMDK handling), `.tar.*`, `.rar`, `.gz`, `.bz2`, `.xz`, and `.zst` containers as data sources.
+- **Deleted ext4 & inline-data recovery:** Fixed reading/extracting deleted ext4 files and added ext4 inline-data file support.
+- **Windows verbatim canonical path handling:** Fixed `Prefix::VerbatimDisk` path validation in `martyrdom-evidence` so memory images and extracted-archive directories on Windows no longer fail with evidence-path conflicts.
+
+## Desktop UI, exploration & review improvements
+
+- **Two-Column Split "Add data source" modal:** Redesigned the data source picker into a cleaner two-column split with a compact 4-way source-type selector (`Directory | Disk image | Memory dump | Firmware dump`), contextual configuration cards on the left, and concise `Analysis scope` presets on the right.
+- **Paginated PDF & Office document preview:** Added built-in bounded paginated previews (`apps/desktop/src/office_preview.rs`) for `.pdf` (with page navigation, `[Page view | Text]` toggle, zoom, metadata, in-document search, and automatic text fallback), `.docx`/`.docm`/`.dotx`, `.xlsx`/`.xlsm`/`.xltx` (multi-sheet tabs & row pagination), `.pptx`/`.pptm`/`.ppsx`, `.odt`, `.ods`, `.odp`, `.rtf`, and legacy binary `.doc`/`.xls`/`.ppt`, automatically opening on the **Preview** tab.
+- **Nested archive & image exploration:** Double-click archive files or embedded disk images directly inside **Source Explorer** and **Files** to browse inside them without manually extracting and re-adding sources.
+- **Artifact navigation clarity:** Split artifact jumps into **Go to mentioned file** and **Go to source of artifact · Read verbatim** so investigators can jump to either the referenced target file or the originating artifact file.
+- **Multi-select batch extraction & Steganography Toolkit:** Added `Shift`/`Ctrl` multi-selection across Files and Artifacts with right-click batch extraction and a right-click **Steganography Toolkit** runner (optional password support across tools such as `deepsound`, `stegoveritas`, `aperisolve`, etc.).
+- **Live technique progress bar & ETA fix:** Fixed the bottom progress bar staying stuck at `0 / N · 0%` while techniques completed, skipped, or failed by updating parent analysis job progress atomically in SQLite and computing live counts and ETA from stage breakdowns.
+
+## Distribution
+
+- Updated native builds for Linux, Windows, and macOS on x86-64 and ARM64 with all 205 packaged workers.
+- Check downloaded files against the release's `SHA256SUMS`. Windows packages are unsigned. macOS builds use ad-hoc signing, not a Developer ID signature.
+
+[Full public source comparison](https://github.com/sealldeveloper/martyrdom/compare/v1.0.4...v1.0.5)
+
+---
+
 # Martyrdom Desktop 1.0.4
 
 Changes since the public [1.0.3 release](https://github.com/sealldeveloper/martyrdom/releases/tag/v1.0.3).

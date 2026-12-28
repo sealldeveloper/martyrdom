@@ -22,7 +22,7 @@
 
 Open a disk image, directory or mobile backup and start reviewing files as Martyrdom indexes them. Follow a browser download to its target path, check the timeline and inspect the original bytes.
 
-**[New in 1.0.4](CHANGELOG.md):** Martyrdom now reads disk images and filesystems directly in Rust. It can open raw, split-raw, E01, VHD and supported VMDK images without launching external tools to read each file.
+**[New in 1.0.5](CHANGELOG.md):** Expanded pure-Rust disk & archive support (`.ntfs`, dynamic VHD, BTRFS, `.ova`, `.7z`/`.tar.*`/`.rar`), double-click nested archive browsing, paginated PDF & Office previews, multi-select batch extraction + Steganography Toolkit, a cleaner two-column Add Data Source modal, and live technique progress tracking.
 
 ## Benchmarks
 
