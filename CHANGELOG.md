@@ -9,7 +9,7 @@ Changes since the public [1.0.4 release](https://github.com/sealldeveloper/marty
 - **Pure-Rust BTRFS reader:** Added a built-in pure-Rust BTRFS filesystem reader (`apps/api/src/image_content/native_fs/btrfs_fs.rs`) for cataloging and direct file reads.
 - **Multi-format archive & OVA disk images:** Added support for `.7z`, `.ova` (with PAX `size=`, seekable TAR, and `streamOptimized` KDMV VMDK handling), `.tar.*`, `.rar`, `.gz`, `.bz2`, `.xz`, and `.zst` containers as data sources.
 - **Deleted ext4 & inline-data recovery:** Fixed reading/extracting deleted ext4 files and added ext4 inline-data file support.
-- **Windows verbatim canonical path handling:** Fixed `Prefix::VerbatimDisk` path validation in `martyrdom-evidence` so memory images and extracted-archive directories on Windows no longer fail with evidence-path conflicts.
+- **Windows verbatim canonical path & exFAT/FAT32 evidence handling:** Fixed `Prefix::VerbatimDisk` path validation and added `GetFileInformationByHandle` (`BY_HANDLE_FILE_INFORMATION`) fallback in `martyrdom-evidence` when `FileAttributeTagInfo`/`FileIdInfo` are unsupported on exFAT/FAT32 volumes, plus normalized Windows verbatim paths passed to Volatility, so memory images and extracted-archive directories on Windows NTFS and exFAT/FAT32 drives import cleanly.
 
 ## Desktop UI, exploration & review improvements
 

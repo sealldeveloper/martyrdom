@@ -198,3 +198,23 @@ fn accepts_canonicalized_verbatim_disk_root_paths() {
     let file = root.open_file("memory.raw").unwrap();
     assert_eq!(file.read_at(0, 10).unwrap(), b"MEMORYDUMP");
 }
+
+#[test]
+fn opens_optional_host_evidence_file_across_filesystems() {
+    let Ok(target) = std::env::var("MARTYRDOM_TEST_EVIDENCE_FILE") else {
+        return;
+    };
+    let canonical = fs::canonicalize(&target).expect("canonicalize target");
+    let parent = canonical.parent().expect("target parent");
+    let name = canonical.file_name().expect("target file name");
+    let root = EvidenceRoot::open(parent, RootOptions::default()).expect("open parent root");
+    let entries = root
+        .entries(DirectoryEnumerationOptions::default())
+        .expect("enumerate parent root");
+    assert!(entries.iter().any(|entry| entry.name() == name));
+    let file = root.open_file(name).expect("open evidence file");
+    file.verify_geometry().expect("verify file geometry");
+    assert!(file.len() > 0);
+    let head = file.read_at(0, 64.min(file.len() as usize)).expect("read file head");
+    assert_eq!(head.len(), 64.min(file.len() as usize));
+}

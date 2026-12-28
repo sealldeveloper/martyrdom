@@ -19,12 +19,13 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{HANDLE, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{
-        CreateFileW, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_TYPE_DISK,
-        FileAttributeTagInfo, FileIdInfo, FileStandardInfo, GetFileInformationByHandleEx,
-        GetFileType, OPEN_EXISTING, SYNCHRONIZE,
+        BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+        FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
+        FILE_TRAVERSE, FILE_TYPE_DISK, FileAttributeTagInfo, FileIdInfo, FileStandardInfo,
+        GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType, OPEN_EXISTING,
+        SYNCHRONIZE,
     },
 };
 
@@ -381,21 +382,37 @@ fn metadata_from_handle(
             path: path.to_owned(),
         });
     }
-    let tag: FILE_ATTRIBUTE_TAG_INFO = query_info(handle, FileAttributeTagInfo)?;
-    if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    let mut fallback_info: Option<BY_HANDLE_FILE_INFORMATION> = None;
+    let file_attributes = match query_info_raw::<FILE_ATTRIBUTE_TAG_INFO>(handle, FileAttributeTagInfo)
+    {
+        Ok(tag) => tag.FileAttributes,
+        Err(error) if is_unsupported_info_class(&error) => {
+            // exFAT and FAT32 volumes do not implement FileAttributeTagInfo
+            // (returning ERROR_INVALID_PARAMETER / ERROR_INVALID_FUNCTION /
+            // ERROR_NOT_SUPPORTED). Fall back to GetFileInformationByHandle
+            // while preserving all reparse-point, device, and directory checks.
+            let info = by_handle_info(handle)?;
+            fallback_info = Some(info);
+            info.dwFileAttributes
+        }
+        Err(error) => {
+            return Err(EvidenceError::io("inspect opened evidence handle", error));
+        }
+    };
+    if file_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(EvidenceError::LinkRejected {
             path: path.to_owned(),
         });
     }
     // GetFileType(DISK) alone includes some volume/device handles. The DEVICE
     // attribute is never an acceptable regular file or traversable directory.
-    if tag.FileAttributes & FILE_ATTRIBUTE_DEVICE != 0 {
+    if file_attributes & FILE_ATTRIBUTE_DEVICE != 0 {
         return Err(EvidenceError::NotRegularFile {
             path: path.to_owned(),
         });
     }
     let standard: FILE_STANDARD_INFO = query_info(handle, FileStandardInfo)?;
-    let is_directory = tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+    let is_directory = file_attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
     if is_directory != standard.Directory || standard.DeletePending {
         return Err(EvidenceError::io(
             "validate opened evidence handle",
@@ -418,9 +435,8 @@ fn metadata_from_handle(
             io::Error::other("negative file length"),
         ));
     }
-    let id: FILE_ID_INFO = query_info(handle, FileIdInfo)?;
-    Ok(SourceMetadata {
-        identity: SourceIdentity {
+    let identity = match query_info_raw::<FILE_ID_INFO>(handle, FileIdInfo) {
+        Ok(id) => SourceIdentity {
             scheme: "windows-volume-file-id-128".to_owned(),
             volume: format!("{:016x}", id.VolumeSerialNumber),
             object: id
@@ -430,6 +446,26 @@ fn metadata_from_handle(
                 .map(|byte| format!("{byte:02x}"))
                 .collect(),
         },
+        Err(error) if is_unsupported_info_class(&error) => {
+            // exFAT and FAT32 volumes do not expose 128-bit NTFS/ReFS file IDs
+            // via FileIdInfo; use the 64-bit volume serial + file index from
+            // GetFileInformationByHandle instead.
+            let info = match fallback_info {
+                Some(info) => info,
+                None => by_handle_info(handle)?,
+            };
+            SourceIdentity {
+                scheme: "windows-volume-file-id-64".to_owned(),
+                volume: format!("{:08x}", info.dwVolumeSerialNumber),
+                object: format!("{:08x}{:08x}", info.nFileIndexHigh, info.nFileIndexLow),
+            }
+        }
+        Err(error) => {
+            return Err(EvidenceError::io("inspect opened evidence handle", error));
+        }
+    };
+    Ok(SourceMetadata {
+        identity,
         geometry: SourceGeometry {
             logical_size: standard.EndOfFile as u64,
             allocated_size: Some(standard.AllocationSize as u64),
@@ -440,7 +476,25 @@ fn metadata_from_handle(
     })
 }
 
-fn query_info<T>(handle: HANDLE, class: i32) -> Result<T, EvidenceError> {
+fn is_unsupported_info_class(error: &io::Error) -> bool {
+    // ERROR_INVALID_FUNCTION (1), ERROR_NOT_SUPPORTED (50), ERROR_INVALID_PARAMETER (87)
+    matches!(error.raw_os_error(), Some(1 | 50 | 87))
+}
+
+fn by_handle_info(handle: HANDLE) -> Result<BY_HANDLE_FILE_INFORMATION, EvidenceError> {
+    // SAFETY: BY_HANDLE_FILE_INFORMATION is a POD Win32 struct.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
+    let ok = unsafe { GetFileInformationByHandle(handle, &mut info) };
+    if ok == 0 {
+        return Err(EvidenceError::io(
+            "inspect opened evidence handle",
+            io::Error::last_os_error(),
+        ));
+    }
+    Ok(info)
+}
+
+fn query_info_raw<T>(handle: HANDLE, class: i32) -> io::Result<T> {
     // SAFETY: each caller supplies the matching POD FILE_*_INFO class and type.
     let mut info: T = unsafe { zeroed() };
     let ok = unsafe {
@@ -452,12 +506,14 @@ fn query_info<T>(handle: HANDLE, class: i32) -> Result<T, EvidenceError> {
         )
     };
     if ok == 0 {
-        return Err(EvidenceError::io(
-            "inspect opened evidence handle",
-            io::Error::last_os_error(),
-        ));
+        return Err(io::Error::last_os_error());
     }
     Ok(info)
+}
+
+fn query_info<T>(handle: HANDLE, class: i32) -> Result<T, EvidenceError> {
+    query_info_raw(handle, class)
+        .map_err(|error| EvidenceError::io("inspect opened evidence handle", error))
 }
 
 pub(crate) fn read_at(file: &FileHandle, buffer: &mut [u8], offset: u64) -> io::Result<usize> {

@@ -255,10 +255,11 @@ pub fn run_plugin(
         }
         Backend::External(tool) => {
             let mut cmd = command(&tool.path, config, work)?;
+            let external_input = external_tool_path(&input.staged_path);
             cmd.stdout(writer)
                 .stderr(Stdio::null())
                 .arg("-f")
-                .arg(&input.staged_path);
+                .arg(&external_input);
             if let Some(profile) = &config.profile {
                 cmd.arg(format!("--profile={profile}")).arg("--output=json");
             } else {
@@ -495,4 +496,23 @@ fn limits(work: &Path, output: &Path, config: &VolatilityConfig) -> Result<(), P
         }
     }
     Ok(())
+}
+
+/// Strips a Windows `\\?\X:\` verbatim disk prefix for standard-length paths
+/// before passing them to external Python/Volatility CLIs whose `Path.as_uri()`
+/// mishandles `\\?\` as a UNC authority (`file://%3F/...`).
+fn external_tool_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(text) = path.to_str()
+            && let Some(stripped) = text.strip_prefix(r"\\?\")
+            && stripped.len() < 260
+            && stripped.as_bytes().get(0).is_some_and(u8::is_ascii_alphabetic)
+            && stripped.as_bytes().get(1) == Some(&b':')
+            && stripped.as_bytes().get(2) == Some(&b'\\')
+        {
+            return PathBuf::from(stripped);
+        }
+    }
+    path.to_path_buf()
 }
