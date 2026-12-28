@@ -711,7 +711,10 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static
                         let mut cpos = i + 32;
                         let mut full_path = String::new();
                         let mut seg_size = 0u64;
-                        for _ in 0..ncmds.min(64) {
+                        let mut uuid_str = String::new();
+                        let mut code_signed = false;
+                        let mut linked_dylibs: Vec<String> = Vec::new();
+                        for _ in 0..ncmds.min(96) {
                             if cpos + 8 > cmd_end {
                                 break;
                             }
@@ -730,6 +733,27 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static
                                         full_path = String::from_utf8_lossy(&raw[..nul]).into_owned();
                                     }
                                 }
+                            } else if cmd == 0x0c && csz >= 24 && linked_dylibs.len() < 8 {
+                                // LC_LOAD_DYLIB (0x0c)
+                                let stroff = le32(slice, cpos + 8) as usize;
+                                if stroff >= 12 && cpos + stroff < cpos + csz {
+                                    let raw = &slice[cpos + stroff..cpos + csz];
+                                    let nul = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                                    if (3..=200).contains(&nul) && raw[..nul].iter().all(|&b| (0x20..0x7f).contains(&b)) {
+                                        linked_dylibs.push(String::from_utf8_lossy(&raw[..nul]).into_owned());
+                                    }
+                                }
+                            } else if cmd == 0x1b && csz >= 24 && uuid_str.is_empty() {
+                                // LC_UUID (0x1b): 16-byte UUID at +8..+24
+                                let u = &slice[cpos + 8..cpos + 24];
+                                uuid_str = format!(
+                                    "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+                                    u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7],
+                                    u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]
+                                );
+                            } else if cmd == 0x1d {
+                                // LC_CODE_SIGNATURE
+                                code_signed = true;
                             } else if cmd == 0x19 && csz >= 72 {
                                 seg_size = seg_size.saturating_add(le64(slice, cpos + 32));
                             }
@@ -749,6 +773,10 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static
                                 }
                             }
                         }
+                        if full_path.is_empty() && filetype == 2 && !uuid_str.is_empty() {
+                            // Mach-O main executable (MH_EXECUTE) with LC_UUID
+                            full_path = format!("macho_exec_{:#x}", window_base + i as u64);
+                        }
                         if !full_path.is_empty() {
                             let mod_name = full_path
                                 .rsplit('/')
@@ -759,15 +787,24 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static
                             let file_off = window_base + i as u64;
                             if seen.insert((mod_name.to_ascii_lowercase(), 0)) {
                                 mod_count += 1;
-                                out.push(("memory.module", json!({
+                                let mut attrs = json!({
                                     "module_name": mod_name,
                                     "base": format!("{file_off:#x}"),
                                     "size": seg_size,
                                     "path": full_path,
                                     "offset": format!("{file_off:#x}"),
                                     "architecture": arch,
-                                    "source_format": if filetype == 11 { "macho-kext" } else { "macho-scan" },
-                                })));
+                                    "code_signed": code_signed,
+                                    "source_format": match filetype {
+                                        11 => "macho-kext",
+                                        2 => "macho-exec",
+                                        _ => "macho-scan",
+                                    },
+                                });
+                                if !uuid_str.is_empty() {
+                                    attrs["uuid"] = json!(uuid_str);
+                                }
+                                out.push(("memory.module", attrs));
                             }
                         }
                     }
@@ -983,4 +1020,59 @@ fn main() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn carves_macos_macho_uuid_codesig_and_linux_lsmod() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unix_mods.raw");
+        let mut img = vec![0u8; 0x6000];
+
+        // Page 1 (0x1000): macOS arm64 MH_DYLIB with LC_ID_DYLIB + LC_UUID + LC_CODE_SIGNATURE
+        let p1 = 0x1000usize;
+        img[p1..p1 + 4].copy_from_slice(&0xfeed_facfu32.to_le_bytes());
+        img[p1 + 4..p1 + 8].copy_from_slice(&0x0100_000cu32.to_le_bytes()); // arm64
+        img[p1 + 12..p1 + 16].copy_from_slice(&6u32.to_le_bytes()); // MH_DYLIB
+        img[p1 + 16..p1 + 20].copy_from_slice(&3u32.to_le_bytes()); // ncmds=3
+        img[p1 + 20..p1 + 24].copy_from_slice(&(64u32 + 24 + 16).to_le_bytes());
+        let c1 = p1 + 32;
+        img[c1..c1 + 4].copy_from_slice(&0x0du32.to_le_bytes()); // LC_ID_DYLIB
+        img[c1 + 4..c1 + 8].copy_from_slice(&64u32.to_le_bytes());
+        img[c1 + 8..c1 + 12].copy_from_slice(&24u32.to_le_bytes());
+        let dylib = b"/usr/lib/libSystem.B.dylib\0";
+        img[c1 + 24..c1 + 24 + dylib.len()].copy_from_slice(dylib);
+        let c2 = c1 + 64;
+        img[c2..c2 + 4].copy_from_slice(&0x1bu32.to_le_bytes()); // LC_UUID
+        img[c2 + 4..c2 + 8].copy_from_slice(&24u32.to_le_bytes());
+        img[c2 + 8..c2 + 24].copy_from_slice(&[
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
+            0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10,
+        ]);
+        let c3 = c2 + 24;
+        img[c3..c3 + 4].copy_from_slice(&0x1du32.to_le_bytes()); // LC_CODE_SIGNATURE
+        img[c3 + 4..c3 + 8].copy_from_slice(&16u32.to_le_bytes());
+
+        // Page 2 (0x2000): Linux struct module (`linux-lsmod`) at 64-byte alignment
+        let p2 = 0x2000usize;
+        img[p2 + 8..p2 + 16].copy_from_slice(&0xffff_ffff_c042_0008u64.to_le_bytes());
+        img[p2 + 16..p2 + 24].copy_from_slice(&0xffff_ffff_9f20_1008u64.to_le_bytes());
+        img[p2 + 24..p2 + 33].copy_from_slice(b"vboxguest");
+
+        std::fs::write(&path, &img).unwrap();
+        let arts = scan_modules(&path, &AtomicBool::new(false)).unwrap();
+        let sys = arts
+            .iter()
+            .find(|(_, v)| v["module_name"] == "libSystem.B.dylib")
+            .expect("expected carved macOS dylib");
+        assert_eq!(sys.1["uuid"], "01234567-89ab-cdef-fedc-ba9876543210");
+        assert_eq!(sys.1["code_signed"], true);
+        assert_eq!(sys.1["architecture"], "arm64");
+        assert!(arts.iter().any(|(_, v)| {
+            v["module_name"] == "vboxguest" && v["source_format"] == "linux-lsmod"
+        }));
+    }
 }

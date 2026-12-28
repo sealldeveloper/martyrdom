@@ -279,7 +279,15 @@ fn unix_kernel_banner_raw(file: &mut File, size: u64, a: &mut Value) -> io::Resu
                         && ver_tail.contains('.')
                     {
                         a["platform"] = json!(platform);
-                        a["system_version"] = json!(banner);
+                        if platform == "mac" {
+                            if let Some(macos_ver) = darwin_to_macos_version(ver_tail) {
+                                a["system_version"] = json!(format!("{macos_ver} ({banner})"));
+                            } else {
+                                a["system_version"] = json!(banner);
+                            }
+                        } else {
+                            a["system_version"] = json!(banner);
+                        }
                         if a["architecture"] == "unknown" {
                             let low = banner.to_ascii_lowercase();
                             if low.contains("x86_64") || low.contains("amd64") {
@@ -798,6 +806,48 @@ fn minidump(file: &mut File, size: u64, h: &[u8; 64], a: &mut Value) -> io::Resu
     Ok(())
 }
 
+fn darwin_to_macos_version(darwin_ver: &str) -> Option<String> {
+    let ver_token = darwin_ver.split(|c: char| !c.is_ascii_digit() && c != '.').next()?;
+    let mut parts = ver_token.split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = parts.next().unwrap_or("0").parse().ok()?;
+    if major >= 20 {
+        let mac_maj = major - 9;
+        let codename = match mac_maj {
+            15 => "Sequoia",
+            14 => "Sonoma",
+            13 => "Ventura",
+            12 => "Monterey",
+            11 => "Big Sur",
+            _ => "",
+        };
+        if codename.is_empty() {
+            Some(format!("macOS {mac_maj}.{minor}"))
+        } else {
+            Some(format!("macOS {mac_maj}.{minor} {codename}"))
+        }
+    } else if (10..=19).contains(&major) {
+        let mac_min = major - 4;
+        let codename = match mac_min {
+            15 => "Catalina",
+            14 => "Mojave",
+            13 => "High Sierra",
+            12 => "Sierra",
+            11 => "El Capitan",
+            10 => "Yosemite",
+            9 => "Mavericks",
+            _ => "",
+        };
+        if codename.is_empty() {
+            Some(format!("macOS 10.{mac_min}"))
+        } else {
+            Some(format!("macOS 10.{mac_min} {codename}"))
+        }
+    } else {
+        None
+    }
+}
+
 fn is_macho_magic(h: &[u8]) -> bool {
     if h.len() < 28 {
         return false;
@@ -880,6 +930,33 @@ fn macho(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> 
             0x04 | 0x05 => {
                 // LC_THREAD / LC_UNIXTHREAD
                 thread_count += 1;
+            }
+            0x31 if cmdsize >= 40 => {
+                // LC_NOTE: data_owner[16] (+8), fileoff (+24), size (+32)
+                let owner = String::from_utf8_lossy(
+                    cmds[pos + 8..pos + 24].split(|&b| b == 0).next().unwrap_or(&[]),
+                )
+                .trim()
+                .to_owned();
+                let noff = u64_at(&cmds, pos + 24);
+                let nsz = u64_at(&cmds, pos + 32);
+                if owner == "kern ver str" && nsz > 8 && nsz <= 512 && noff + nsz <= size {
+                    let mut nb = vec![0u8; nsz as usize];
+                    if file.seek(SeekFrom::Start(noff)).is_ok() && file.read_exact(&mut nb).is_ok() {
+                        let s = String::from_utf8_lossy(nb.split(|&b| b == 0).next().unwrap_or(&[]))
+                            .trim()
+                            .to_owned();
+                        if let Some(tail) = s.strip_prefix("Darwin Kernel Version ") {
+                            if let Some(mv) = darwin_to_macos_version(tail) {
+                                a["system_version"] = json!(format!("{mv} ({s})"));
+                            } else {
+                                a["system_version"] = json!(s);
+                            }
+                        } else if !s.is_empty() {
+                            a["system_version"] = json!(s);
+                        }
+                    }
+                }
             }
             0x32 if cmdsize >= 24 => {
                 // LC_BUILD_VERSION: platform (u32 +8), minos (u32 +12), sdk (u32 +16)
@@ -1110,4 +1187,57 @@ fn elf(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_darwin_kernel_versions_to_macos_releases() {
+        assert_eq!(
+            darwin_to_macos_version("24.1.0: Thu Oct 10 21:03:11 PDT 2024"),
+            Some("macOS 15.1 Sequoia".into())
+        );
+        assert_eq!(
+            darwin_to_macos_version("23.5.0: Wed May 1 20:12:58 PDT 2024"),
+            Some("macOS 14.5 Sonoma".into())
+        );
+        assert_eq!(
+            darwin_to_macos_version("19.6.0: Thu Jun 18 20:49:00 PDT 2020"),
+            Some("macOS 10.15 Catalina".into())
+        );
+    }
+
+    #[test]
+    fn inspects_macos_arm64_macho_core_with_lc_note_kern_ver_str() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kernel.macho");
+        let mut img = vec![0u8; 0x3000];
+        img[0..4].copy_from_slice(&0xfeed_facfu32.to_le_bytes());
+        img[4..8].copy_from_slice(&0x0100_000cu32.to_le_bytes()); // arm64
+        img[12..16].copy_from_slice(&4u32.to_le_bytes()); // MH_CORE
+        img[16..20].copy_from_slice(&1u32.to_le_bytes()); // ncmds=1
+        img[20..24].copy_from_slice(&40u32.to_le_bytes()); // sizeofcmds=40
+        // LC_NOTE ("kern ver str") at offset 32
+        img[32..36].copy_from_slice(&0x31u32.to_le_bytes());
+        img[36..40].copy_from_slice(&40u32.to_le_bytes());
+        img[40..52].copy_from_slice(b"kern ver str");
+        let note_str = b"Darwin Kernel Version 24.2.0: Fri Dec  6 19:01:59 PST 2024; root:xnu-11215.61.5~2/RELEASE_ARM64_T6000\0";
+        img[56..64].copy_from_slice(&0x1000u64.to_le_bytes());
+        img[64..72].copy_from_slice(&(note_str.len() as u64).to_le_bytes());
+        img[0x1000..0x1000 + note_str.len()].copy_from_slice(note_str);
+        std::fs::write(&path, &img).unwrap();
+
+        let info = inspect(&path, &AtomicBool::new(false)).unwrap();
+        assert_eq!(info["format"], "macho-core");
+        assert_eq!(info["platform"], "mac");
+        assert_eq!(info["architecture"], "arm64");
+        assert!(
+            info["system_version"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("macOS 15.2 Sequoia (Darwin Kernel Version 24.2.0")
+        );
+    }
 }

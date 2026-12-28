@@ -124,6 +124,9 @@ fn projection(kind: &str) -> Option<Projection> {
             ],
             extra: &[
                 ("State", "state"),
+                ("UID", "uid"),
+                ("EUID", "euid"),
+                ("GID", "gid"),
                 ("Hidden (DKOM)", "hidden_dkom"),
                 ("In PsList", "in_pslist"),
                 ("In PsScan", "in_psscan"),
@@ -150,6 +153,8 @@ fn projection(kind: &str) -> Option<Projection> {
                 ("Offset", "offset"),
                 ("Code size", "code_size"),
                 ("Architecture", "architecture"),
+                ("UUID", "uuid"),
+                ("Code signed", "code_signed"),
                 ("Unloaded", "unloaded"),
                 ("Timestamp (Unix)", "timestamp_unix"),
                 ("Source format", "source_format"),

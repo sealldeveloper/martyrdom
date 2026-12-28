@@ -1232,10 +1232,57 @@ fn parse_macho_core_process(
                 }
                 0x04 | 0x05 => {
                     threads += 1;
+                    let flavor = if cmdsize >= 16 { u32_at(&cmds, pos + 8) } else { 0 };
                     // x86_64 x86_THREAD_STATE64 (flavor=4): rip at +16 + 16*8, rsp at +16 + 7*8
-                    if cputype == 0x0100_0007 && rip.is_none() && cmdsize >= 16 + 17 * 8 && u32_at(&cmds, pos + 8) == 4 {
+                    if cputype == 0x0100_0007 && rip.is_none() && flavor == 4 && cmdsize >= 16 + 17 * 8 {
                         rsp = Some(u64_at(&cmds, pos + 16 + 7 * 8));
                         rip = Some(u64_at(&cmds, pos + 16 + 16 * 8));
+                    }
+                    // arm64 ARM_THREAD_STATE64 (flavor=6): x[0..29], fp(29), lr(30), sp(31), pc(32)
+                    if cputype == 0x0100_000c && rip.is_none() && flavor == 6 && cmdsize >= 16 + 33 * 8 {
+                        rsp = Some(u64_at(&cmds, pos + 16 + 31 * 8));
+                        rip = Some(u64_at(&cmds, pos + 16 + 32 * 8));
+                    }
+                }
+                0x31 if cmdsize >= 40 => {
+                    // LC_NOTE: data_owner[16] (+8), fileoff u64 (+24), size u64 (+32)
+                    let owner = String::from_utf8_lossy(
+                        cmds[pos + 8..pos + 24].split(|&b| b == 0).next().unwrap_or(&[]),
+                    )
+                    .trim()
+                    .to_owned();
+                    let noff = u64_at(&cmds, pos + 24);
+                    let nsz = u64_at(&cmds, pos + 32);
+                    if owner == "kern ver str" && nsz > 8 && nsz <= 512 && noff + nsz <= size {
+                        let mut nb = vec![0u8; nsz as usize];
+                        if file.seek(SeekFrom::Start(noff)).is_ok() && file.read_exact(&mut nb).is_ok() {
+                            let s = String::from_utf8_lossy(nb.split(|&b| b == 0).next().unwrap_or(&[]))
+                                .trim()
+                                .to_owned();
+                            if !s.is_empty() {
+                                out.push(EmittedArtifact {
+                                    artifact_type: "memory.process_indicator",
+                                    attributes: json!({
+                                        "kind": "darwin-kernel-banner",
+                                        "value": s,
+                                        "encoding": "macho-lc-note",
+                                        "offset": format!("{noff:#x}"),
+                                        "offset_bytes": noff,
+                                    }),
+                                });
+                            }
+                        }
+                    } else if !owner.is_empty() {
+                        out.push(EmittedArtifact {
+                            artifact_type: "memory.process_indicator",
+                            attributes: json!({
+                                "kind": "macho-note",
+                                "value": format!("LC_NOTE {owner} (offset={noff:#x}, size={nsz})"),
+                                "encoding": "macho-lc-note",
+                                "offset": format!("{noff:#x}"),
+                                "offset_bytes": noff,
+                            }),
+                        });
                     }
                 }
                 _ => {}
@@ -1252,10 +1299,12 @@ fn parse_macho_core_process(
     };
     let mut parts = vec![format!("arch={arch}"), format!("segments={segs}"), format!("threads={threads}")];
     if let Some(r) = rip {
-        parts.push(format!("RIP={r:#x}"));
+        let label = if cputype == 0x0100_000c { "PC" } else { "RIP" };
+        parts.push(format!("{label}={r:#x}"));
     }
     if let Some(s) = rsp {
-        parts.push(format!("RSP={s:#x}"));
+        let label = if cputype == 0x0100_000c { "SP" } else { "RSP" };
+        parts.push(format!("{label}={s:#x}"));
     }
     out.push(EmittedArtifact {
         artifact_type: "memory.process_indicator",
@@ -1278,7 +1327,118 @@ struct LinuxTaskCalibration {
     parent_off: usize,
 }
 
-fn collect_unix_scan_ranges(file: &mut File, size: u64, head: &[u8]) -> Vec<(u64, u64)> {
+#[derive(Clone, Copy)]
+struct UnixRange {
+    file_start: u64,
+    phys_start: u64,
+    len: u64,
+}
+
+impl UnixRange {
+    fn file_end(&self) -> u64 {
+        self.file_start + self.len
+    }
+}
+
+fn file_to_phys(ranges: &[UnixRange], fo: u64) -> Option<u64> {
+    for r in ranges {
+        if fo >= r.file_start && fo < r.file_start + r.len {
+            return Some(r.phys_start + (fo - r.file_start));
+        }
+    }
+    None
+}
+
+fn phys_to_file(ranges: &[UnixRange], pa: u64) -> Option<u64> {
+    for r in ranges {
+        if pa >= r.phys_start && pa < r.phys_start + r.len {
+            return Some(r.file_start + (pa - r.phys_start));
+        }
+    }
+    None
+}
+
+fn read_phys_mapped(file: &mut File, ranges: &[UnixRange], pa: u64, len: usize) -> Option<Vec<u8>> {
+    let fo = phys_to_file(ranges, pa)?;
+    // Ensure entire span fits in the same range
+    let end_pa = pa.checked_add(len as u64)?;
+    let _ = phys_to_file(ranges, end_pa.saturating_sub(1))?;
+    let mut b = vec![0u8; len];
+    file.seek(SeekFrom::Start(fo)).ok()?;
+    file.read_exact(&mut b).ok()?;
+    Some(b)
+}
+
+fn read_phys_u64_mapped(file: &mut File, ranges: &[UnixRange], pa: u64) -> Option<u64> {
+    let fo = phys_to_file(ranges, pa)?;
+    let mut b = [0u8; 8];
+    file.seek(SeekFrom::Start(fo)).ok()?;
+    file.read_exact(&mut b).ok()?;
+    Some(u64::from_le_bytes(b))
+}
+
+fn vtop_x64_mapped(file: &mut File, ranges: &[UnixRange], pgd_pa: u64, va: u64) -> Option<u64> {
+    let pml4 = pgd_pa & 0x000f_ffff_ffff_f000;
+    let e1 = read_phys_u64_mapped(file, ranges, pml4 + ((va >> 39) & 0x1ff) * 8)?;
+    if e1 & 1 == 0 {
+        return None;
+    }
+    let e2 = read_phys_u64_mapped(
+        file,
+        ranges,
+        (e1 & 0x000f_ffff_ffff_f000) + ((va >> 30) & 0x1ff) * 8,
+    )?;
+    if e2 & 1 == 0 {
+        return None;
+    }
+    if e2 & 0x80 != 0 {
+        return Some((e2 & 0x000f_ffff_c000_0000) | (va & 0x3fff_ffff));
+    }
+    let e3 = read_phys_u64_mapped(
+        file,
+        ranges,
+        (e2 & 0x000f_ffff_ffff_f000) + ((va >> 21) & 0x1ff) * 8,
+    )?;
+    if e3 & 1 == 0 {
+        return None;
+    }
+    if e3 & 0x80 != 0 {
+        return Some((e3 & 0x000f_ffff_ffe0_0000) | (va & 0x1f_ffff));
+    }
+    let e4 = read_phys_u64_mapped(
+        file,
+        ranges,
+        (e3 & 0x000f_ffff_ffff_f000) + ((va >> 12) & 0x1ff) * 8,
+    )?;
+    if e4 & 1 == 0 {
+        return None;
+    }
+    Some((e4 & 0x000f_ffff_ffff_f000) | (va & 0xfff))
+}
+
+fn read_virt_mapped(
+    file: &mut File,
+    ranges: &[UnixRange],
+    pgd_pa: u64,
+    va: u64,
+    total: usize,
+) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(total);
+    let mut cur = va;
+    let mut rem = total;
+    while rem > 0 {
+        let pa = vtop_x64_mapped(file, ranges, pgd_pa, cur)?;
+        let page_rem = (4096 - (cur & 0xfff)) as usize;
+        let step = rem.min(page_rem);
+        let chunk = read_phys_mapped(file, ranges, pa, step)?;
+        out.extend_from_slice(&chunk);
+        cur = cur.checked_add(step as u64)?;
+        rem -= step;
+    }
+    Some(out)
+}
+
+fn collect_unix_scan_ranges(file: &mut File, size: u64, head: &[u8]) -> Vec<UnixRange> {
     let mut ranges = Vec::new();
     if head.len() >= 32 && (head.starts_with(b"EMiL") || head.starts_with(b"LiME")) {
         let little = head.starts_with(b"EMiL");
@@ -1308,7 +1468,11 @@ fn collect_unix_scan_ranges(file: &mut File, size: u64, head: &[u8]) -> Vec<(u64
             if rlen == 0 || off + 32 + rlen > size {
                 break;
             }
-            ranges.push((off + 32, off + 32 + rlen));
+            ranges.push(UnixRange {
+                file_start: off + 32,
+                phys_start: saddr,
+                len: rlen,
+            });
             off += 32 + rlen;
         }
     } else if head.len() >= 64 && head.starts_with(b"\x7fELF") && head[4] == 2 && head[5] == 1 {
@@ -1323,16 +1487,63 @@ fn collect_unix_scan_ranges(file: &mut File, size: u64, head: &[u8]) -> Vec<(u64
                     && le32(&ph, 0) == 1
                 {
                     let poff = le64(&ph, 8);
+                    let pvaddr = le64(&ph, 16);
+                    let ppaddr = le64(&ph, 24);
                     let pfilesz = le64(&ph, 32);
                     if pfilesz >= 65536 && poff + pfilesz <= size {
-                        ranges.push((poff, poff + pfilesz));
+                        ranges.push(UnixRange {
+                            file_start: poff,
+                            phys_start: if ppaddr != 0 || pvaddr == 0 { ppaddr } else { pvaddr },
+                            len: pfilesz,
+                        });
                     }
+                }
+            }
+        }
+    } else if head.len() >= 32
+        && matches!(le32(head, 0), 0xfeed_facf | 0xfeed_face)
+        && le32(head, 12) == 4
+    {
+        let is_64 = le32(head, 0) == 0xfeed_facf;
+        let ncmds = le32(head, 16) as usize;
+        let sizeofcmds = le32(head, 20) as u64;
+        let hdr_sz: u64 = if is_64 { 32 } else { 28 };
+        if ncmds > 0 && sizeofcmds > 0 && sizeofcmds <= 4 * 1024 * 1024 && hdr_sz + sizeofcmds <= size {
+            let mut cmds = vec![0u8; sizeofcmds as usize];
+            if file.seek(SeekFrom::Start(hdr_sz)).is_ok() && file.read_exact(&mut cmds).is_ok() {
+                let mut pos = 0usize;
+                for _ in 0..ncmds.min(4096) {
+                    if pos + 8 > cmds.len() {
+                        break;
+                    }
+                    let cmd = le32(&cmds, pos);
+                    let csz = le32(&cmds, pos + 4) as usize;
+                    if csz < 8 || pos + csz > cmds.len() {
+                        break;
+                    }
+                    if cmd == 0x19 && csz >= 72 {
+                        let vmaddr = le64(&cmds, pos + 24);
+                        let foff = le64(&cmds, pos + 40);
+                        let fsz = le64(&cmds, pos + 48);
+                        if fsz >= 4096 && foff + fsz <= size {
+                            ranges.push(UnixRange {
+                                file_start: foff,
+                                phys_start: vmaddr,
+                                len: fsz,
+                            });
+                        }
+                    }
+                    pos += csz;
                 }
             }
         }
     }
     if ranges.is_empty() {
-        ranges.push((0, size));
+        ranges.push(UnixRange {
+            file_start: 0,
+            phys_start: 0,
+            len: size,
+        });
     }
     ranges
 }
@@ -1355,6 +1566,379 @@ fn is_valid_linux_comm(comm: &[u8]) -> Option<&str> {
     std::str::from_utf8(name).ok()
 }
 
+#[derive(Clone, Copy)]
+struct MacProcCalibration {
+    pid_dist: usize,
+    ppid_dist: Option<usize>,
+}
+
+struct CarvedLinuxTask {
+    pid: u32,
+    tgid: u32,
+    comm: String,
+    cred_va: u64,
+    real_parent_va: u64,
+    comm_fo: u64,
+    comm_pa: u64,
+}
+
+fn is_valid_xnu_name(buf: &[u8]) -> Option<&str> {
+    if buf.is_empty() || !(0x21..=0x7e).contains(&buf[0]) {
+        return None;
+    }
+    let nul = buf.iter().position(|&b| b == 0)?;
+    if nul < 2 || !buf[nul..].iter().all(|&b| b == 0) {
+        return None;
+    }
+    let name = &buf[..nul];
+    if !name
+        .iter()
+        .all(|&b| (0x20..=0x7e).contains(&b) && !matches!(b, b'\\' | b'"' | b'\'' | b'`'))
+    {
+        return None;
+    }
+    std::str::from_utf8(name).ok()
+}
+
+fn infer_linux_pob_and_comm_off(
+    tasks: &[CarvedLinuxTask],
+    ranges: &[UnixRange],
+) -> Option<(u64, u64)> {
+    // Count how often each direct-map `real_parent_va` is referenced by child tasks.
+    let mut rp_counts: HashMap<u64, usize> = HashMap::new();
+    for t in tasks {
+        if (0xffff_8000_0000_0000..0xffff_f000_0000_0000).contains(&t.real_parent_va)
+            && (t.real_parent_va & 7) == 0
+        {
+            *rp_counts.entry(t.real_parent_va).or_insert(0) += 1;
+        }
+    }
+    let mut top_rps: Vec<(u64, usize)> = rp_counts.into_iter().collect();
+    top_rps.sort_by(|a, b| b.1.cmp(&a.1));
+    top_rps.truncate(16);
+
+    // Candidate parent tasks: PID 1 (systemd/init) and PID 2 (kthreadd), plus low-PID leaders.
+    let mut anchor_parents: Vec<&CarvedLinuxTask> = tasks
+        .iter()
+        .filter(|t| t.pid == 1 || t.pid == 2)
+        .collect();
+    if anchor_parents.is_empty() {
+        anchor_parents.extend(tasks.iter().filter(|t| t.pid == t.tgid && t.pid < 200).take(10));
+    }
+
+    let mut best: Option<(usize, u64, u64)> = None;
+    for parent in &anchor_parents {
+        for &(rp_va, _) in &top_rps {
+            if rp_va <= parent.comm_pa {
+                continue;
+            }
+            let diff = rp_va.wrapping_sub(parent.comm_pa);
+            // Linux x86_64 page_offset_base is at least 2 MiB aligned (usually 1 GiB aligned).
+            let pob = diff.wrapping_add(0x4000) & !0x1f_ffff;
+            if pob < 0xffff_8000_0000_0000 || pob >= 0xffff_f000_0000_0000 {
+                continue;
+            }
+            let comm_va = pob.wrapping_add(parent.comm_pa);
+            let Some(comm_in_task) = comm_va.checked_sub(rp_va) else {
+                continue;
+            };
+            if !(0x200..=0x2400).contains(&comm_in_task) || (comm_in_task & 7) != 0 {
+                continue;
+            }
+            // Validate across all carved tasks: cred_va - pob should fall in valid physical RAM,
+            // AND other tasks' real_parent_va should match other carved tasks' task_va!
+            let mut valid_creds = 0usize;
+            let mut va_set: HashSet<u64> = HashSet::with_capacity(tasks.len());
+            for t in tasks {
+                if let Some(cpa) = t.cred_va.checked_sub(pob)
+                    && phys_to_file(ranges, cpa).is_some()
+                {
+                    valid_creds += 1;
+                }
+                if let Some(tpa) = t.comm_pa.checked_sub(comm_in_task) {
+                    va_set.insert(pob.wrapping_add(tpa));
+                }
+            }
+            let matched_parents = tasks
+                .iter()
+                .filter(|t| va_set.contains(&t.real_parent_va))
+                .count();
+            if valid_creds >= (tasks.len() / 2).max(1) && matched_parents >= 1 {
+                let score = matched_parents * 10 + valid_creds;
+                if best.is_none_or(|(bs, _, _)| score > bs) {
+                    best = Some((score, pob, comm_in_task));
+                }
+            }
+        }
+    }
+    best.map(|(_, pob, comm_in_task)| (pob, comm_in_task))
+}
+
+fn detect_linux_cred_uid_offset(
+    file: &mut File,
+    ranges: &[UnixRange],
+    tasks: &[CarvedLinuxTask],
+    pob: u64,
+) -> usize {
+    let mut votes_8 = 0usize;
+    let mut votes_4 = 0usize;
+    for t in tasks.iter().take(200) {
+        let Some(cpa) = t.cred_va.checked_sub(pob) else {
+            continue;
+        };
+        let Some(cb) = read_phys_mapped(file, ranges, cpa, 36) else {
+            continue;
+        };
+        let w0 = le32(&cb, 0);
+        let w1 = le32(&cb, 4);
+        let w2 = le32(&cb, 8);
+        let w3 = le32(&cb, 12);
+        let w6 = le32(&cb, 24);
+        if w0 == 0 || w0 > 1_000_000 {
+            continue;
+        }
+        // Linux 6.6+ uses 64-bit `atomic_long_t usage` -> w1 == 0, uid at +8, gid at +12, euid at +24
+        if w1 == 0 && (1..=65534).contains(&w2) && (w2 == w3 || w2 == w6) {
+            votes_8 += 1;
+        }
+        // Linux <=6.5 uses 32-bit `atomic_t usage` -> uid at +4, gid at +8, euid at +20
+        let w5 = le32(&cb, 20);
+        if (1..=65534).contains(&w1) && (w1 == w2 || w1 == w5) {
+            votes_4 += 1;
+        }
+    }
+    if votes_8 >= votes_4 && votes_8 > 0 {
+        8
+    } else if votes_4 > 0 {
+        4
+    } else {
+        8
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LinuxMmCalibration {
+    mm_back: usize,
+    pgd_off: usize,
+    args_off: usize,
+}
+
+fn calibrate_linux_mm(
+    file: &mut File,
+    ranges: &[UnixRange],
+    tasks: &[CarvedLinuxTask],
+    pid_dist: usize,
+    pob: u64,
+) -> Option<LinuxMmCalibration> {
+    // Check kthreadd (PID 2) so we can verify kernel threads have mm == 0 at `mm_back`.
+    let kthreadd_buf = tasks
+        .iter()
+        .find(|t| t.pid == 2 && t.comm == "kthreadd")
+        .and_then(|kt| {
+            let start = kt.comm_fo.checked_sub(0x700)?;
+            let mut b = vec![0u8; 0x700];
+            file.seek(SeekFrom::Start(start)).ok()?;
+            file.read_exact(&mut b).ok()?;
+            Some(b)
+        });
+
+    let candidates: Vec<&CarvedLinuxTask> = tasks
+        .iter()
+        .filter(|t| {
+            t.pid == t.tgid
+                && (t.pid == 1
+                    || (t.pid > 10
+                        && !t.comm.starts_with("kworker")
+                        && !t.comm.starts_with("ksoftirqd")
+                        && !t.comm.starts_with("rcu_")
+                        && !t.comm.starts_with("migration")
+                        && !t.comm.starts_with("cpuhp")))
+        })
+        .take(8)
+        .collect();
+
+    for t in candidates {
+        let Some(start) = t.comm_fo.checked_sub(0x700) else {
+            continue;
+        };
+        let mut tbuf = vec![0u8; 0x700];
+        if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut tbuf).is_err() {
+            continue;
+        }
+        // Scan mm/active_mm pair before pid (mm_back in pid_dist+8 .. 0x6f0)
+        for mm_back in ((pid_dist + 8)..0x6f0).step_by(8) {
+            let off = 0x700 - mm_back;
+            if off + 16 > tbuf.len() {
+                continue;
+            }
+            let mm_va = le64(&tbuf, off);
+            let active_mm_va = le64(&tbuf, off + 8);
+            if mm_va < pob || mm_va != active_mm_va || (mm_va & 7) != 0 {
+                continue;
+            }
+            if let Some(ref kt) = kthreadd_buf
+                && le64(kt, off) != 0
+            {
+                continue;
+            }
+            let Some(mm_pa) = mm_va.checked_sub(pob) else {
+                continue;
+            };
+            let Some(mb) = read_phys_mapped(file, ranges, mm_pa, 0x2e0) else {
+                continue;
+            };
+            // Find (arg_start, arg_end, env_start, env_end)
+            let mut found_args = None;
+            for ao in (0x80..=0x2a0).step_by(8) {
+                let a1 = le64(&mb, ao);
+                let a2 = le64(&mb, ao + 8);
+                let e1 = le64(&mb, ao + 16);
+                let e2 = le64(&mb, ao + 24);
+                if a1 >= 0x7f00_0000_0000
+                    && a1 < a2
+                    && a2 <= e1
+                    && e1 < e2
+                    && e2 < 0x8000_0000_0000
+                    && e2 - a1 < 0x40_0000
+                {
+                    found_args = Some((ao, a1, a2));
+                    break;
+                }
+            }
+            let Some((args_off, arg_start, arg_end)) = found_args else {
+                continue;
+            };
+            // Find pgd pointer in mm_struct[0..0x120] and validate via vtop_x64_mapped!
+            for po in (0x00..=0x120).step_by(8) {
+                let pgd_va = le64(&mb, po);
+                if pgd_va < pob || (pgd_va & 0xfff) != 0 {
+                    continue;
+                }
+                let Some(pgd_pa) = pgd_va.checked_sub(pob) else {
+                    continue;
+                };
+                if phys_to_file(ranges, pgd_pa).is_none() {
+                    continue;
+                }
+                let len = (arg_end - arg_start).min(256) as usize;
+                if let Some(raw) = read_virt_mapped(file, ranges, pgd_pa, arg_start, len) {
+                    let first = raw.split(|&b| b == 0).next().unwrap_or(&[]);
+                    if first.len() >= 2 && first.iter().all(|&b| (0x20..=0x7e).contains(&b)) {
+                        return Some(LinuxMmCalibration {
+                            mm_back,
+                            pgd_off: po,
+                            args_off,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn read_linux_proc_cmdline_and_env(
+    file: &mut File,
+    ranges: &[UnixRange],
+    task: &CarvedLinuxTask,
+    pob: u64,
+    mm_cal: LinuxMmCalibration,
+) -> (String, Vec<String>) {
+    let mut cmdline = String::new();
+    let mut envs = Vec::new();
+    let Some(mm_fo) = task.comm_fo.checked_sub(mm_cal.mm_back as u64) else {
+        return (cmdline, envs);
+    };
+    let mut ptr_b = [0u8; 8];
+    if file.seek(SeekFrom::Start(mm_fo)).is_err() || file.read_exact(&mut ptr_b).is_err() {
+        return (cmdline, envs);
+    }
+    let mm_va = u64::from_le_bytes(ptr_b);
+    let Some(mm_pa) = mm_va.checked_sub(pob) else {
+        return (cmdline, envs);
+    };
+    let need = (mm_cal.args_off + 32).max(mm_cal.pgd_off + 8);
+    let Some(mb) = read_phys_mapped(file, ranges, mm_pa, need) else {
+        return (cmdline, envs);
+    };
+    let pgd_va = le64(&mb, mm_cal.pgd_off);
+    if pgd_va < pob || (pgd_va & 0xfff) != 0 {
+        return (cmdline, envs);
+    }
+    let Some(pgd_pa) = pgd_va.checked_sub(pob) else {
+        return (cmdline, envs);
+    };
+    let a1 = le64(&mb, mm_cal.args_off);
+    let a2 = le64(&mb, mm_cal.args_off + 8);
+    let e1 = le64(&mb, mm_cal.args_off + 16);
+    let e2 = le64(&mb, mm_cal.args_off + 24);
+    if a1 >= 0x1000 && a2 > a1 && a2 - a1 <= 8192 {
+        let cl_len = (a2 - a1).min(1024) as usize;
+        if let Some(raw) = read_virt_mapped(file, ranges, pgd_pa, a1, cl_len) {
+            let parts: Vec<String> = raw
+                .split(|&b| b == 0)
+                .filter(|s| !s.is_empty() && s.iter().all(|&b| (0x20..=0x7e).contains(&b)))
+                .map(|s| String::from_utf8_lossy(s).into_owned())
+                .collect();
+            if !parts.is_empty() {
+                cmdline = parts.join(" ").chars().take(512).collect();
+            }
+        }
+    }
+    if e1 >= 0x1000 && e2 > e1 && e2 - e1 <= 131_072 {
+        let env_len = (e2 - e1).min(4096) as usize;
+        if let Some(raw) = read_virt_mapped(file, ranges, pgd_pa, e1, env_len) {
+            for entry in raw.split(|&b| b == 0) {
+                if entry.is_empty() || entry.len() > 260 {
+                    continue;
+                }
+                if !entry.iter().all(|&b| (0x20..=0x7e).contains(&b)) {
+                    continue;
+                }
+                let s = String::from_utf8_lossy(entry);
+                let Some((k, v)) = s.split_once('=') else {
+                    continue;
+                };
+                if k.is_empty() || v.is_empty() {
+                    continue;
+                }
+                let ku = k.to_ascii_uppercase();
+                let interesting = matches!(
+                    ku.as_str(),
+                    "USER"
+                        | "LOGNAME"
+                        | "PWD"
+                        | "HOME"
+                        | "SHELL"
+                        | "SSH_CONNECTION"
+                        | "SSH_CLIENT"
+                        | "SSH_TTY"
+                        | "SSH_AUTH_SOCK"
+                        | "SUDO_USER"
+                        | "SUDO_COMMAND"
+                        | "LD_PRELOAD"
+                        | "LD_LIBRARY_PATH"
+                        | "BOOT_IMAGE"
+                        | "HTTP_PROXY"
+                        | "HTTPS_PROXY"
+                ) || ku.contains("TOKEN")
+                    || ku.contains("SECRET")
+                    || ku.contains("PASS")
+                    || ku.contains("FLAG")
+                    || ku.contains("API_KEY")
+                    || ku.starts_with("AWS_");
+                if interesting {
+                    envs.push(s.into_owned());
+                    if envs.len() >= 10 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    (cmdline, envs)
+}
+
 fn scan_linux_memory(
     file: &mut File,
     size: u64,
@@ -1372,14 +1956,18 @@ fn scan_linux_memory(
     let mut seen_darwin = false;
     let mut seen_ind: HashSet<String> = HashSet::new();
     let mut seen_argv: HashMap<String, String> = HashMap::new();
-    let mut cal: Option<(LinuxTaskCalibration, usize)> = None; // (calibration, anchor_file_mod8)
+    let mut cal: Option<(LinuxTaskCalibration, usize)> = None;
+    let mut mac_cal: Option<MacProcCalibration> = None;
     let mut ind_count = 0usize;
 
     // Pass 1: Fast full-dump pass with zero-page skipping to:
     //  - find Linux / Darwin kernel banner, BOOT_IMAGE=, ro.build.fingerprint=
-    //  - auto-calibrate Linux task_struct (cred_back, pid_dist, parent_off) from kthreadd/systemd/init
-    //  - harvest NUL-delimited /usr/sbin/, /usr/bin/, /sbin/, /bin/, /system/bin/, /vendor/bin/ argv paths
-    for &(rstart, rend) in &ranges {
+    //  - auto-calibrate Linux task_struct from kthreadd/systemd/init
+    //  - auto-calibrate macOS XNU struct proc from launchd (p_comm[17] + p_name[33])
+    //  - harvest NUL-delimited Unix/Android/macOS argv paths
+    for range in &ranges {
+        let rstart = range.file_start;
+        let rend = range.file_end();
         let mut off = rstart;
         let mut carry = 0usize;
         while off < rend {
@@ -1500,6 +2088,48 @@ fn scan_linux_memory(
                     }
                 }
 
+                // Auto-calibrate macOS XNU `struct proc` from `launchd` (PID 1):
+                // `p_comm[17]` = "launchd\0..." immediately followed by `p_name[33]` = "launchd\0..."
+                if mac_cal.is_none()
+                    && cal.is_none()
+                    && let Some(rel) = find_bytes(page, b"launchd\0\0\0\0\0\0\0\0\0\0launchd\0")
+                {
+                    let abs = p + rel;
+                    if abs >= 0x280 && abs + 50 <= valid_len && slice[abs + 24..abs + 50].iter().all(|&b| b == 0) {
+                        for d in (0x40..=0x280).step_by(4) {
+                            if le32(slice, abs - d) == 1 {
+                                // Check for nearby kernel pointer (p_list / p_pptr) in [abs-d-0x80 .. abs-d+0x80]
+                                let lo = (abs - d).saturating_sub(0x80);
+                                let hi = (abs - d + 0x80).min(valid_len.saturating_sub(8));
+                                let has_kptr = (lo..=hi)
+                                    .step_by(8)
+                                    .any(|o| le64(slice, o) >= 0xffff_fe00_0000_0000);
+                                if has_kptr {
+                                    // Check if p_ppid == 0 sits near p_pid (common offsets: +4, +8, +16, +24, +0x18..+0x40)
+                                    let ppid_dist = [4isize, -4, 8, -8, 12, 16, 20, 24]
+                                        .into_iter()
+                                        .find_map(|delta| {
+                                            let cand = d as isize - delta;
+                                            if cand > 0
+                                                && (cand as usize) <= abs
+                                                && le32(slice, abs - cand as usize) == 0
+                                            {
+                                                Some(cand as usize)
+                                            } else {
+                                                None
+                                            }
+                                        });
+                                    mac_cal = Some(MacProcCalibration {
+                                        pid_dist: d,
+                                        ppid_dist,
+                                    });
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Collect NUL-delimited argv strings (useful both for cmdline enrichment and fallback)
                 if seen_argv.len() < 256 {
                     for prefix in [
@@ -1510,6 +2140,7 @@ fn scan_linux_memory(
                         &b"/system/bin/"[..],
                         &b"/vendor/bin/"[..],
                         &b"/Applications/"[..],
+                        &b"/System/Library/"[..],
                     ] {
                         let mut pos = 0usize;
                         while pos + prefix.len() + 3 < page.len() && seen_argv.len() < 256 {
@@ -1530,7 +2161,7 @@ fn scan_linux_memory(
                             }
                             let raw_path = &tail[..nul];
                             if !raw_path.iter().all(|&b| {
-                                b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'+')
+                                b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'+' | b' ')
                             }) {
                                 continue;
                             }
@@ -1594,12 +2225,13 @@ fn scan_linux_memory(
         }
     }
 
-    // Pass 2: If Linux task_struct auto-calibration succeeded, carve EVERY real task_struct with exact PID & comm!
-    let mut carved_tasks: HashMap<u32, (u32, String, u64, u64)> = HashMap::new(); // pid -> (tgid, comm, cred, phys_off)
+    // Pass 2a: If Linux task_struct auto-calibration succeeded, carve EVERY real task_struct,
+    // infer page_offset_base, and resolve exact PPID, UID/EUID/GID, cmdline, and envvars!
+    let mut carved_tasks: HashMap<u32, CarvedLinuxTask> = HashMap::new();
     if let Some((c, _anchor_mod8)) = cal {
-        for &(rstart, rend) in &ranges {
-            // Every container segment (LiME range, VBCORE/QEMU PT_LOAD, or flat file) is aligned
-            // to its own `rstart % 8`, even when an earlier LiME range had an odd byte length!
+        for range in &ranges {
+            let rstart = range.file_start;
+            let rend = range.file_end();
             let scan_mod = (rstart % 8) as usize;
             let mut off = rstart;
             let mut carry = 0usize;
@@ -1634,13 +2266,22 @@ fn scan_linux_memory(
                             {
                                 let pid = le32(slice, cpos - c.pid_dist);
                                 let tgid = le32(slice, cpos - c.pid_dist + 4);
+                                let real_parent_va = le64(slice, cpos - c.pid_dist + c.parent_off);
                                 if (1..=4_194_304).contains(&pid)
                                     && (1..=4_194_304).contains(&tgid)
                                     && pid >= tgid
-                                    && le64(slice, cpos - c.pid_dist + c.parent_off) >= 0xffff_8000_0000_0000
+                                    && real_parent_va >= 0xffff_8000_0000_0000
                                 {
-                                    carved_tasks.entry(pid).or_insert_with(|| {
-                                        (tgid, comm.to_owned(), p1, win_base + cpos as u64)
+                                    let comm_fo = win_base + cpos as u64;
+                                    let comm_pa = file_to_phys(&ranges, comm_fo).unwrap_or(comm_fo);
+                                    carved_tasks.entry(pid).or_insert_with(|| CarvedLinuxTask {
+                                        pid,
+                                        tgid,
+                                        comm: comm.to_owned(),
+                                        cred_va: p1,
+                                        real_parent_va,
+                                        comm_fo,
+                                        comm_pa,
                                     });
                                 }
                             }
@@ -1657,53 +2298,295 @@ fn scan_linux_memory(
     }
 
     if !carved_tasks.is_empty() {
-        // Emit thread-group leaders (pid == tgid) first, sorted by PID, then worker threads up to cap.
-        let mut sorted: Vec<(u32, u32, String, u64, u64)> = carved_tasks
-            .into_iter()
-            .map(|(pid, (tgid, comm, cred, off))| (pid, tgid, comm, cred, off))
-            .collect();
-        sorted.sort_by_key(|(pid, tgid, _, _, _)| (*pid != *tgid, *pid));
-        for (pid, tgid, comm, cred, phys_off) in sorted.into_iter().take(1000) {
-            let cmdline = seen_argv
-                .get(&comm)
-                .or_else(|| {
-                    // Linux comm is truncated to 15 chars; prefix-match against carved argv basenames.
-                    if comm.len() == 15 {
-                        seen_argv
-                            .iter()
-                            .find(|(k, _)| k.starts_with(&comm))
-                            .map(|(_, v)| v)
-                    } else {
-                        None
-                    }
-                })
-                .cloned()
-                .unwrap_or_default();
-            let state = if pid == tgid {
+        let mut sorted: Vec<CarvedLinuxTask> = carved_tasks.into_values().collect();
+        sorted.sort_by_key(|t| (t.pid != t.tgid, t.pid));
+
+        // Infer page_offset_base & comm_in_task for symbol-free PPID, UID/EUID, cmdline, and envvars!
+        let pob_info = infer_linux_pob_and_comm_off(&sorted, &ranges);
+        let mut task_va_to_pid: HashMap<u64, u32> = HashMap::new();
+        let mut cred_uid_off = 8usize;
+        let mut mm_cal: Option<LinuxMmCalibration> = None;
+        if let Some((pob, comm_in_task)) = pob_info {
+            for t in &sorted {
+                if let Some(tpa) = t.comm_pa.checked_sub(comm_in_task) {
+                    task_va_to_pid.insert(pob.wrapping_add(tpa), t.pid);
+                }
+            }
+            cred_uid_off = detect_linux_cred_uid_offset(file, &ranges, &sorted, pob);
+            if let Some((c, _)) = cal {
+                mm_cal = calibrate_linux_mm(file, &ranges, &sorted, c.pid_dist, pob);
+            }
+        }
+
+        let mut env_total = 0usize;
+        let mut seen_env: HashSet<String> = HashSet::new();
+
+        for task in sorted.into_iter().take(1000) {
+            let is_leader = task.pid == task.tgid;
+            // Resolve real PPID via task_va_to_pid or direct physical read of parent task_struct
+            let ppid = if !is_leader {
+                task.tgid
+            } else if let Some(&p) = task_va_to_pid.get(&task.real_parent_va) {
+                p
+            } else if let Some((pob, comm_in_task)) = pob_info
+                && let Some((c, _)) = cal
+                && task.real_parent_va < 0xffff_f000_0000_0000
+                && let Some(parent_pa) = task.real_parent_va.checked_sub(pob)
+                && let Some(pid_pa) = parent_pa.checked_add(comm_in_task).and_then(|v| v.checked_sub(c.pid_dist as u64))
+                && let Some(pb) = read_phys_mapped(file, &ranges, pid_pa, 4)
+            {
+                let cand = le32(&pb, 0);
+                if cand <= 4_194_304 { cand } else { 0 }
+            } else {
+                0
+            };
+
+            // Resolve UID / EUID / GID from `struct cred`
+            let mut uid_val: Option<u32> = None;
+            let mut euid_val: Option<u32> = None;
+            let mut gid_val: Option<u32> = None;
+            if let Some((pob, _)) = pob_info
+                && let Some(cpa) = task.cred_va.checked_sub(pob)
+                && let Some(cb) = read_phys_mapped(file, &ranges, cpa, cred_uid_off + 24)
+            {
+                let u = le32(&cb, cred_uid_off);
+                let g = le32(&cb, cred_uid_off + 4);
+                let eu = le32(&cb, cred_uid_off + 16);
+                if u <= 65535 && g <= 65535 && eu <= 65535 {
+                    uid_val = Some(u);
+                    gid_val = Some(g);
+                    euid_val = Some(eu);
+                }
+            }
+
+            // Resolve EXACT `/proc/<pid>/cmdline` and `/proc/<pid>/environ` via `mm_struct -> pgd`
+            let (exact_cmd, proc_envs) = if is_leader
+                && let Some((pob, _)) = pob_info
+                && let Some(mc) = mm_cal
+            {
+                read_linux_proc_cmdline_and_env(file, &ranges, &task, pob, mc)
+            } else {
+                (String::new(), Vec::new())
+            };
+
+            let cmdline = if !exact_cmd.is_empty() {
+                exact_cmd
+            } else {
+                seen_argv
+                    .get(&task.comm)
+                    .or_else(|| {
+                        if task.comm.len() == 15 {
+                            seen_argv
+                                .iter()
+                                .find(|(k, _)| k.starts_with(&task.comm))
+                                .map(|(_, v)| v)
+                        } else {
+                            None
+                        }
+                    })
+                    .cloned()
+                    .unwrap_or_default()
+            };
+
+            // Emit privilege-escalation alert if euid == 0 while real uid != 0
+            if is_leader
+                && let (Some(u), Some(eu)) = (uid_val, euid_val)
+                && eu == 0
+                && u != 0
+            {
+                staged_inds.push(EmittedArtifact {
+                    artifact_type: "memory.process_indicator",
+                    attributes: json!({
+                        "kind": "linux-privesc-process",
+                        "value": format!("Setuid/escalated root process {} (PID {}, PPID {}, UID={}, EUID=0) {}", task.comm, task.pid, ppid, u, cmdline),
+                        "process_name": task.comm,
+                        "pid": task.pid,
+                        "encoding": "kernel-struct",
+                        "offset": format!("{:#x}", task.comm_fo),
+                        "offset_bytes": task.comm_fo,
+                    }),
+                });
+            }
+
+            // Flag suspicious execution paths (./, /tmp/, /dev/shm/, memfd:)
+            if is_leader
+                && (cmdline.starts_with("./")
+                    || cmdline.starts_with("/tmp/")
+                    || cmdline.starts_with("/dev/shm/")
+                    || cmdline.starts_with("/var/tmp/")
+                    || cmdline.contains("memfd:"))
+            {
+                staged_inds.push(EmittedArtifact {
+                    artifact_type: "memory.process_indicator",
+                    attributes: json!({
+                        "kind": "linux-suspicious-exec",
+                        "value": format!("Suspicious exec {} (PID {}, PPID {}, UID={}): {}", task.comm, task.pid, ppid, uid_val.map(|v| v.to_string()).unwrap_or_else(|| "?".into()), cmdline),
+                        "process_name": task.comm,
+                        "pid": task.pid,
+                        "encoding": "mm-pgd",
+                        "offset": format!("{:#x}", task.comm_fo),
+                        "offset_bytes": task.comm_fo,
+                    }),
+                });
+            }
+
+            // Emit high-signal process environment variables
+            for env_entry in proc_envs {
+                if env_total >= 240 {
+                    break;
+                }
+                let key = format!("{}:{}", task.pid, env_entry);
+                if seen_env.insert(key) {
+                    env_total += 1;
+                    staged_inds.push(EmittedArtifact {
+                        artifact_type: "memory.process_indicator",
+                        attributes: json!({
+                            "kind": "process-environ",
+                            "value": env_entry,
+                            "process_name": task.comm,
+                            "pid": task.pid,
+                            "encoding": "mm-pgd",
+                            "offset": format!("{:#x}", task.comm_fo),
+                            "offset_bytes": task.comm_fo,
+                        }),
+                    });
+                }
+            }
+
+            let state = if is_leader {
                 "linux-task-struct"
             } else {
                 "linux-thread"
             };
+            let mut attrs = json!({
+                "process_name": task.comm,
+                "pid": task.pid,
+                "ppid": ppid,
+                "command_line": cmdline,
+                "create_time": "",
+                "offset": format!("{:#x}", task.comm_fo),
+                "dtb": format!("{:#x}", task.cred_va),
+                "in_pslist": true,
+                "in_psscan": true,
+                "hidden_dkom": false,
+                "state": state,
+                "backend": "native-linux-psscan",
+            });
+            if let Some(u) = uid_val {
+                attrs["uid"] = json!(u);
+            }
+            if let Some(eu) = euid_val {
+                attrs["euid"] = json!(eu);
+            }
+            if let Some(g) = gid_val {
+                attrs["gid"] = json!(g);
+            }
             out.push(EmittedArtifact {
                 artifact_type: "memory.process",
-                attributes: json!({
-                    "process_name": comm,
-                    "pid": pid,
-                    "ppid": if pid == tgid { 0 } else { tgid },
-                    "command_line": cmdline,
-                    "create_time": "",
-                    "offset": format!("{phys_off:#x}"),
-                    "dtb": format!("{cred:#x}"),
-                    "in_pslist": true,
-                    "in_psscan": true,
-                    "hidden_dkom": false,
-                    "state": state,
-                    "backend": "native-linux-psscan",
-                }),
+                attributes: attrs,
             });
         }
         out.extend(staged_inds);
-    } else if seen_banner || seen_darwin || ind_count > 0 {
+        return Ok(());
+    }
+
+    // Pass 2b: macOS XNU `struct proc` carving when `launchd` auto-calibration succeeded!
+    if let Some(mc) = mac_cal {
+        let mut mac_procs: HashMap<u32, (u32, String, u64)> = HashMap::new();
+        for range in &ranges {
+            let rstart = range.file_start;
+            let rend = range.file_end();
+            let mut off = rstart;
+            let mut carry = 0usize;
+            while off < rend && mac_procs.len() < 1000 {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+                }
+                let to_read = ((rend - off) as usize).min(block);
+                file.seek(SeekFrom::Start(off))?;
+                file.read_exact(&mut buf[carry..carry + to_read])?;
+                let valid_len = carry + to_read;
+                let win_base = off - carry as u64;
+                let slice = &buf[..valid_len];
+
+                let mut p = 0usize;
+                while p + 4096 <= valid_len && mac_procs.len() < 1000 {
+                    if is_all_zero(&slice[p..p + 4096]) {
+                        p += 4096;
+                        continue;
+                    }
+                    let mut o = p.max(mc.pid_dist);
+                    let end_p = (p + 4096).min(valid_len.saturating_sub(50));
+                    while o < end_p {
+                        // XNU struct proc: p_comm[17] immediately followed by p_name[33], where p_name starts with p_comm
+                        if (0x21..=0x7e).contains(&slice[o])
+                            && slice[o] == slice[o + 17]
+                            && slice[o + 16] == 0
+                            && slice[o + 49] == 0
+                            && let Some(comm) = is_valid_xnu_name(&slice[o..o + 17])
+                            && let Some(full_name) = is_valid_xnu_name(&slice[o + 17..o + 50])
+                            && full_name.starts_with(comm)
+                        {
+                            let pid = le32(slice, o - mc.pid_dist);
+                            let ppid = mc
+                                .ppid_dist
+                                .and_then(|pd| o.checked_sub(pd).map(|idx| le32(slice, idx)))
+                                .unwrap_or(0);
+                            if pid <= 99_999 && ppid <= 99_999 {
+                                let lo = (o - mc.pid_dist).saturating_sub(0x80);
+                                let hi = (o - mc.pid_dist + 0x80).min(valid_len.saturating_sub(8));
+                                let has_kptr = (lo..=hi)
+                                    .step_by(8)
+                                    .any(|k| le64(slice, k) >= 0xffff_fe00_0000_0000);
+                                if has_kptr {
+                                    mac_procs
+                                        .entry(pid)
+                                        .or_insert_with(|| (ppid, full_name.to_owned(), win_base + o as u64));
+                                    o += 50;
+                                    continue;
+                                }
+                            }
+                        }
+                        o += 1;
+                    }
+                    p += 4096;
+                }
+                off += to_read as u64;
+                carry = overlap.min(valid_len);
+                buf.copy_within(valid_len - carry..valid_len, 0);
+            }
+        }
+        if !mac_procs.is_empty() {
+            let mut sorted: Vec<(u32, u32, String, u64)> = mac_procs
+                .into_iter()
+                .map(|(pid, (ppid, name, off))| (pid, ppid, name, off))
+                .collect();
+            sorted.sort_by_key(|(pid, _, _, _)| *pid);
+            for (pid, ppid, name, off) in sorted {
+                let cmdline = seen_argv.get(&name).cloned().unwrap_or_default();
+                out.push(EmittedArtifact {
+                    artifact_type: "memory.process",
+                    attributes: json!({
+                        "process_name": name,
+                        "pid": pid,
+                        "ppid": ppid,
+                        "command_line": cmdline,
+                        "create_time": "",
+                        "offset": format!("{off:#x}"),
+                        "in_pslist": true,
+                        "in_psscan": true,
+                        "hidden_dkom": false,
+                        "state": "macos-xnu-proc",
+                        "backend": "native-macos-psscan",
+                    }),
+                });
+            }
+            out.extend(staged_inds);
+            return Ok(());
+        }
+    }
+
+    if seen_banner || seen_darwin || ind_count > 0 {
         for (base, cmdline) in seen_argv.into_iter().take(120) {
             out.push(EmittedArtifact {
                 artifact_type: "memory.process",
@@ -2248,29 +3131,114 @@ mod tests {
     fn auto_calibrates_and_carves_linux_task_structs() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("linux.raw");
-        let mut img = vec![0u8; 0x10000];
-        // Synthetic Linux 6.8 layout: cred_back=24, pid_dist=0x220, parent_off=16
-        let write_task = |buf: &mut [u8], comm_off: usize, pid: u32, comm: &[u8]| {
-            buf[comm_off - 24..comm_off - 16].copy_from_slice(&0xffff_985a_4c08_9900u64.to_le_bytes());
-            buf[comm_off - 16..comm_off - 8].copy_from_slice(&0xffff_985a_4c08_9900u64.to_le_bytes());
+        let mut img = vec![0u8; 0x30000];
+        let pob: u64 = 0xffff_8880_0000_0000;
+        let comm_in_task: usize = 0xbc0;
+
+        // Cred structs (Linux 6.6+ 8-byte atomic_long_t usage)
+        let cred_root_pa = 0x10000usize;
+        img[cred_root_pa..cred_root_pa + 4].copy_from_slice(&42u32.to_le_bytes());
+        let cred_user_pa = 0x10100usize;
+        img[cred_user_pa..cred_user_pa + 4].copy_from_slice(&12u32.to_le_bytes());
+        for off in [8usize, 12, 16, 20, 24, 28] {
+            img[cred_user_pa + off..cred_user_pa + off + 4].copy_from_slice(&1000u32.to_le_bytes());
+        }
+
+        // 4-level x86_64 page table for crond @ pgd=0x18000 -> pdpt=0x19000 -> pd=0x1a000 -> pt=0x1b000 -> stack_page=0x1c000
+        let arg_va: u64 = 0x7fff_0000_1000;
+        img[0x18000 + (((arg_va >> 39) & 0x1ff) as usize) * 8..][..8]
+            .copy_from_slice(&(0x19000u64 | 7).to_le_bytes());
+        img[0x19000 + (((arg_va >> 30) & 0x1ff) as usize) * 8..][..8]
+            .copy_from_slice(&(0x1a000u64 | 7).to_le_bytes());
+        img[0x1a000 + (((arg_va >> 21) & 0x1ff) as usize) * 8..][..8]
+            .copy_from_slice(&(0x1b000u64 | 7).to_le_bytes());
+        img[0x1b000 + (((arg_va >> 12) & 0x1ff) as usize) * 8..][..8]
+            .copy_from_slice(&(0x1c000u64 | 7).to_le_bytes());
+        let cmd_bytes = b"./crond\0-f\0";
+        let env_bytes = b"USER=ubuntu\0PWD=/tmp\0SECRET_KEY=abc123\0";
+        img[0x1c000..0x1c000 + cmd_bytes.len()].copy_from_slice(cmd_bytes);
+        img[0x1c080..0x1c080 + env_bytes.len()].copy_from_slice(env_bytes);
+
+        // mm_struct @ 0x14000: pgd at +0x80, (arg_start, arg_end, env_start, env_end) at +0x178
+        let mm_pa = 0x14000usize;
+        img[mm_pa + 0x80..mm_pa + 0x88].copy_from_slice(&(pob + 0x18000).to_le_bytes());
+        img[mm_pa + 0x178..mm_pa + 0x180].copy_from_slice(&arg_va.to_le_bytes());
+        img[mm_pa + 0x180..mm_pa + 0x188].copy_from_slice(&(arg_va + cmd_bytes.len() as u64).to_le_bytes());
+        img[mm_pa + 0x188..mm_pa + 0x190].copy_from_slice(&(arg_va + 0x80).to_le_bytes());
+        img[mm_pa + 0x190..mm_pa + 0x198].copy_from_slice(&(arg_va + 0x80 + env_bytes.len() as u64).to_le_bytes());
+
+        // Synthetic Linux 6.8 layout: cred_back=24, pid_dist=0x220, parent_off=16, mm_back=0x2a0
+        let write_task = |buf: &mut [u8], task_pa: usize, pid: u32, comm: &[u8], cred_pa: usize, parent_va: u64, mm_opt: Option<usize>| {
+            let comm_off = task_pa + comm_in_task;
+            if let Some(mp) = mm_opt {
+                buf[comm_off - 0x2a0..comm_off - 0x298].copy_from_slice(&(pob + mp as u64).to_le_bytes());
+                buf[comm_off - 0x298..comm_off - 0x290].copy_from_slice(&(pob + mp as u64).to_le_bytes());
+            }
+            buf[comm_off - 24..comm_off - 16].copy_from_slice(&(pob + cred_pa as u64).to_le_bytes());
+            buf[comm_off - 16..comm_off - 8].copy_from_slice(&(pob + cred_pa as u64).to_le_bytes());
             buf[comm_off - 0x220..comm_off - 0x21c].copy_from_slice(&pid.to_le_bytes());
             buf[comm_off - 0x21c..comm_off - 0x218].copy_from_slice(&pid.to_le_bytes());
-            buf[comm_off - 0x220 + 16..comm_off - 0x220 + 24]
-                .copy_from_slice(&0xffff_985a_ced7_a8c0u64.to_le_bytes());
+            buf[comm_off - 0x220 + 16..comm_off - 0x220 + 24].copy_from_slice(&parent_va.to_le_bytes());
             buf[comm_off..comm_off + comm.len()].copy_from_slice(comm);
         };
-        write_task(&mut img, 0x2400, 2, b"kthreadd");
-        write_task(&mut img, 0x4400, 4564, b"crond");
+        let systemd_task_pa = 0x2000usize;
+        let kthreadd_task_pa = 0x4000usize;
+        let crond_task_pa = 0x6000usize;
+        write_task(&mut img, systemd_task_pa, 1, b"systemd", cred_root_pa, 0xffff_ffff_8100_0000, Some(mm_pa));
+        write_task(&mut img, kthreadd_task_pa, 2, b"kthreadd", cred_root_pa, 0xffff_ffff_8100_0000, None);
+        write_task(&mut img, crond_task_pa, 4564, b"crond", cred_user_pa, pob + systemd_task_pa as u64, Some(mm_pa));
+
         let mut f = File::create(&path).unwrap();
         f.write_all(&img).unwrap();
         drop(f);
 
         let arts = scan(&path, &AtomicBool::new(false)).unwrap();
-        assert!(arts.iter().any(|a| {
+        let crond = arts.iter().find(|a| {
             a.artifact_type == "memory.process"
                 && a.attributes["process_name"] == "crond"
                 && a.attributes["pid"] == 4564
-                && a.attributes["backend"] == "native-linux-psscan"
+        }).expect("expected carved crond process");
+        assert_eq!(crond.attributes["ppid"], 1);
+        assert_eq!(crond.attributes["uid"], 1000);
+        assert_eq!(crond.attributes["command_line"], "./crond -f");
+        assert!(arts.iter().any(|a| {
+            a.artifact_type == "memory.process_indicator"
+                && a.attributes["kind"] == "linux-suspicious-exec"
+                && a.attributes["pid"] == 4564
         }));
+        assert!(arts.iter().any(|a| {
+            a.artifact_type == "memory.process_indicator"
+                && a.attributes["kind"] == "process-environ"
+                && a.attributes["value"] == "PWD=/tmp"
+        }));
+    }
+
+    #[test]
+    fn auto_calibrates_and_carves_macos_xnu_procs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("macos.raw");
+        let mut img = vec![0u8; 0x10000];
+        let write_xnu_proc = |buf: &mut [u8], base: usize, pid: u32, ppid: u32, comm: &[u8], full_name: &[u8]| {
+            // p_list kernel ptr at +0, p_pid at +0x68, p_ppid at +0x6c, p_comm[17] at +0x200, p_name[33] at +0x211
+            buf[base..base + 8].copy_from_slice(&0xffff_fe00_1234_5600u64.to_le_bytes());
+            buf[base + 0x68..base + 0x6c].copy_from_slice(&pid.to_le_bytes());
+            buf[base + 0x6c..base + 0x70].copy_from_slice(&ppid.to_le_bytes());
+            buf[base + 0x200..base + 0x200 + comm.len()].copy_from_slice(comm);
+            buf[base + 0x211..base + 0x211 + full_name.len()].copy_from_slice(full_name);
+        };
+        write_xnu_proc(&mut img, 0x2000, 1, 0, b"launchd", b"launchd");
+        write_xnu_proc(&mut img, 0x4000, 412, 1, b"com.apple.WebKit", b"com.apple.WebKit.Networking");
+        let mut f = File::create(&path).unwrap();
+        f.write_all(&img).unwrap();
+        drop(f);
+
+        let arts = scan(&path, &AtomicBool::new(false)).unwrap();
+        let webkit = arts.iter().find(|a| {
+            a.artifact_type == "memory.process"
+                && a.attributes["pid"] == 412
+                && a.attributes["backend"] == "native-macos-psscan"
+        }).expect("expected carved macOS XNU proc");
+        assert_eq!(webkit.attributes["ppid"], 1);
+        assert_eq!(webkit.attributes["process_name"], "com.apple.WebKit.Networking");
     }
 }
