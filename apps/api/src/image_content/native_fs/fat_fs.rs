@@ -153,8 +153,12 @@ impl DirectFatVolume {
             return None;
         }
 
-        // Standard Microsoft FAT specification classification by cluster count.
-        let kind = if cluster_count < 4085 {
+        // Standard Microsoft FAT specification classification by cluster count,
+        // with explicit FAT32 BPB override (`root_entry_count == 0 && fat_size_16 == 0 && fat_size_32 > 0`)
+        // for small USB/CTF volumes created with `mkfs.fat -F 32` (< 65525 clusters).
+        let kind = if root_entry_count == 0 && fat_size_16 == 0 && fat_size_32 > 0 {
+            FatKind::Fat32
+        } else if cluster_count < 4085 {
             FatKind::Fat12
         } else if cluster_count < 65525 {
             FatKind::Fat16
@@ -1144,4 +1148,38 @@ fn parse_exfat_directory(data: &[u8]) -> Vec<ExfatDirEntry> {
         i += 1;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image_content::native_fs::DiskImageBackend;
+
+    #[test]
+    fn opens_small_volume_fat32_under_65525_clusters() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("small_fat32.img");
+        let mut img = vec![0u8; 1024 * 1024]; // 1 MiB (2048 sectors -> ~2000 clusters)
+        img[0..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
+        img[3..11].copy_from_slice(b"mkfs.fat");
+        img[11..13].copy_from_slice(&512u16.to_le_bytes()); // bytes_per_sector
+        img[13] = 1; // sectors_per_cluster
+        img[14..16].copy_from_slice(&32u16.to_le_bytes()); // reserved_sectors
+        img[16] = 2; // num_fats
+        img[17..19].copy_from_slice(&0u16.to_le_bytes()); // root_entry_count = 0 (FAT32)
+        img[21] = 0xF8; // media descriptor (fixed disk)
+        img[22..24].copy_from_slice(&0u16.to_le_bytes()); // fat_size_16 = 0 (FAT32)
+        img[32..36].copy_from_slice(&2048u32.to_le_bytes()); // total_sectors_32
+        img[36..40].copy_from_slice(&16u32.to_le_bytes()); // fat_size_32
+        img[44..48].copy_from_slice(&2u32.to_le_bytes()); // root_cluster = 2
+        img[82..90].copy_from_slice(b"FAT32   ");
+        img[510] = 0x55;
+        img[511] = 0xAA;
+        std::fs::write(&path, &img).unwrap();
+
+        let backend = DiskImageBackend::open(&[path], None).unwrap().unwrap();
+        let vol = DirectFatVolume::open(&backend, 0).expect("small FAT32 volume should open");
+        assert!(matches!(vol.kind, FatKind::Fat32));
+        assert_eq!(vol.root_cluster, 2);
+    }
 }

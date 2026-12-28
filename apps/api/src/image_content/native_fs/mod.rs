@@ -28,6 +28,7 @@ pub(crate) mod iso9660_fs;
 pub(crate) mod ntfs_catalog;
 pub(crate) mod partitions;
 pub(crate) mod squashfs_fs;
+pub(crate) mod udf_fs;
 pub(crate) mod xfs_fs;
 
 use std::io::{self, Write};
@@ -45,6 +46,7 @@ use self::fat_fs::{DirectExfatVolume, DirectFatVolume};
 use self::iso9660_fs::DirectIsoVolume;
 use self::partitions::{VolumeSystemKind, discover_topology};
 use self::squashfs_fs::DirectSquashfsVolume;
+use self::udf_fs::DirectUdfVolume;
 use self::xfs_fs::DirectXfsVolume;
 
 /// Polymorphic pure-Rust in-process filesystem volume reader cached inside
@@ -55,6 +57,7 @@ pub(crate) enum DirectVolume {
     Fat(DirectFatVolume),
     Exfat(DirectExfatVolume),
     Iso(DirectIsoVolume),
+    Udf(DirectUdfVolume),
     Btrfs(DirectBtrfsVolume),
     Apfs(DirectApfsVolume),
     Xfs(DirectXfsVolume),
@@ -90,6 +93,9 @@ impl DirectVolume {
         if let Some(iso) = DirectIsoVolume::open(backend, fs_offset) {
             return Some(Self::Iso(iso));
         }
+        if let Some(udf) = DirectUdfVolume::open(backend, fs_offset) {
+            return Some(Self::Udf(udf));
+        }
         if let Some(btrfs) = DirectBtrfsVolume::open(backend, fs_offset) {
             return Some(Self::Btrfs(btrfs));
         }
@@ -112,6 +118,7 @@ impl DirectVolume {
             Self::Fat(_) => "FAT",
             Self::Exfat(_) => "exFAT",
             Self::Iso(_) => "ISO 9660",
+            Self::Udf(_) => "UDF",
             Self::Btrfs(_) => "BTRFS",
             Self::Apfs(_) => "APFS",
             Self::Xfs(_) => "XFS",
@@ -155,6 +162,9 @@ impl DirectVolume {
             ),
             Self::Iso(iso) => {
                 iso.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
+            }
+            Self::Udf(udf) => {
+                udf.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
             }
             Self::Btrfs(btrfs) => {
                 btrfs.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
@@ -221,6 +231,7 @@ pub(crate) fn catalog_disk_image(
             DirectVolume::Fat(fat) => fat.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Exfat(exfat) => exfat.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Iso(iso) => iso.catalog_into(&backend, parent_obj_id, &mut builder),
+            DirectVolume::Udf(udf) => udf.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Btrfs(btrfs) => btrfs.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Apfs(apfs) => apfs.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Xfs(xfs) => xfs.catalog_into(&backend, parent_obj_id, &mut builder),
@@ -265,6 +276,9 @@ pub(crate) fn catalog_disk_image(
                 DirectVolume::Iso(iso) => {
                     iso.catalog_into(&backend, builder.image_obj_id, &mut builder)
                 }
+                DirectVolume::Udf(udf) => {
+                    udf.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
                 DirectVolume::Btrfs(btrfs) => {
                     btrfs.catalog_into(&backend, builder.image_obj_id, &mut builder)
                 }
@@ -286,10 +300,13 @@ pub(crate) fn catalog_disk_image(
     }
 
     if builder.filesystems.is_empty() || total_entries == 0 {
-        let hint = if builder.vs_obj_id.is_some() {
-            "recognized partition topology, but no supported filesystem (NTFS, ext2/3/4, FAT12/16/32, exFAT, ISO 9660, BTRFS, FATX/XTAF)"
+        let encrypted_hint = detect_unparsed_volume_hint(&backend, &builder);
+        let hint = if let Some(enc) = encrypted_hint {
+            enc
+        } else if builder.vs_obj_id.is_some() {
+            "recognized partition topology, but no supported filesystem (NTFS, ext2/3/4, FAT12/16/32, exFAT, ISO 9660, UDF, BTRFS, XFS, SquashFS, APFS)".to_owned()
         } else {
-            "no supported filesystem or partition topology (possible encrypted or raw unformatted media)"
+            "no supported filesystem or partition topology (possible encrypted or raw unformatted media)".to_owned()
         };
         return Err(AppError::Unavailable(format!(
             "Native disk image cataloger could not parse filesystem: {hint}"
@@ -303,6 +320,58 @@ pub(crate) fn catalog_disk_image(
         fs_names.join("+"),
         total_entries
     ))
+}
+
+fn detect_unparsed_volume_hint(
+    backend: &DiskImageBackend,
+    builder: &NativeCatalogBuilder,
+) -> Option<String> {
+    let mut offsets = vec![0u64];
+    for p in &builder.topology.partitions {
+        if let Some(off) = p.byte_offset()
+            && !offsets.contains(&off)
+        {
+            offsets.push(off);
+        }
+    }
+    let mut hdr = [0u8; 512];
+    for off in offsets {
+        if backend.read_exact(off, &mut hdr).is_err() {
+            continue;
+        }
+        if &hdr[0..6] == b"LUKS\xba\xbe" {
+            let ver = u16::from_be_bytes([hdr[6], hdr[7]]);
+            if ver == 1 {
+                let cipher = String::from_utf8_lossy(
+                    hdr[8..40].split(|&b| b == 0).next().unwrap_or(&[]),
+                )
+                .trim()
+                .to_owned();
+                let mode = String::from_utf8_lossy(
+                    hdr[40..72].split(|&b| b == 0).next().unwrap_or(&[]),
+                )
+                .trim()
+                .to_owned();
+                return Some(format!(
+                    "encrypted LUKS v1 volume ({cipher}/{mode}) at offset {off:#x}; unlock/decrypt before filesystem browsing"
+                ));
+            }
+            return Some(format!(
+                "encrypted LUKS v{ver} volume at offset {off:#x}; unlock/decrypt before filesystem browsing"
+            ));
+        }
+        if &hdr[3..11] == b"-FVE-FS-" {
+            return Some(format!(
+                "BitLocker-encrypted volume (-FVE-FS-) at offset {off:#x}; supply a recovery password to unlock"
+            ));
+        }
+        if &hdr[3..7] == b"ReFS" {
+            return Some(format!(
+                "Windows ReFS volume detected at offset {off:#x} (ReFS is not yet supported by native cataloger)"
+            ));
+        }
+    }
+    None
 }
 
 #[cfg(test)]

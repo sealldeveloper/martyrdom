@@ -125,7 +125,7 @@ pub fn image_type_for_path(path: &Path) -> Option<&'static str> {
 }
 
 pub fn supported_image_extensions() -> &'static str {
-    ".img, .dd, .raw, .ntfs, .xfs, .squashfs/.sfs, split .001, .iso, .dmg, .ad1, .zip, .7z, .ova, .tar, .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz, .tar.zst/.tzst, .rar, .gz/.bz2/.xz/.zst, .E01/.Ex01, .aff/.afd/.afm, .vhdx, .vdi, .qcow2/.qcow, standalone supported streamOptimized/flat .vmdk, or fixed/dynamic .vhd"
+    ".img, .dd, .raw, .ntfs, .ext2/.ext3/.ext4, .fat/.fat16/.fat32/.exfat, .xfs, .squashfs/.sqsh/.sfs, .hfs/.apfs, .vfd/.flp, split .001, .iso, .dmg, .ad1, .zip, .7z, .ova, .tar, .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz, .tar.zst/.tzst, .rar, .gz/.bz2/.xz/.zst, .E01/.Ex01, .aff/.afd/.afm, .vhdx, .vdi, .qcow2/.qcow, standalone supported streamOptimized/flat .vmdk, or fixed/dynamic .vhd"
 }
 
 /// Resolve a Sleuth Kit CLI executable (`tsk_loaddb`, `icat`, `fls`, `istat`,
@@ -364,10 +364,14 @@ fn extension_lower(path: &Path) -> Option<String> {
 
 fn classify_extension(extension: &str) -> Option<(&'static str, bool)> {
     match extension {
-        "img" | "dd" | "raw" => Some(("Raw image", false)),
+        "img" | "dd" | "raw" | "vfd" | "flp" => Some(("Raw image", false)),
         "ntfs" => Some(("NTFS image", false)),
+        "ext2" | "ext3" | "ext4" => Some(("Linux ext2/3/4 image", false)),
+        "fat" | "fat12" | "fat16" | "fat32" => Some(("FAT image", false)),
+        "exfat" => Some(("exFAT image", false)),
+        "hfs" | "hfsplus" | "apfs" => Some(("Apple filesystem image", false)),
         "xfs" => Some(("XFS image", false)),
-        "squashfs" | "sfs" => Some(("SquashFS image", false)),
+        "squashfs" | "sqsh" | "sfs" => Some(("SquashFS image", false)),
         "iso" => Some(("ISO image", false)),
         "dmg" => Some(("Apple DMG image", false)),
         "vhdx" => Some(("Hyper-V virtual disk (VHDX)", false)),

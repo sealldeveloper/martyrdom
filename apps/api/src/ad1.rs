@@ -100,6 +100,9 @@ impl<R: Read + Seek> Image<R> {
         source.rewind().map_err(io_error)?;
         let mut header = [0; BASE as usize + 48];
         source.read_exact(&mut header).map_err(io_error)?;
+        if &header[..8] == b"ADCRYPT\0" {
+            return Err("Encrypted AD1 container (ADCRYPT) requires decryption before logical browsing".into());
+        }
         if &header[..16] != b"ADSEGMENTEDFILE\0"
             || dword(&header, 24) != 1
             || dword(&header, 28) != 1
@@ -437,5 +440,19 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn detects_encrypted_adcrypt_container() {
+        let mut bytes = vec![0u8; 600];
+        bytes[0..8].copy_from_slice(b"ADCRYPT\0");
+        let err = Image::parse(Cursor::new(bytes.as_slice()))
+            .err()
+            .expect("ADCRYPT should fail");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("ADCRYPT") || msg.to_ascii_lowercase().contains("encrypted"),
+            "unexpected error for ADCRYPT: {msg}"
+        );
     }
 }

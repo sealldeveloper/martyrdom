@@ -437,11 +437,17 @@ impl Qcow2Image {
         {
             return Ok(None);
         }
-        if version == 3 && hdr_len >= 105 && hdr[104] != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("unsupported QCOW2 compression type ({})", hdr[104]),
-            ));
+        // Per the QCOW2 v3 spec, `header_length` (bytes 100..104) is 104 for standard v3
+        // images (which always use deflate and place the first header extension at byte 104).
+        // `compression_type` only exists at byte 104 when `header_length >= 105`.
+        if version == 3 && hdr_len >= 104 {
+            let qcow_header_len = u32::from_be_bytes(hdr[100..104].try_into().unwrap());
+            if qcow_header_len >= 105 && hdr_len >= 105 && hdr[104] != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("unsupported QCOW2 compression type ({})", hdr[104]),
+                ));
+            }
         }
         let cluster_size = 1u64 << cluster_bits;
         let l2_entries = cluster_size / 8;
@@ -832,5 +838,33 @@ mod tests {
             assert!(fs_cnt > 0, "{raw}: expected at least 1 filesystem");
             assert!(file_cnt > 0, "{raw}: expected at least 1 file");
         }
+    }
+
+    #[test]
+    fn qcow2_v3_header_length_104_ignores_trailing_extension_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v3_104.qcow2");
+        let cluster_size = 65536usize;
+        let mut buf = vec![0u8; cluster_size * 3];
+        buf[0..4].copy_from_slice(b"QFI\xfb");
+        buf[4..8].copy_from_slice(&3u32.to_be_bytes()); // version 3
+        buf[20..24].copy_from_slice(&16u32.to_be_bytes()); // cluster_bits = 16 (64 KiB)
+        buf[24..32].copy_from_slice(&(cluster_size as u64).to_be_bytes()); // virtual size
+        buf[36..40].copy_from_slice(&1u32.to_be_bytes()); // l1_size = 1
+        buf[40..48].copy_from_slice(&(cluster_size as u64).to_be_bytes()); // l1_table_offset
+        buf[100..104].copy_from_slice(&104u32.to_be_bytes()); // header_length == 104 (no compression_type field)
+        // Immediately after byte 104: QCOW2 Feature Name Table extension magic 0x6803f857
+        // Byte 104 is 0x68 (104), which must NOT be misread as compression_type!
+        buf[104..108].copy_from_slice(&0x6803_f857u32.to_be_bytes());
+        std::fs::write(&path, &buf).unwrap();
+
+        let f = File::open(&path).unwrap();
+        let disk = Qcow2Image::open(&path, f, buf.len() as u64)
+            .unwrap()
+            .expect("QCOW2 v3 header_length=104 should open");
+        assert_eq!(disk.virtual_len, cluster_size as u64);
+        let mut sector = [0xffu8; 512];
+        disk.read_exact(0, &mut sector).unwrap();
+        assert!(sector.iter().all(|&b| b == 0));
     }
 }

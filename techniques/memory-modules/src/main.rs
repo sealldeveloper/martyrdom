@@ -309,6 +309,96 @@ fn parse_elf_core_nt_files(
     Ok(true)
 }
 
+fn parse_pagedu64_triage_drivers(
+    file: &mut File,
+    size: u64,
+    seen: &mut HashSet<(String, u64)>,
+    out: &mut Vec<(&'static str, Value)>,
+    mod_count: &mut usize,
+) -> io::Result<()> {
+    // Check DUMP_HEADER64.DumpType at 0xf98 == 4 (DUMP_TYPE_TRIAGE)
+    let mut dt_buf = [0u8; 4];
+    file.seek(SeekFrom::Start(0xf98))?;
+    file.read_exact(&mut dt_buf)?;
+    if le32(&dt_buf, 0) != 4 {
+        return Ok(());
+    }
+    let mut thdr = [0u8; 64];
+    file.seek(SeekFrom::Start(0x2000))?;
+    file.read_exact(&mut thdr)?;
+    let drv_list_off = le32(&thdr, 0x30) as u64;
+    let drv_cnt = (le32(&thdr, 0x34) as usize).min(MAX_MODULES);
+    let str_pool_off = le32(&thdr, 0x38) as u64;
+    let str_pool_sz = le32(&thdr, 0x3c) as u64;
+    if drv_cnt == 0
+        || drv_list_off < 0x2040
+        || str_pool_off < drv_list_off
+        || str_pool_off + str_pool_sz > size
+    {
+        return Ok(());
+    }
+    const ENTRY_SZ: usize = 0x90; // 144-byte DUMP_DRIVER64
+    let need_bytes = drv_cnt.saturating_mul(ENTRY_SZ) as u64;
+    if drv_list_off + need_bytes > size {
+        return Ok(());
+    }
+    let mut entries = vec![0u8; need_bytes as usize];
+    file.seek(SeekFrom::Start(drv_list_off))?;
+    file.read_exact(&mut entries)?;
+    let mut pool = vec![0u8; str_pool_sz.min(4 * 1024 * 1024) as usize];
+    file.seek(SeekFrom::Start(str_pool_off))?;
+    file.read_exact(&mut pool)?;
+
+    for i in 0..drv_cnt {
+        if *mod_count >= MAX_MODULES {
+            break;
+        }
+        let rec = &entries[i * ENTRY_SZ..(i + 1) * ENTRY_SZ];
+        let name_off = le32(rec, 0) as u64;
+        let base = le64(rec, 0x38);
+        let img_sz = le32(rec, 0x48) as u64;
+        let ts = le32(rec, 0x88);
+        let mut full_path = String::new();
+        if name_off >= str_pool_off
+            && let Some(rel) = name_off.checked_sub(str_pool_off).map(|v| v as usize)
+            && rel + 4 <= pool.len()
+        {
+            let chars = (le32(&pool, rel) as usize).min(260);
+            let byte_len = chars * 2;
+            if rel + 4 + byte_len <= pool.len() {
+                let units: Vec<u16> = pool[rel + 4..rel + 4 + byte_len]
+                    .chunks_exact(2)
+                    .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                    .take_while(|&u| u != 0)
+                    .collect();
+                full_path = String::from_utf16_lossy(&units);
+            }
+        }
+        let mod_name = full_path
+            .rsplit(['\\', '/'])
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("driver")
+            .to_owned();
+        if base > 0 && seen.insert((mod_name.to_ascii_lowercase(), base)) {
+            *mod_count += 1;
+            out.push((
+                "memory.module",
+                json!({
+                    "module_name": mod_name,
+                    "base": format!("{base:#x}"),
+                    "size": img_sz,
+                    "path": full_path,
+                    "architecture": "x86_64",
+                    "timestamp_unix": ts,
+                    "source_format": "windows-triage-driver",
+                }),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static str, Value)>> {
     if !path.symlink_metadata()?.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected regular file"));
@@ -325,11 +415,15 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static
     let mut hive_count = 0usize;
     let mut scan_ranges: Vec<(u64, u64)> = Vec::new();
 
-    // Structured container module streams: MDMP (streams 4, 14, Breakpad maps) or ELF ET_CORE (NT_FILE)
+    // Structured container module streams: MDMP (streams 4, 14, Breakpad maps),
+    // ELF ET_CORE (NT_FILE), or Windows PAGEDU64 triage minidump driver list!
     let mut hdr = [0u8; 64];
     let hlen = (size as usize).min(hdr.len());
     if hlen >= 32 {
         file.read_exact(&mut hdr[..hlen])?;
+        if hlen >= 64 && hdr.starts_with(b"PAGEDU64") && size >= 0x2040 {
+            parse_pagedu64_triage_drivers(&mut file, size, &mut seen, &mut out, &mut mod_count)?;
+        }
         if hlen >= 64 && hdr.starts_with(b"\x7fELF") {
             if parse_elf_core_nt_files(&mut file, size, &hdr[..hlen], &mut seen, &mut out, &mut scan_ranges)? {
                 return Ok(out);
@@ -705,7 +799,7 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static
                     if !arch.is_empty()
                         && matches!(filetype, 2 | 6 | 8 | 11)
                         && (1..=256).contains(&ncmds)
-                        && (32..=65536).contains(&sizeofcmds)
+                        && (16..=65536).contains(&sizeofcmds)
                     {
                         let cmd_end = (i + 32 + sizeofcmds).min(slice.len());
                         let mut cpos = i + 32;
@@ -1074,5 +1168,46 @@ mod tests {
         assert!(arts.iter().any(|(_, v)| {
             v["module_name"] == "vboxguest" && v["source_format"] == "linux-lsmod"
         }));
+    }
+
+    #[test]
+    fn parses_pagedu64_triage_bsod_drivers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("triage.dmp");
+        let mut img = vec![0u8; 0x4000];
+        img[0..8].copy_from_slice(b"PAGEDU64");
+        img[0x30..0x34].copy_from_slice(&0x8664u32.to_le_bytes()); // x86_64
+        img[0xf98..0xf9c].copy_from_slice(&4u32.to_le_bytes()); // DumpType = 4 (Triage)
+
+        // DUMP_TRIAGE_HEADER64 at 0x2000
+        let th = 0x2000usize;
+        img[th + 0x30..th + 0x34].copy_from_slice(&0x2100u32.to_le_bytes()); // DriverListOffset
+        img[th + 0x34..th + 0x38].copy_from_slice(&1u32.to_le_bytes()); // DriverCount = 1
+        img[th + 0x38..th + 0x3c].copy_from_slice(&0x2200u32.to_le_bytes()); // StringPoolOffset
+        img[th + 0x3c..th + 0x40].copy_from_slice(&0x100u32.to_le_bytes()); // StringPoolSize
+
+        // DUMP_DRIVER64 entry at 0x2100 (144 bytes)
+        let drv = 0x2100usize;
+        img[drv..drv + 4].copy_from_slice(&0x2200u32.to_le_bytes()); // DriverNameOffset
+        img[drv + 0x38..drv + 0x40].copy_from_slice(&0xffff_f800_1000_0000u64.to_le_bytes()); // Base
+        img[drv + 0x48..drv + 0x4c].copy_from_slice(&0x120000u32.to_le_bytes()); // Size
+        img[drv + 0x88..drv + 0x8c].copy_from_slice(&0x6500_0000u32.to_le_bytes()); // Timestamp
+
+        // Char-count-prefixed UTF-16LE driver path at 0x2200
+        let name_u16: Vec<u16> = "\\SystemRoot\\system32\\ntoskrnl.exe".encode_utf16().collect();
+        img[0x2200..0x2204].copy_from_slice(&(name_u16.len() as u32).to_le_bytes());
+        for (i, &w) in name_u16.iter().enumerate() {
+            img[0x2204 + i * 2..0x2206 + i * 2].copy_from_slice(&w.to_le_bytes());
+        }
+
+        std::fs::write(&path, &img).unwrap();
+        let arts = scan_modules(&path, &AtomicBool::new(false)).unwrap();
+        let nt = arts
+            .iter()
+            .find(|(_, v)| v["module_name"] == "ntoskrnl.exe")
+            .expect("expected ntoskrnl.exe from PAGEDU64 triage dump");
+        assert_eq!(nt.1["source_format"], "windows-triage-driver");
+        assert_eq!(nt.1["base"], "0xfffff80010000000");
+        assert_eq!(nt.1["size"], 0x120000);
     }
 }

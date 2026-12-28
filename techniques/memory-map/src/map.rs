@@ -12,7 +12,7 @@ const MAX_SAMPLES: u64 = 1024;
 
 const ALLOWED_EXTS: &[&str] = &[
     "raw", "mem", "bin", "dmp", "mdmp", "dump", "lime", "core", "elf", "macho", "mach-o", "vmem",
-    "vmsn", "vmss", "sav", "vmcore",
+    "vmsn", "vmss", "sav", "vmcore", "aff4",
 ];
 
 fn open_dump(path: &Path) -> io::Result<File> {

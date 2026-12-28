@@ -199,6 +199,9 @@ pub fn scan(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<EmittedArtifa
     // 2b. Windows kernel crash dump header context (PAGEDU64 / PAGEDUMP)
     if head_len >= 64 && (header.starts_with(b"PAGEDU64") || header.starts_with(b"PAGEDUMP")) {
         emit_pagedump_context(&header[..head_len], &mut out);
+        if header.starts_with(b"PAGEDU64") && size >= 0x2040 {
+            parse_pagedu64_triage_process(&mut file, size, &mut out)?;
+        }
     }
 
     // 2c. LiME Linux RAM dump: run native Linux task_struct carver + banner/argv recovery directly
@@ -965,6 +968,62 @@ fn emit_pagedump_context(header: &[u8], out: &mut Vec<EmittedArtifact>) {
             "offset_bytes": 0,
         }),
     });
+}
+
+fn parse_pagedu64_triage_process(
+    file: &mut File,
+    size: u64,
+    out: &mut Vec<EmittedArtifact>,
+) -> io::Result<()> {
+    let mut dt = [0u8; 4];
+    file.seek(SeekFrom::Start(0xf98))?;
+    file.read_exact(&mut dt)?;
+    if le32(&dt, 0) != 4 {
+        return Ok(());
+    }
+    let mut thdr = [0u8; 64];
+    file.seek(SeekFrom::Start(0x2000))?;
+    file.read_exact(&mut thdr)?;
+    let proc_off = le32(&thdr, 0x20) as u64;
+    if proc_off < 0x2040 || proc_off.saturating_add(0x600) > size {
+        return Ok(());
+    }
+    let mut ep = [0u8; 0x600];
+    file.seek(SeekFrom::Start(proc_off))?;
+    file.read_exact(&mut ep)?;
+    for layout in LAYOUTS.iter().filter(|l| l.is_x64) {
+        if layout.min_size > ep.len() {
+            continue;
+        }
+        let Some(name) = valid_image_file_name(&ep[layout.name_off..layout.name_off + 15]) else {
+            continue;
+        };
+        let pid = le64(&ep, layout.pid_off) as u32;
+        let ppid = le64(&ep, layout.ppid_off) as u32;
+        let dtb = le64(&ep, layout.dtb_off);
+        if pid <= 1_000_000 && ppid <= 1_000_000 && (dtb & !0xfff) != 0 {
+            out.push(EmittedArtifact {
+                artifact_type: "memory.process",
+                attributes: json!({
+                    "process_name": name,
+                    "pid": pid,
+                    "ppid": ppid,
+                    "command_line": "",
+                    "create_time": "",
+                    "offset": format!("{proc_off:#x}"),
+                    "dtb": format!("{dtb:#x}"),
+                    "in_pslist": true,
+                    "in_psscan": true,
+                    "hidden_dkom": false,
+                    "state": "windows-triage-crash-process",
+                    "profile": layout.profile,
+                    "backend": "native-psscan",
+                }),
+            });
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn parse_elf_core_process(
@@ -3240,5 +3299,36 @@ mod tests {
         }).expect("expected carved macOS XNU proc");
         assert_eq!(webkit.attributes["ppid"], 1);
         assert_eq!(webkit.attributes["process_name"], "com.apple.WebKit.Networking");
+    }
+
+    #[test]
+    fn parses_pagedu64_triage_bsod_crashed_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("triage_proc.dmp");
+        let mut img = vec![0u8; 0x5000];
+        img[0..8].copy_from_slice(b"PAGEDU64");
+        img[0x18..0x20].copy_from_slice(&0x001a_d000u64.to_le_bytes()); // DTB
+        img[0xf98..0xf9c].copy_from_slice(&4u32.to_le_bytes()); // DumpType = 4 (Triage)
+
+        // DUMP_TRIAGE_HEADER64 at 0x2000 -> ProcessOffset at +0x20
+        img[0x2000 + 0x20..0x2000 + 0x24].copy_from_slice(&0x2400u32.to_le_bytes());
+
+        // Minimal Win10/11 _EPROCESS at 0x2400: DirectoryTableBase (+0x28), UniqueProcessId (+0x440), ImageFileName (+0x5a8)
+        let ep = 0x2400usize;
+        img[ep + 0x28..ep + 0x30].copy_from_slice(&0x001a_d000u64.to_le_bytes());
+        img[ep + 0x440..ep + 0x448].copy_from_slice(&4u64.to_le_bytes());
+        img[ep + 0x5a8..ep + 0x5a8 + 6].copy_from_slice(b"System");
+
+        std::fs::write(&path, &img).unwrap();
+        let arts = scan(&path, &AtomicBool::new(false)).unwrap();
+        let sys = arts
+            .iter()
+            .find(|a| {
+                a.artifact_type == "memory.process"
+                    && a.attributes["process_name"] == "System"
+                    && a.attributes["state"] == "windows-triage-crash-process"
+            })
+            .expect("expected crashed System process from PAGEDU64 triage dump");
+        assert_eq!(sys.attributes["pid"], 4);
     }
 }

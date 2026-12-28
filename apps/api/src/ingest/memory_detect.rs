@@ -34,21 +34,52 @@ pub(super) fn detect(path: &Path) -> io::Result<Option<&'static str>> {
         return Err(invalid());
     }
     let size = meta.len();
+
+    // Fast authoritative header check for structured containers (MDMP, ELF ET_CORE, Mach-O MH_CORE)
+    // before sampling body blocks, so user-space strings inside a browser minidump or ELF core
+    // cannot poison OS detection with false ambiguity.
+    if size >= 28 {
+        let mut head = vec![0u8; (size as usize).min(BLOCK)];
+        file.read_exact(&mut head)?;
+        if head.starts_with(b"MDMP") {
+            if let Some(os) = detect_mdmp_platform(&head) {
+                return Ok(Some(os));
+            }
+        } else if head.starts_with(b"\x7fELF") && head.len() >= 64 {
+            if let Some(os) = detect_elf_core_platform_file(&mut file, size, &head)? {
+                return Ok(Some(os));
+            }
+        } else if is_macho_core(&head) {
+            return Ok(Some("mac"));
+        }
+        file.seek(SeekFrom::Start(0))?;
+    }
+
     let mut hints = Hints::default();
     let mut buf = vec![0; BLOCK + OVERLAP];
-    // Cover the first 32 MiB, then at most 32 evenly spaced MiB including
-    // the tail. Carry only contiguous bytes across block boundaries.
+    // Cover the first 32 MiB, Linux x86_64 KASLR zone (128-256 MiB), then at most
+    // 32 evenly spaced MiB including the tail. Carry only contiguous bytes across
+    // contiguous block boundaries.
     let rest = size.saturating_sub(PREFIX);
     let count = rest.div_ceil(BLOCK as u64).min(SAMPLES);
-    let offsets = (0..size.min(PREFIX))
-        .step_by(BLOCK)
-        .chain((0..count).map(|i| {
-            let gaps = rest.saturating_sub(SAMPLES * BLOCK as u64);
-            PREFIX + i * BLOCK as u64 + (gaps as u128 * i as u128 / (SAMPLES - 1) as u128) as u64
-        }));
+    let mut offset_list: Vec<u64> = (0..size.min(PREFIX)).step_by(BLOCK).collect();
+    if size > 128 * 1024 * 1024 {
+        for off in (128 * 1024 * 1024..size.min(256 * 1024 * 1024)).step_by(8 * BLOCK) {
+            offset_list.push(off);
+        }
+    }
+    for i in 0..count {
+        let gaps = rest.saturating_sub(SAMPLES * BLOCK as u64);
+        let off =
+            PREFIX + i * BLOCK as u64 + (gaps as u128 * i as u128 / (SAMPLES - 1) as u128) as u64;
+        if !offset_list.contains(&off) {
+            offset_list.push(off);
+        }
+    }
+    offset_list.sort_unstable();
     let mut end = 0;
     let mut carry = 0;
-    for offset in offsets {
+    for offset in offset_list {
         if offset != end {
             file.seek(SeekFrom::Start(offset))?;
             carry = 0;
@@ -78,6 +109,7 @@ struct Hints {
     linux: bool,
     mac: bool,
     drivers: u32,
+    generic_pdbs: std::collections::HashSet<String>,
 }
 
 fn version(bytes: &[u8]) -> bool {
@@ -152,7 +184,20 @@ impl Hints {
                 if let Some(index) = WINDOWS_DRIVERS.iter().position(|pdb| matches(pdb)) {
                     self.drivers |= 1 << index;
                 }
+                if self.generic_pdbs.len() < 4 {
+                    let tail = &name[..name.len().min(96)];
+                    if let Some(nul) = tail.iter().position(|&b| b == 0)
+                        && (5..=90).contains(&nul)
+                        && tail[..nul].iter().all(|&b| (0x20..0x7f).contains(&b))
+                    {
+                        let s = String::from_utf8_lossy(&tail[..nul]).to_ascii_lowercase();
+                        if s.ends_with(".pdb") {
+                            self.generic_pdbs.insert(s);
+                        }
+                    }
+                }
                 self.windows = self.drivers.count_ones() >= 2
+                    || self.generic_pdbs.len() >= 4
                     || WINDOWS_KERNELS.iter().any(|pdb| matches(pdb));
             }
             _ => {}
@@ -166,7 +211,8 @@ impl Hints {
                 || is_kuser_shared_data(bytes);
             self.linux = bytes.starts_with(b"EMiL\x01\0\0\0")
                 || bytes.starts_with(b"LiME\0\0\0\x01")
-                || bytes.starts_with(b"KDUMP   ");
+                || bytes.starts_with(b"KDUMP   ")
+                || bytes.windows(12).any(|w| w == b"androidboot.");
             if bytes.starts_with(b"MDMP") {
                 if let Some(os) = detect_mdmp_platform(bytes) {
                     match os {
@@ -235,6 +281,7 @@ fn detect_mdmp_platform(bytes: &[u8]) -> Option<&'static str> {
     if dir < 32 || dir.saturating_add(count.saturating_mul(12)) > bytes.len() {
         return None;
     }
+    let mut has_breakpad_linux = false;
     for i in 0..count.min(128) {
         let off = dir + i * 12;
         let st = u32::from_le_bytes(bytes[off..off + 4].try_into().ok()?);
@@ -249,8 +296,103 @@ fn detect_mdmp_platform(bytes: &[u8]) -> Option<&'static str> {
                 _ => None,
             };
         }
+        if (0x4767_0003..=0x4767_000a).contains(&st) {
+            has_breakpad_linux = true;
+        }
     }
-    None
+    if has_breakpad_linux {
+        Some("linux")
+    } else {
+        None
+    }
+}
+
+fn detect_elf_core_platform_file(
+    file: &mut fs::File,
+    size: u64,
+    bytes: &[u8],
+) -> io::Result<Option<&'static str>> {
+    if bytes.len() < 64 || !bytes.starts_with(b"\x7fELF") || !matches!(bytes[4], 1 | 2) || !matches!(bytes[5], 1 | 2) {
+        return Ok(None);
+    }
+    let class64 = bytes[4] == 2;
+    let little = bytes[5] == 1;
+    let u16_at = |b: &[u8], o: usize| {
+        let p = [b[o], b[o + 1]];
+        if little { u16::from_le_bytes(p) } else { u16::from_be_bytes(p) }
+    };
+    let u32_at = |b: &[u8], o: usize| {
+        let p = [b[o], b[o + 1], b[o + 2], b[o + 3]];
+        if little { u32::from_le_bytes(p) } else { u32::from_be_bytes(p) }
+    };
+    let u64_at = |b: &[u8], o: usize| {
+        let p: [u8; 8] = b[o..o + 8].try_into().unwrap();
+        if little { u64::from_le_bytes(p) } else { u64::from_be_bytes(p) }
+    };
+    if u16_at(bytes, 16) != 4 {
+        return Ok(None);
+    }
+    if bytes[7] == 3 {
+        return Ok(Some("linux"));
+    }
+    // Parse actual PT_NOTE segments (which gdb/gcore commonly place at the very end of the file!)
+    let (phoff, phentsize, phnum) = if class64 {
+        (u64_at(bytes, 32), u16_at(bytes, 54) as u64, u16_at(bytes, 56) as u64)
+    } else {
+        (u32_at(bytes, 28) as u64, u16_at(bytes, 42) as u64, u16_at(bytes, 44) as u64)
+    };
+    let min_ent = if class64 { 56 } else { 32 };
+    let mut saw_linux_note = false;
+    let mut saw_vm_note = false;
+    if phoff > 0 && phentsize >= min_ent && phnum > 0 && phnum != 0xffff {
+        let capped = phnum.min(512);
+        if phoff.saturating_add(capped.saturating_mul(phentsize)) <= size {
+            let mut ph = vec![0u8; phentsize as usize];
+            for i in 0..capped {
+                if file.seek(SeekFrom::Start(phoff + i * phentsize)).is_err()
+                    || file.read_exact(&mut ph).is_err()
+                {
+                    break;
+                }
+                if u32_at(&ph, 0) != 4 {
+                    continue;
+                }
+                let (poff, pfilesz) = if class64 {
+                    (u64_at(&ph, 8), u64_at(&ph, 32))
+                } else {
+                    (u32_at(&ph, 4) as u64, u32_at(&ph, 16) as u64)
+                };
+                if pfilesz == 0 || pfilesz > 4 * 1024 * 1024 || poff.saturating_add(pfilesz) > size {
+                    continue;
+                }
+                let mut nd = vec![0u8; pfilesz.min(256 * 1024) as usize];
+                if file.seek(SeekFrom::Start(poff)).is_ok() && file.read_exact(&mut nd).is_ok() {
+                    if nd.windows(6).any(|w| w == b"VBCORE")
+                        || nd.windows(5).any(|w| w == b"VBCPU")
+                        || nd.windows(5).any(|w| w == b"QEMU\0")
+                    {
+                        saw_vm_note = true;
+                    } else if nd.windows(6).any(|w| w == b"LINUX\0")
+                        || (nd.windows(5).any(|w| w == b"CORE\0")
+                            && (nd.windows(5).any(|w| w == b"/lib/")
+                                || nd.windows(7).any(|w| w == b"/lib64/")
+                                || nd.windows(9).any(|w| w == b"/usr/lib/")
+                                || nd.windows(5).any(|w| w == b"/bin/")
+                                || nd.windows(5).any(|w| w == b"/opt/")))
+                    {
+                        saw_linux_note = true;
+                    }
+                }
+            }
+        }
+    }
+    if saw_vm_note {
+        return Ok(None);
+    }
+    if saw_linux_note {
+        return Ok(Some("linux"));
+    }
+    Ok(detect_elf_core_platform(bytes))
 }
 
 fn detect_elf_core_platform(bytes: &[u8]) -> Option<&'static str> {
@@ -548,6 +690,41 @@ mod tests {
         macho[4..8].copy_from_slice(&0x0100_000cu32.to_le_bytes()); // arm64
         macho[12..16].copy_from_slice(&4u32.to_le_bytes()); // MH_CORE
         check(&macho, Some("mac"));
+
+        // Breakpad Linux MDMP (stream 0x47670003) with Windows strings inside user memory
+        let mut bp = vec![0u8; 256];
+        bp[0..4].copy_from_slice(b"MDMP");
+        bp[8..12].copy_from_slice(&1u32.to_le_bytes());
+        bp[12..16].copy_from_slice(&32u32.to_le_bytes());
+        bp[32..36].copy_from_slice(&0x4767_0003u32.to_le_bytes());
+        bp[128..128 + 16].copy_from_slice(b"RSDS\0\0\0\0\0\0\0\0\0\0\0\0");
+        bp[128 + 24..128 + 36].copy_from_slice(b"ntkrnlmp.pdb");
+        check(&bp, Some("linux"));
+
+        // Android Linux RAM dump with androidboot. kernel cmdline near low physical memory
+        let mut android = vec![0u8; 1024];
+        let tag = b"androidboot.hardware=ranchu";
+        android[128..128 + tag.len()].copy_from_slice(tag);
+        check(&android, Some("linux"));
+
+        // ELF64 ET_CORE with PT_NOTE located beyond the first 1 MiB (e.g. gcore)
+        let dir_elf = tempfile::tempdir().unwrap();
+        let elf_p = dir_elf.path().join("gcore.core");
+        let note_off = 0x12_0000usize;
+        let mut big_elf = vec![0u8; note_off + 128];
+        big_elf[0..4].copy_from_slice(b"\x7fELF");
+        big_elf[4] = 2;
+        big_elf[5] = 1;
+        big_elf[16..18].copy_from_slice(&4u16.to_le_bytes()); // ET_CORE
+        big_elf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+        big_elf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+        big_elf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+        big_elf[64..68].copy_from_slice(&4u32.to_le_bytes()); // PT_NOTE
+        big_elf[64 + 8..64 + 16].copy_from_slice(&(note_off as u64).to_le_bytes());
+        big_elf[64 + 32..64 + 40].copy_from_slice(&64u64.to_le_bytes());
+        big_elf[note_off + 12..note_off + 18].copy_from_slice(b"LINUX\0");
+        fs::write(&elf_p, &big_elf).unwrap();
+        assert_eq!(detect(&elf_p).unwrap(), Some("linux"));
 
         // PAGEDU64 Win10 19041 Vol2 profile detection
         let dir = tempfile::tempdir().unwrap();

@@ -139,7 +139,7 @@ pub(crate) fn looks_like_wrapped_disk_header(extension: &str, prefix: &[u8], siz
         }
         "qcow2" | "qcow" => prefix.starts_with(b"QFI\xfb") && size >= 72,
         "xfs" => prefix.starts_with(b"XFSB") && size >= 512,
-        "squashfs" | "sfs" => prefix.starts_with(b"hsqs") && size >= 96,
+        "squashfs" | "sqsh" | "sfs" => prefix.starts_with(b"hsqs") && size >= 96,
         "dmg" => size >= 512 && !prefix.starts_with(b"encrcdsa"),
         "vmdk" => {
             // Support both flat/raw VMDK extents and valid monolithic/streamOptimized
@@ -154,7 +154,8 @@ pub(crate) fn looks_like_wrapped_disk_header(extension: &str, prefix: &[u8], siz
                 && size % 512 == 0
         }
         "iso" => size >= 2048,
-        "img" | "dd" | "raw" | "ntfs" => {
+        "img" | "dd" | "raw" | "ntfs" | "ext2" | "ext3" | "ext4" | "fat" | "fat12" | "fat16"
+        | "fat32" | "exfat" | "hfs" | "hfsplus" | "apfs" | "vfd" | "flp" => {
             if size < 512 {
                 return false;
             }
