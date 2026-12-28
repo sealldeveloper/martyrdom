@@ -37,7 +37,7 @@ pub struct PluginSpec {
 }
 use PluginCategory::*;
 // The first three entries remain the default Windows inventory when plugins are omitted.
-const V3: [PluginSpec; 23] = [
+const V3: [PluginSpec; 42] = [
     PluginSpec {
         name: "windows.pslist.PsList",
         category: Process,
@@ -63,6 +63,18 @@ const V3: [PluginSpec; 23] = [
         category: Process,
     },
     PluginSpec {
+        name: "windows.envvars.Envars",
+        category: Indicator,
+    },
+    PluginSpec {
+        name: "windows.filescan.FileScan",
+        category: Indicator,
+    },
+    PluginSpec {
+        name: "windows.handles.Handles",
+        category: Indicator,
+    },
+    PluginSpec {
         name: "windows.dlllist.DllList",
         category: Module,
     },
@@ -76,6 +88,10 @@ const V3: [PluginSpec; 23] = [
     },
     PluginSpec {
         name: "windows.registry.hivelist.HiveList",
+        category: Hive,
+    },
+    PluginSpec {
+        name: "windows.registry.printkey.PrintKey",
         category: Hive,
     },
     PluginSpec {
@@ -95,7 +111,35 @@ const V3: [PluginSpec; 23] = [
         category: Process,
     },
     PluginSpec {
+        name: "linux.envvars.Envvars",
+        category: Indicator,
+    },
+    PluginSpec {
+        name: "linux.lsof.Lsof",
+        category: Indicator,
+    },
+    PluginSpec {
+        name: "linux.pagecache.Files",
+        category: Indicator,
+    },
+    PluginSpec {
+        name: "linux.mountinfo.MountInfo",
+        category: Indicator,
+    },
+    PluginSpec {
+        name: "linux.elfs.Elfs",
+        category: Module,
+    },
+    PluginSpec {
+        name: "linux.proc.Maps",
+        category: Module,
+    },
+    PluginSpec {
         name: "linux.lsmod.Lsmod",
+        category: Module,
+    },
+    PluginSpec {
+        name: "linux.hidden_modules.Hidden_modules",
         category: Module,
     },
     PluginSpec {
@@ -119,7 +163,15 @@ const V3: [PluginSpec; 23] = [
         category: Process,
     },
     PluginSpec {
+        name: "mac.psaux.Psaux",
+        category: Process,
+    },
+    PluginSpec {
         name: "mac.lsmod.Lsmod",
+        category: Module,
+    },
+    PluginSpec {
+        name: "mac.proc_maps.Maps",
         category: Module,
     },
     PluginSpec {
@@ -127,11 +179,35 @@ const V3: [PluginSpec; 23] = [
         category: Network,
     },
     PluginSpec {
+        name: "mac.ifconfig.Ifconfig",
+        category: Network,
+    },
+    PluginSpec {
         name: "mac.bash.Bash",
         category: Indicator,
     },
+    PluginSpec {
+        name: "mac.envars.Envars",
+        category: Indicator,
+    },
+    PluginSpec {
+        name: "mac.lsof.Lsof",
+        category: Indicator,
+    },
+    PluginSpec {
+        name: "mac.list_files.List_Files",
+        category: Indicator,
+    },
+    PluginSpec {
+        name: "mac.mount.Mount",
+        category: Indicator,
+    },
+    PluginSpec {
+        name: "mac.malfind.Malfind",
+        category: Indicator,
+    },
 ];
-const V2: [PluginSpec; 10] = [
+const V2: [PluginSpec; 14] = [
     PluginSpec {
         name: "pslist",
         category: Process,
@@ -159,6 +235,22 @@ const V2: [PluginSpec; 10] = [
     PluginSpec {
         name: "cmdline",
         category: Process,
+    },
+    PluginSpec {
+        name: "envars",
+        category: Indicator,
+    },
+    PluginSpec {
+        name: "filescan",
+        category: Indicator,
+    },
+    PluginSpec {
+        name: "cmdscan",
+        category: Indicator,
+    },
+    PluginSpec {
+        name: "consoles",
+        category: Indicator,
     },
     PluginSpec {
         name: "svcscan",
@@ -255,6 +347,8 @@ impl VolatilityConfig {
                         | ("pstree", "windows.pstree.PsTree")
                         | ("psxview", "windows.psscan.PsScan")
                         | ("cmdline", "windows.cmdline.CmdLine")
+                        | ("envars", "windows.envvars.Envars")
+                        | ("filescan", "windows.filescan.FileScan")
                         | ("modules", "windows.modules.Modules")
                         | ("netscan", "windows.netscan.NetScan")
                         | ("malfind", "windows.malfind.Malfind") => true,

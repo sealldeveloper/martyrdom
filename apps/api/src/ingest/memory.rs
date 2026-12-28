@@ -93,6 +93,10 @@ pub(crate) fn validated_config(kind: &str, config: Option<Value>) -> AppResult<M
             "pstree",
             "psxview",
             "cmdline",
+            "envars",
+            "filescan",
+            "cmdscan",
+            "consoles",
             "modules",
             "netscan",
             "svcscan",
@@ -112,7 +116,14 @@ pub(crate) fn validated_config(kind: &str, config: Option<Value>) -> AppResult<M
                     "linux.pslist.PsList",
                     "linux.pstree.PsTree",
                     "linux.psaux.PsAux",
+                    "linux.envvars.Envvars",
+                    "linux.lsof.Lsof",
+                    "linux.pagecache.Files",
+                    "linux.mountinfo.MountInfo",
+                    "linux.elfs.Elfs",
+                    "linux.proc.Maps",
                     "linux.lsmod.Lsmod",
+                    "linux.hidden_modules.Hidden_modules",
                     "linux.sockstat.Sockstat",
                     "linux.bash.Bash",
                     "linux.malfind.Malfind",
@@ -120,21 +131,33 @@ pub(crate) fn validated_config(kind: &str, config: Option<Value>) -> AppResult<M
                 Some("mac") => &[
                     "mac.pslist.PsList",
                     "mac.pstree.PsTree",
+                    "mac.psaux.Psaux",
                     "mac.lsmod.Lsmod",
+                    "mac.proc_maps.Maps",
                     "mac.netstat.Netstat",
+                    "mac.ifconfig.Ifconfig",
                     "mac.bash.Bash",
+                    "mac.envars.Envars",
+                    "mac.lsof.Lsof",
+                    "mac.list_files.List_Files",
+                    "mac.mount.Mount",
+                    "mac.malfind.Malfind",
                 ],
                 _ => &[
                     "windows.pslist.PsList",
                     "windows.psscan.PsScan",
                     "windows.pstree.PsTree",
                     "windows.cmdline.CmdLine",
+                    "windows.envvars.Envars",
+                    "windows.filescan.FileScan",
+                    "windows.handles.Handles",
                     "windows.modules.Modules",
                     "windows.dlllist.DllList",
                     "windows.netscan.NetScan",
                     "windows.netstat.NetStat",
                     "windows.svcscan.SvcScan",
                     "windows.registry.hivelist.HiveList",
+                    "windows.registry.printkey.PrintKey",
                     "windows.malfind.Malfind",
                 ],
             }
@@ -237,8 +260,30 @@ fn route(options: &mut Map<String, Value>, path: &Path) -> Result<&'static str, 
                 push_unique(format!("{os}.pslist.PsList"));
             } else if plugin.ends_with(".PsTree") {
                 push_unique(format!("{os}.pstree.PsTree"));
-            } else if plugin.ends_with(".CmdLine") && os == "linux" {
-                push_unique("linux.psaux.PsAux".into());
+            } else if plugin.ends_with(".CmdLine") {
+                if os == "linux" {
+                    push_unique("linux.psaux.PsAux".into());
+                } else {
+                    push_unique("mac.psaux.Psaux".into());
+                }
+            } else if plugin.ends_with(".Envars") {
+                if os == "linux" {
+                    push_unique("linux.envvars.Envvars".into());
+                } else {
+                    push_unique("mac.envars.Envars".into());
+                }
+            } else if plugin.ends_with(".Handles") || plugin.ends_with(".FileScan") {
+                if os == "linux" {
+                    push_unique("linux.lsof.Lsof".into());
+                } else {
+                    push_unique("mac.lsof.Lsof".into());
+                }
+            } else if plugin.ends_with(".DllList") {
+                if os == "linux" {
+                    push_unique("linux.elfs.Elfs".into());
+                } else {
+                    push_unique("mac.proc_maps.Maps".into());
+                }
             } else if plugin.ends_with(".Modules") || plugin.ends_with(".Lsmod") {
                 push_unique(format!("{os}.lsmod.Lsmod"));
             } else if plugin.ends_with(".NetScan") || plugin.ends_with(".NetStat") {
@@ -246,12 +291,14 @@ fn route(options: &mut Map<String, Value>, path: &Path) -> Result<&'static str, 
                     push_unique("linux.sockstat.Sockstat".into());
                 } else {
                     push_unique("mac.netstat.Netstat".into());
+                    push_unique("mac.ifconfig.Ifconfig".into());
                 }
             } else if plugin.ends_with(".Malfind") {
                 if os == "linux" {
                     push_unique("linux.malfind.Malfind".into());
                     push_unique("linux.bash.Bash".into());
                 } else {
+                    push_unique("mac.malfind.Malfind".into());
                     push_unique("mac.bash.Bash".into());
                 }
             }
@@ -832,7 +879,10 @@ mod tests {
         fs::write(&path, b"\0Linux version 6.8.0-1").unwrap();
         let mut linux = options.clone();
         assert_eq!(route(&mut linux, &path), Ok("linux"));
-        assert_eq!(linux["plugins"], json!(["linux.pslist.PsList"]));
+        assert_eq!(
+            linux["plugins"],
+            json!(["linux.pslist.PsList", "linux.sockstat.Sockstat"])
+        );
         assert!(!linux.contains_key("profile") && !linux.contains_key("includeVolatility2"));
         fs::write(&path, b"unknown").unwrap();
         assert!(route(&mut options.clone(), &path).is_err());

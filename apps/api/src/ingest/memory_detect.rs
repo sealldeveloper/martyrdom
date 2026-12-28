@@ -184,6 +184,9 @@ impl Hints {
                         return;
                     }
                 }
+            } else if is_macho_core(bytes) {
+                self.mac = true;
+                return;
             }
             if self.ambiguous() {
                 return;
@@ -266,9 +269,17 @@ fn detect_elf_core_platform(bytes: &[u8]) -> Option<&'static str> {
     if bytes[7] == 3 {
         return Some("linux");
     }
-    // Many Linux ELF core dumps leave EI_OSABI=0 (SYSV) but contain a "LINUX" note
-    // or NT_FILE /lib/ /usr/ paths inside PT_NOTE.
+    // VirtualBox (VBCORE/VBCPU) and QEMU guest-RAM ELF cores can hold Windows, Linux, or macOS.
+    // Do not assume Linux from the ELF header alone; let the body scan identify the guest OS.
     let probe = &bytes[..bytes.len().min(256 * 1024)];
+    if probe.windows(6).any(|w| w == b"VBCORE")
+        || probe.windows(5).any(|w| w == b"VBCPU")
+        || probe.windows(5).any(|w| w == b"QEMU\0")
+    {
+        return None;
+    }
+    // Many Linux user-mode ELF core dumps leave EI_OSABI=0 (SYSV) but contain a "LINUX" note
+    // or NT_FILE /lib/ /usr/ paths inside PT_NOTE.
     if probe.windows(6).any(|w| w == b"LINUX\0")
         || (probe.windows(5).any(|w| w == b"CORE\0")
             && (probe.windows(5).any(|w| w == b"/lib/")
@@ -278,6 +289,19 @@ fn detect_elf_core_platform(bytes: &[u8]) -> Option<&'static str> {
         return Some("linux");
     }
     None
+}
+
+fn is_macho_core(bytes: &[u8]) -> bool {
+    if bytes.len() < 28 {
+        return false;
+    }
+    let m = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+    let filetype = match m {
+        0xfeed_facf | 0xfeed_face => u32::from_le_bytes(bytes[12..16].try_into().unwrap()),
+        0xcffa_edfe | 0xcefa_edfe => u32::from_be_bytes(bytes[12..16].try_into().unwrap()),
+        _ => return false,
+    };
+    filetype == 4 // MH_CORE
 }
 
 fn is_kuser_shared_data(bytes: &[u8]) -> bool {
@@ -517,6 +541,13 @@ mod tests {
         elf[16..18].copy_from_slice(&4u16.to_le_bytes()); // ET_CORE
         elf[80..86].copy_from_slice(b"LINUX\0");
         check(&elf, Some("linux"));
+
+        // macOS Mach-O 64-bit MH_CORE
+        let mut macho = vec![0u8; 64];
+        macho[0..4].copy_from_slice(&0xfeed_facfu32.to_le_bytes());
+        macho[4..8].copy_from_slice(&0x0100_000cu32.to_le_bytes()); // arm64
+        macho[12..16].copy_from_slice(&4u32.to_le_bytes()); // MH_CORE
+        check(&macho, Some("mac"));
 
         // PAGEDU64 Win10 19041 Vol2 profile detection
         let dir = tempfile::tempdir().unwrap();

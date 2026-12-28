@@ -158,7 +158,7 @@ fn project(row: &Map<String, Value>, plugin: &PluginSpec) -> Map<String, Value> 
     let kind = plugin.category;
     let include_cmdline = matches!(
         plugin.name,
-        "windows.cmdline.CmdLine" | "cmdline" | "linux.psaux.PsAux"
+        "windows.cmdline.CmdLine" | "cmdline" | "linux.psaux.PsAux" | "mac.psaux.Psaux"
     );
     let columns: &[(&str, &[&str])] = match kind {
         PluginCategory::Process if include_cmdline => &[
@@ -209,14 +209,14 @@ fn project(row: &Map<String, Value>, plugin: &PluginSpec) -> Map<String, Value> 
             ("exit_time", &["ExitTime", "Exit", "Time exited"]),
         ],
         PluginCategory::Module => &[
-            ("module_name", &["Name", "BaseDllName", "Module Name"]),
-            ("base", &["Base", "DllBase"]),
-            ("offset", &["Offset"]),
-            ("size", &["Size", "SizeOfImage"]),
+            ("module_name", &["Name", "BaseDllName", "Module Name", "File Path"]),
+            ("base", &["Base", "DllBase", "Start"]),
+            ("offset", &["Offset", "PgOff"]),
+            ("size", &["Size", "SizeOfImage", "End"]),
             ("code_size", &["Code Size"]),
             ("pid", &["PID"]),
             ("process_name", &["Process"]),
-            ("path", &["Path", "FullDllName", "File"]),
+            ("path", &["Path", "FullDllName", "File", "File Path"]),
         ],
         PluginCategory::Service => &[
             ("service_name", &["Name"]),
@@ -226,31 +226,34 @@ fn project(row: &Map<String, Value>, plugin: &PluginSpec) -> Map<String, Value> 
             ("state", &["State"]),
             ("service_type", &["Type"]),
         ],
-        PluginCategory::Hive => &[("hive_path", &["FileFullPath"]), ("offset", &["Offset"])],
+        PluginCategory::Hive => &[
+            ("hive_path", &["FileFullPath", "Key", "Name"]),
+            ("offset", &["Offset", "Hive Offset"]),
+        ],
         PluginCategory::Network => &[
-            ("protocol", &["Proto", "Protocol", "Type"]),
-            ("local_address", &["LocalAddr", "Local Address", "SrcAddr", "Local IP"]),
+            ("protocol", &["Proto", "Protocol", "Type", "Interface"]),
+            ("local_address", &["LocalAddr", "Local Address", "SrcAddr", "Local IP", "IP Address"]),
             ("local_port", &["LocalPort", "Local Port", "SrcPort"]),
             (
                 "remote_address",
-                &["ForeignAddr", "Foreign Address", "RemoteAddr", "DstAddr", "Remote IP"],
+                &["ForeignAddr", "Foreign Address", "RemoteAddr", "DstAddr", "Remote IP", "Mac Address"],
             ),
             (
                 "remote_port",
                 &["ForeignPort", "Foreign Port", "RemotePort", "DstPort"],
             ),
-            ("state", &["State"]),
+            ("state", &["State", "Promiscuous"]),
             ("pid", &["PID", "Pid"]),
             ("process_name", &["Owner", "Process", "COMM"]),
             ("created", &["Created", "CreateTime"]),
         ],
         PluginCategory::Indicator => &[
-            ("kind", &["Tag", "Protection", "CommandTime"]),
-            ("value", &["Command", "Protection", "Start VPN", "Process"]),
+            ("kind", &["Tag", "Type", "Variable", "KEY", "Protection", "CommandTime", "FD", "FileType", "FSType"]),
+            ("value", &["Value", "VALUE", "FilePath", "MountPoint", "Mount Point", "File Path", "Name", "Path", "Command", "Protection", "Start VPN", "Process"]),
             ("pid", &["PID", "Pid"]),
             ("process_name", &["Process", "Name", "COMM"]),
-            ("offset", &["Start VPN", "Offset"]),
-            ("encoding", &["End VPN", "Notes"]),
+            ("offset", &["Start VPN", "Offset", "Block", "HandleValue", "InodeAddr"]),
+            ("encoding", &["End VPN", "Notes", "GrantedAccess", "FileMode"]),
         ],
     };
     let mut result = Map::new();
@@ -265,6 +268,30 @@ fn project(row: &Map<String, Value>, plugin: &PluginSpec) -> Map<String, Value> 
         }) && (v.is_number() || v.is_boolean() || v.as_str().is_some_and(|s| s.len() <= 4096))
         {
             result.insert((*target).into(), v.clone());
+        }
+    }
+    if kind == PluginCategory::Indicator {
+        // Combine Variable/KEY + Value into "KEY=VALUE" for envvars plugins so the indicator is self-describing.
+        if matches!(
+            plugin.name,
+            "windows.envvars.Envars"
+                | "linux.envvars.Envvars"
+                | "mac.envars.Envars"
+                | "envars"
+        ) && let (Some(k), Some(v)) = (
+            result.get("kind").and_then(Value::as_str).map(str::to_owned),
+            result.get("value").and_then(Value::as_str).map(str::to_owned),
+        ) {
+            result.insert("kind".into(), json!("envvar"));
+            result.insert("value".into(), json!(format!("{k}={v}")));
+        } else if matches!(plugin.name, "windows.filescan.FileScan" | "filescan") {
+            result.insert("kind".into(), json!("filescan"));
+        } else if matches!(plugin.name, "linux.lsof.Lsof" | "mac.lsof.Lsof") {
+            result.insert("kind".into(), json!("lsof"));
+        } else if matches!(plugin.name, "linux.pagecache.Files" | "mac.list_files.List_Files") {
+            result.insert("kind".into(), json!("cached-file"));
+        } else if matches!(plugin.name, "linux.mountinfo.MountInfo" | "mac.mount.Mount") {
+            result.insert("kind".into(), json!("mount"));
         }
     }
     // v2 combines each endpoint in one field. Split from the right for IPv6.

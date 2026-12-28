@@ -29,7 +29,7 @@ pub(super) struct MemoryOptions {
     remote: bool,
     profile: String,
     platform: Platform,
-    enabled: [bool; 6],
+    enabled: [bool; 7],
 }
 
 impl Default for MemoryOptions {
@@ -40,7 +40,7 @@ impl Default for MemoryOptions {
             remote: true,
             profile: String::new(),
             platform: Platform::Windows,
-            enabled: [true, true, true, true, true, true],
+            enabled: [true, true, true, true, true, true, true],
         }
     }
 }
@@ -55,6 +55,7 @@ impl MemoryOptions {
                 ("Services", &["svcscan"]),
                 ("Registry hives", &["hivelist"]),
                 ("Malfind", &["malfind"]),
+                ("Env, files & consoles", &["envars", "filescan", "cmdscan", "consoles"]),
             ];
         }
         match if self.auto || self.engine == Engine::Both {
@@ -83,6 +84,10 @@ impl MemoryOptions {
                 ("Services", &["windows.svcscan.SvcScan"]),
                 ("Registry hives", &["windows.registry.hivelist.HiveList"]),
                 ("Malfind", &["windows.malfind.Malfind"]),
+                (
+                    "Envvars & files",
+                    &["windows.envvars.Envars", "windows.filescan.FileScan"],
+                ),
             ],
             Platform::Linux => &[
                 (
@@ -93,18 +98,37 @@ impl MemoryOptions {
                         "linux.psaux.PsAux",
                     ],
                 ),
-                ("Kernel modules", &["linux.lsmod.Lsmod"]),
+                (
+                    "Kernel modules & ELFs",
+                    &[
+                        "linux.lsmod.Lsmod",
+                        "linux.hidden_modules.Hidden_modules",
+                        "linux.elfs.Elfs",
+                    ],
+                ),
                 ("Network connections", &["linux.sockstat.Sockstat"]),
                 ("Bash & Malfind", &["linux.bash.Bash", "linux.malfind.Malfind"]),
+                (
+                    "Envvars, files & mounts",
+                    &[
+                        "linux.envvars.Envvars",
+                        "linux.lsof.Lsof",
+                        "linux.mountinfo.MountInfo",
+                    ],
+                ),
             ],
             Platform::Mac => &[
                 (
-                    "Processes",
-                    &["mac.pslist.PsList", "mac.pstree.PsTree"],
+                    "Processes & cmdline",
+                    &["mac.pslist.PsList", "mac.pstree.PsTree", "mac.psaux.Psaux"],
                 ),
-                ("Kernel modules", &["mac.lsmod.Lsmod"]),
-                ("Network connections", &["mac.netstat.Netstat"]),
-                ("Bash history", &["mac.bash.Bash"]),
+                ("Kernel modules & maps", &["mac.lsmod.Lsmod", "mac.proc_maps.Maps"]),
+                ("Network & interfaces", &["mac.netstat.Netstat", "mac.ifconfig.Ifconfig"]),
+                ("Bash & Malfind", &["mac.bash.Bash", "mac.malfind.Malfind"]),
+                (
+                    "Envvars, files & mounts",
+                    &["mac.envars.Envars", "mac.lsof.Lsof", "mac.mount.Mount"],
+                ),
             ],
         }
     }
@@ -471,23 +495,25 @@ fn memory_selection() {
     options.engine = Engine::V3;
     options.auto = false;
     options.platform = Platform::Linux;
-    options.enabled = [true, true, false, false, false, false];
+    options.enabled = [true, true, false, false, false, false, false];
     assert_eq!(
         options.config("memory-dump", &None).unwrap()["plugins"],
         json!([
             "linux.pslist.PsList",
             "linux.pstree.PsTree",
             "linux.psaux.PsAux",
-            "linux.lsmod.Lsmod"
+            "linux.lsmod.Lsmod",
+            "linux.hidden_modules.Hidden_modules",
+            "linux.elfs.Elfs"
         ])
     );
     options.platform = Platform::Mac;
-    options.enabled = [false, false, false, false, true, true];
+    options.enabled = [false, false, false, false, false, true, true];
     assert!(!options.valid());
     options.engine = Engine::V2;
     assert!(!options.valid());
     options.profile = "Win7SP1x64".into();
-    options.enabled = [false, true, false, false, false, false];
+    options.enabled = [false, true, false, false, false, false, false];
     assert!(options.valid());
     let legacy = options.config("memory-dump", &None).unwrap();
     assert_eq!(legacy["plugins"], json!(["modules"]));

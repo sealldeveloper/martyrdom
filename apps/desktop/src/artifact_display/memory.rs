@@ -19,23 +19,39 @@ fn projection(kind: &str) -> Option<Projection> {
             ],
             extra: &[
                 ("System version", "system_version"),
+                ("Process", "process_name"),
+                ("PID", "pid"),
+                ("PPID", "ppid"),
                 ("Processes", "process_count"),
+                ("Threads", "thread_count"),
                 ("Modules", "module_count"),
                 ("Services", "service_count"),
                 ("Partial inventory", "partial"),
                 ("Container version", "container_version"),
                 ("Detection basis", "format_basis"),
                 ("Filename hint", "format_hint"),
+                ("Dump type", "dump_type"),
+                ("Bugcheck", "bugcheck_name"),
+                ("Bugcheck code", "bugcheck_hex"),
+                ("DTB", "directory_table_base"),
+                ("PsActiveProcessHead", "ps_active_process_head"),
+                ("PsLoadedModuleList", "ps_loaded_module_list"),
+                ("Exception code", "exception_code"),
+                ("Breakpad Linux", "breakpad_linux"),
+                ("LiME ranges", "lime_range_count"),
+                ("Physical bytes", "physical_bytes"),
                 ("ELF type", "elf_type"),
                 ("ELF machine", "elf_machine"),
                 ("ELF ABI", "elf_osabi"),
+                ("Load segments", "load_segment_count"),
+                ("Mapped bytes", "mapped_bytes"),
+                ("Mapped files", "mapped_file_count"),
                 ("Bits", "bits"),
                 ("Processor count", "processor_count"),
                 ("Version major", "version_major"),
                 ("Version minor", "version_minor"),
                 ("Build number", "build_number"),
                 ("Stream count", "stream_count"),
-                ("Bugcheck code", "bugcheck_code"),
                 ("Size (bytes)", "size_bytes"),
                 ("System root", "system_root"),
                 ("Capture time (Unix)", "timestamp_unix"),
@@ -76,9 +92,12 @@ fn projection(kind: &str) -> Option<Projection> {
                 ("Hive", "hive_path"),
                 ("Offset", "offset"),
                 ("Backend", "backend"),
+                ("Last write", "last_write_time"),
+            ],
+            extra: &[
+                ("Size (bytes)", "size"),
                 ("Version", "volatility_version"),
             ],
-            extra: &[],
         },
         "memory.map" => Projection {
             table: [
@@ -88,6 +107,8 @@ fn projection(kind: &str) -> Option<Projection> {
                 ("Pages", "total_pages"),
             ],
             extra: &[
+                ("Segments", "segment_count"),
+                ("Mapped bytes", "mapped_bytes"),
                 ("Page size", "page_size"),
                 ("Size", "size_bytes"),
                 ("Zero", "zero_pages"),
@@ -129,6 +150,7 @@ fn projection(kind: &str) -> Option<Projection> {
                 ("Offset", "offset"),
                 ("Code size", "code_size"),
                 ("Architecture", "architecture"),
+                ("Unloaded", "unloaded"),
                 ("Timestamp (Unix)", "timestamp_unix"),
                 ("Source format", "source_format"),
             ],
@@ -209,6 +231,27 @@ fn safe<'a>(row: &ArtifactRecord, value: &'a Value) -> Option<&'a str> {
     Some(s)
 }
 
+/// Display filter for explicit forensic content fields (e.g. `memory.process_indicator.value`,
+/// `memory.network.remote_address`, `memory.process.command_line`) that legitimately contain
+/// `://` or `=` (URLs, crash-header key=value pairs, cmdline flags) while still rejecting
+/// control characters and sensitive secrets via `candidate_is_sensitive`.
+fn safe_field<'a>(row: &ArtifactRecord, key: &str, value: &'a Value) -> Option<&'a str> {
+    let allow_rich = matches!(
+        (row.artifact_type.as_str(), key),
+        ("memory.process_indicator", "value")
+            | ("memory.network", "remote_address")
+            | ("memory.process", "command_line")
+    );
+    if !allow_rich {
+        return safe(row, value);
+    }
+    let s = text(value.as_str()?)?;
+    if s.contains(char::is_control) || candidate_is_sensitive(row, s) {
+        return None;
+    }
+    Some(s)
+}
+
 pub(super) fn columns(kind: &str) -> Option<[Field; 4]> {
     Some(projection(kind)?.table.map(|(label, _)| (label, "")))
 }
@@ -216,7 +259,7 @@ pub(super) fn columns(kind: &str) -> Option<[Field; 4]> {
 pub(super) fn cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
     let fields = projection(&row.artifact_type)?.table;
     let attrs = &row.details["attributes"];
-    Some(fields.map(|(_, key)| safe(row, &attrs[key]).unwrap_or("")))
+    Some(fields.map(|(_, key)| safe_field(row, key, &attrs[key]).unwrap_or("")))
 }
 
 // Read the original scalars here: borrowed table cells cannot represent JSON numbers.
@@ -235,7 +278,7 @@ pub(super) fn summary(row: &ArtifactRecord) -> Option<Vec<String>> {
         ])
     {
         let value = &attrs[key];
-        if let Some(s) = safe(row, value) {
+        if let Some(s) = safe_field(row, key, value) {
             lines.push(format!("{label}: {s}"));
         } else if value.is_number() || value.is_boolean() {
             lines.push(format!("{label}: {value}"));
@@ -305,7 +348,7 @@ mod tests {
         ] {
             attrs["backend"] = json!("fixture");
             attrs["volatility_version"] = json!("3.0");
-            attrs["command_line"] = json!("hidden-marker");
+            attrs["unprojected_secret"] = json!("hidden-marker");
             let record = row(kind, attrs);
             assert_eq!(columns(kind)[0].0, label);
             assert_eq!(cells(&record, false), expected);

@@ -140,12 +140,25 @@ fn is_all_zero(slice: &[u8]) -> bool {
     chunks.remainder().iter().all(|&b| b == 0)
 }
 
+fn filetime_to_iso(ft: u64) -> String {
+    const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+    if ft <= EPOCH_DIFF_100NS {
+        return String::new();
+    }
+    let secs = (ft - EPOCH_DIFF_100NS) / 10_000_000;
+    if !(946_684_800..=4_102_444_800).contains(&secs) {
+        return String::new();
+    }
+    format!("unix:{secs}")
+}
+
 fn parse_elf_core_nt_files(
     file: &mut File,
     size: u64,
     hdr: &[u8],
     seen: &mut HashSet<(String, u64)>,
-    out: &mut Vec<Value>,
+    out: &mut Vec<(&'static str, Value)>,
+    vm_load_ranges: &mut Vec<(u64, u64)>,
 ) -> io::Result<bool> {
     if hdr.len() < 64 || !hdr.starts_with(b"\x7fELF") || !matches!(hdr[4], 1 | 2) || !matches!(hdr[5], 1 | 2) {
         return Ok(false);
@@ -182,18 +195,20 @@ fn parse_elf_core_nt_files(
     }
     let mut ph = vec![0u8; phentsize as usize];
     let mut note_spans = Vec::new();
+    let mut load_spans = Vec::new();
     for i in 0..capped {
         file.seek(SeekFrom::Start(phoff + i * phentsize))?;
         file.read_exact(&mut ph)?;
-        if u32_at(&ph, 0) == 4 {
-            let (poff, pfilesz) = if class64 {
-                (u64_at(&ph, 8), u64_at(&ph, 32))
-            } else {
-                (u32_at(&ph, 4) as u64, u32_at(&ph, 16) as u64)
-            };
-            if pfilesz > 0 && pfilesz <= 4 * 1024 * 1024 && poff + pfilesz <= size {
-                note_spans.push((poff, pfilesz));
-            }
+        let p_type = u32_at(&ph, 0);
+        let (poff, pfilesz) = if class64 {
+            (u64_at(&ph, 8), u64_at(&ph, 32))
+        } else {
+            (u32_at(&ph, 4) as u64, u32_at(&ph, 16) as u64)
+        };
+        if p_type == 4 && pfilesz > 0 && pfilesz <= 4 * 1024 * 1024 && poff + pfilesz <= size {
+            note_spans.push((poff, pfilesz));
+        } else if p_type == 1 && pfilesz >= 4096 && poff + pfilesz <= size {
+            load_spans.push((poff, poff + pfilesz));
         }
     }
     let arch = match u16_at(hdr, 18) {
@@ -203,7 +218,7 @@ fn parse_elf_core_nt_files(
         183 => "arm64",
         _ => "unknown",
     };
-    // Merge contiguous mappings of the same path into (min_start, max_end).
+    let mut is_vm_core = false;
     let mut merged: std::collections::BTreeMap<String, (u64, u64)> = std::collections::BTreeMap::new();
     for (noff, nlen) in note_spans.into_iter().take(4) {
         let mut ndata = vec![0u8; nlen as usize];
@@ -219,6 +234,10 @@ fn parse_elf_core_nt_files(
             let desc_aligned = (descsz + 3) & !3;
             if pos + name_aligned > ndata.len() {
                 break;
+            }
+            let nname = ndata[pos..pos + namesz].split(|&b| b == 0).next().unwrap_or(&[]);
+            if matches!(nname, b"VBCORE" | b"VBCPU" | b"QEMU") {
+                is_vm_core = true;
             }
             pos += name_aligned;
             if pos + descsz > ndata.len() {
@@ -262,6 +281,10 @@ fn parse_elf_core_nt_files(
             }
         }
     }
+    if is_vm_core || (merged.is_empty() && size >= 16 * 1024 * 1024) {
+        vm_load_ranges.extend(load_spans);
+        return Ok(false);
+    }
     for (full_path, (start, end)) in merged {
         if out.len() >= MAX_MODULES {
             break;
@@ -273,20 +296,20 @@ fn parse_elf_core_nt_files(
             .unwrap_or(&full_path)
             .to_owned();
         if seen.insert((mod_name.to_ascii_lowercase(), start)) {
-            out.push(json!({
+            out.push(("memory.module", json!({
                 "module_name": mod_name,
                 "base": format!("{start:#x}"),
                 "size": end.saturating_sub(start),
                 "path": full_path,
                 "architecture": arch,
                 "source_format": "elf-core-nt-file",
-            }));
+            })));
         }
     }
     Ok(true)
 }
 
-fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
+fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static str, Value)>> {
     if !path.symlink_metadata()?.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected regular file"));
     }
@@ -295,8 +318,12 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
     if size == 0 {
         return Ok(Vec::new());
     }
-    let mut out = Vec::new();
+    let mut out: Vec<(&'static str, Value)> = Vec::new();
     let mut seen: HashSet<(String, u64)> = HashSet::new();
+    let mut seen_hives: HashSet<(String, u32)> = HashSet::new();
+    let mut mod_count = 0usize;
+    let mut hive_count = 0usize;
+    let mut scan_ranges: Vec<(u64, u64)> = Vec::new();
 
     // Structured container module streams: MDMP (streams 4, 14, Breakpad maps) or ELF ET_CORE (NT_FILE)
     let mut hdr = [0u8; 64];
@@ -304,7 +331,7 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
     if hlen >= 32 {
         file.read_exact(&mut hdr[..hlen])?;
         if hlen >= 64 && hdr.starts_with(b"\x7fELF") {
-            if parse_elf_core_nt_files(&mut file, size, &hdr[..hlen], &mut seen, &mut out)? {
+            if parse_elf_core_nt_files(&mut file, size, &hdr[..hlen], &mut seen, &mut out, &mut scan_ranges)? {
                 return Ok(out);
             }
         }
@@ -329,7 +356,7 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
                             let mut mb = vec![0u8; (n * 108) as usize];
                             file.read_exact(&mut mb)?;
                             for i in 0..n as usize {
-                                if out.len() >= MAX_MODULES {
+                                if mod_count >= MAX_MODULES {
                                     break;
                                 }
                                 let rec = &mb[i * 108..(i + 1) * 108];
@@ -355,19 +382,19 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
                                 }
                                 let mod_name = full_path.rsplit(['\\', '/']).next().filter(|s| !s.is_empty()).unwrap_or("unknown").to_owned();
                                 if seen.insert((mod_name.to_ascii_lowercase(), base)) {
-                                    out.push(json!({
+                                    mod_count += 1;
+                                    out.push(("memory.module", json!({
                                         "module_name": mod_name,
                                         "base": format!("{base:#x}"),
                                         "size": mod_size,
                                         "path": full_path,
                                         "timestamp_unix": ts,
                                         "source_format": "minidump",
-                                    }));
+                                    })));
                                 }
                             }
                         }
                     } else if st == 14 && len >= 12 && rva + len <= size {
-                        // UnloadedModuleListStream
                         file.seek(SeekFrom::Start(rva))?;
                         let mut uh = [0u8; 12];
                         file.read_exact(&mut uh)?;
@@ -377,7 +404,7 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
                         if hdr_sz >= 12 && ent_sz >= 24 && hdr_sz + num * ent_sz <= len {
                             let mut ent = vec![0u8; ent_sz as usize];
                             for i in 0..num {
-                                if out.len() >= MAX_MODULES {
+                                if mod_count >= MAX_MODULES {
                                     break;
                                 }
                                 file.seek(SeekFrom::Start(rva + hdr_sz + i * ent_sz))?;
@@ -402,7 +429,8 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
                                 }
                                 let mod_name = full_path.rsplit(['\\', '/']).next().filter(|s| !s.is_empty()).unwrap_or("unloaded").to_owned();
                                 if seen.insert((mod_name.to_ascii_lowercase(), base)) {
-                                    out.push(json!({
+                                    mod_count += 1;
+                                    out.push(("memory.module", json!({
                                         "module_name": mod_name,
                                         "base": format!("{base:#x}"),
                                         "size": mod_size,
@@ -410,12 +438,11 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
                                         "timestamp_unix": ts,
                                         "unloaded": true,
                                         "source_format": "minidump-unloaded",
-                                    }));
+                                    })));
                                 }
                             }
                         }
                     } else if st == 0x4767_0009 && len > 0 && len <= 2 * 1024 * 1024 && rva + len <= size {
-                        // Breakpad MD_LINUX_MAPS (/proc/pid/maps)
                         let mut raw = vec![0u8; len as usize];
                         file.seek(SeekFrom::Start(rva))?;
                         file.read_exact(&mut raw)?;
@@ -435,18 +462,19 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
                             e.1 = e.1.max(end);
                         }
                         for (full_path, (start, end)) in merged {
-                            if out.len() >= MAX_MODULES {
+                            if mod_count >= MAX_MODULES {
                                 break;
                             }
                             let mod_name = full_path.rsplit('/').next().unwrap_or(&full_path).to_owned();
                             if seen.insert((mod_name.to_ascii_lowercase(), start)) {
-                                out.push(json!({
+                                mod_count += 1;
+                                out.push(("memory.module", json!({
                                     "module_name": mod_name,
                                     "base": format!("{start:#x}"),
                                     "size": end.saturating_sub(start),
                                     "path": full_path,
                                     "source_format": "minidump-linux-maps",
-                                }));
+                                })));
                             }
                         }
                     }
@@ -455,11 +483,50 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
         }
     }
 
-    // Collect scan ranges: for LiME dumps, each range begins after its 32-byte header
-    // (shifted off 4 KiB file boundaries!), so scan per LiME segment to preserve physical
-    // 4 KiB page alignment for ELF/PE headers.
-    let mut scan_ranges: Vec<(u64, u64)> = Vec::new();
-    if hlen >= 32 && (hdr.starts_with(b"EMiL") || hdr.starts_with(b"LiME")) {
+    // Collect scan ranges: for LiME dumps, each range begins after its 32-byte header;
+    // for VM ELF cores (VBCORE / QEMU), scan_ranges already has PT_LOAD spans;
+    // for macOS Mach-O cores, parse LC_SEGMENT_64 spans.
+    if scan_ranges.is_empty()
+        && hlen >= 32
+        && matches!(le32(&hdr, 0), 0xfeed_facf | 0xfeed_face)
+        && le32(&hdr, 12) == 4
+    {
+        let is_64 = le32(&hdr, 0) == 0xfeed_facf;
+        let ncmds = le32(&hdr, 16) as usize;
+        let sizeofcmds = le32(&hdr, 20) as u64;
+        let hdr_sz: u64 = if is_64 { 32 } else { 28 };
+        if ncmds > 0 && sizeofcmds > 0 && sizeofcmds <= 4 * 1024 * 1024 && hdr_sz + sizeofcmds <= size {
+            let mut cmds = vec![0u8; sizeofcmds as usize];
+            if file.seek(SeekFrom::Start(hdr_sz)).is_ok() && file.read_exact(&mut cmds).is_ok() {
+                let mut pos = 0usize;
+                for _ in 0..ncmds.min(4096) {
+                    if pos + 8 > cmds.len() {
+                        break;
+                    }
+                    let cmd = le32(&cmds, pos);
+                    let cmdsize = le32(&cmds, pos + 4) as usize;
+                    if cmdsize < 8 || pos + cmdsize > cmds.len() {
+                        break;
+                    }
+                    if cmd == 0x19 && cmdsize >= 72 {
+                        let foff = le64(&cmds, pos + 40);
+                        let fsz = le64(&cmds, pos + 48);
+                        if fsz >= 4096 && foff + fsz <= size {
+                            scan_ranges.push((foff, foff + fsz));
+                        }
+                    } else if cmd == 0x01 && cmdsize >= 56 {
+                        let foff = le32(&cmds, pos + 32) as u64;
+                        let fsz = le32(&cmds, pos + 36) as u64;
+                        if fsz >= 4096 && foff + fsz <= size {
+                            scan_ranges.push((foff, foff + fsz));
+                        }
+                    }
+                    pos += cmdsize;
+                }
+            }
+        }
+    }
+    if scan_ranges.is_empty() && hlen >= 32 && (hdr.starts_with(b"EMiL") || hdr.starts_with(b"LiME")) {
         let little = hdr.starts_with(b"EMiL");
         let magic = if little { b"EMiL" } else { b"LiME" };
         let mut off = 0u64;
@@ -495,13 +562,14 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
         scan_ranges.push((0, size));
     }
 
-    // Page-aligned PE / ELF scan across each range
+    // Page-aligned PE / ELF / Registry Hive (regf) scan across each range
     let mut reader = File::open(path)?;
     let mut buf = vec![0u8; CHUNK_SIZE + OVERLAP];
+    let mut saw_pe = false;
     for (range_start, range_end) in scan_ranges {
         let mut file_offset = range_start;
         let mut carry = 0usize;
-        while file_offset < range_end && out.len() < MAX_MODULES {
+        while file_offset < range_end && (mod_count < MAX_MODULES || (saw_pe && hive_count < 48)) {
             if cancelled.load(Ordering::Relaxed) {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
             }
@@ -521,12 +589,51 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
             } else {
                 start_idx + (4096 - rem)
             };
-            while i + 4096 <= slice.len() && out.len() < MAX_MODULES {
+            while i + 4096 <= slice.len() && (mod_count < MAX_MODULES || (saw_pe && hive_count < 48)) {
                 if is_all_zero(&slice[i..i + 4096]) {
                     i += 4096;
                     continue;
                 }
-                if slice[i] == b'M' && slice[i + 1] == b'Z' {
+                if &slice[i..i + 4] == b"regf" && hive_count < 64 {
+                    // Windows Registry Hive base block (always 4 KiB page-aligned in RAM)
+                    let maj = le32(slice, i + 20);
+                    let minv = le32(slice, i + 24);
+                    let htype = le32(slice, i + 28);
+                    let root_cell = le32(slice, i + 36);
+                    let hbins_size = le32(slice, i + 40);
+                    if maj == 1
+                        && (3..=6).contains(&minv)
+                        && htype == 0
+                        && root_cell == 0x20
+                        && hbins_size >= 4096
+                        && hbins_size <= 512 * 1024 * 1024
+                        && hbins_size % 4096 == 0
+                    {
+                        let units: Vec<u16> = slice[i + 0x30..i + 0x70]
+                            .chunks_exact(2)
+                            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                            .take_while(|&u| u != 0)
+                            .collect();
+                        let raw_name = String::from_utf16_lossy(&units).trim().to_owned();
+                        let hive_path = if !raw_name.is_empty() && raw_name.chars().all(|c| !c.is_control()) {
+                            raw_name
+                        } else {
+                            format!("hive_{:#x}", window_base + i as u64)
+                        };
+                        if seen_hives.insert((hive_path.to_ascii_lowercase(), hbins_size)) {
+                            hive_count += 1;
+                            let ft = le64(slice, i + 12);
+                            let file_off = window_base + i as u64;
+                            out.push(("memory.hive", json!({
+                                "hive_path": hive_path,
+                                "offset": format!("{file_off:#x}"),
+                                "size": hbins_size,
+                                "last_write_time": filetime_to_iso(ft),
+                                "backend": "native-regf",
+                            })));
+                        }
+                    }
+                } else if mod_count < MAX_MODULES && slice[i] == b'M' && slice[i + 1] == b'Z' {
                     let e_lfanew = le32(slice, i + 0x3c) as usize;
                     if (0x40..0x400).contains(&e_lfanew)
                         && i + e_lfanew + 0x98 <= slice.len()
@@ -540,6 +647,7 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
                             _ => "",
                         };
                         if !arch.is_empty() {
+                            saw_pe = true;
                             let ts = le32(slice, pe + 8);
                             let parsed = match le16(slice, pe + 24) {
                                 0x20b if pe + 0x90 <= slice.len() => Some((
@@ -568,7 +676,8 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
                                     format!("pe_{file_off:#x}")
                                 };
                                 if seen.insert((display_name.to_ascii_lowercase(), image_base)) {
-                                    out.push(json!({
+                                    mod_count += 1;
+                                    out.push(("memory.module", json!({
                                         "module_name": display_name,
                                         "base": format!("{image_base:#x}"),
                                         "size": size_of_image,
@@ -577,12 +686,92 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
                                         "architecture": arch,
                                         "timestamp_unix": ts,
                                         "source_format": "pe-scan",
-                                    }));
+                                    })));
                                 }
                             }
                         }
                     }
-                } else if &slice[i..i + 4] == b"\x7fELF" && matches!(slice[i + 4], 1 | 2) && slice[i + 5] == 1 {
+                } else if mod_count < MAX_MODULES && &slice[i..i + 4] == b"\xcf\xfa\xed\xfe" {
+                    // macOS 64-bit Mach-O binary (MH_EXECUTE=2, MH_DYLIB=6, MH_BUNDLE=8, MH_KEXT_BUNDLE=11)
+                    let cputype = le32(slice, i + 4);
+                    let filetype = le32(slice, i + 12);
+                    let ncmds = le32(slice, i + 16) as usize;
+                    let sizeofcmds = le32(slice, i + 20) as usize;
+                    let arch = match cputype {
+                        0x0100_0007 => "x86_64",
+                        0x0100_000c => "arm64",
+                        _ => "",
+                    };
+                    if !arch.is_empty()
+                        && matches!(filetype, 2 | 6 | 8 | 11)
+                        && (1..=256).contains(&ncmds)
+                        && (32..=65536).contains(&sizeofcmds)
+                    {
+                        let cmd_end = (i + 32 + sizeofcmds).min(slice.len());
+                        let mut cpos = i + 32;
+                        let mut full_path = String::new();
+                        let mut seg_size = 0u64;
+                        for _ in 0..ncmds.min(64) {
+                            if cpos + 8 > cmd_end {
+                                break;
+                            }
+                            let cmd = le32(slice, cpos);
+                            let csz = le32(slice, cpos + 4) as usize;
+                            if csz < 8 || cpos + csz > cmd_end {
+                                break;
+                            }
+                            if (cmd == 0x0d || cmd == 0x0e) && csz >= 24 && full_path.is_empty() {
+                                // LC_ID_DYLIB (0x0d) / LC_ID_DYLINKER (0x0e): str offset at +8
+                                let stroff = le32(slice, cpos + 8) as usize;
+                                if stroff >= 12 && cpos + stroff < cpos + csz {
+                                    let raw = &slice[cpos + stroff..cpos + csz];
+                                    let nul = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                                    if (3..=240).contains(&nul) && raw[..nul].iter().all(|&b| (0x20..0x7f).contains(&b)) {
+                                        full_path = String::from_utf8_lossy(&raw[..nul]).into_owned();
+                                    }
+                                }
+                            } else if cmd == 0x19 && csz >= 72 {
+                                seg_size = seg_size.saturating_add(le64(slice, cpos + 32));
+                            }
+                            cpos += csz;
+                        }
+                        if full_path.is_empty() && filetype == 11 {
+                            // KEXT bundle: look for com.apple.* or org.* bundle ID in first 4 KiB
+                            let region = &slice[i..slice.len().min(i + 4096)];
+                            if let Some(pos) = find_bytes(region, b"com.apple.") {
+                                let end = region[pos..]
+                                    .iter()
+                                    .position(|&b| !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
+                                    .map(|p| pos + p)
+                                    .unwrap_or(region.len());
+                                if end > pos + 10 && end - pos <= 96 {
+                                    full_path = String::from_utf8_lossy(&region[pos..end]).into_owned();
+                                }
+                            }
+                        }
+                        if !full_path.is_empty() {
+                            let mod_name = full_path
+                                .rsplit('/')
+                                .next()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(&full_path)
+                                .to_owned();
+                            let file_off = window_base + i as u64;
+                            if seen.insert((mod_name.to_ascii_lowercase(), 0)) {
+                                mod_count += 1;
+                                out.push(("memory.module", json!({
+                                    "module_name": mod_name,
+                                    "base": format!("{file_off:#x}"),
+                                    "size": seg_size,
+                                    "path": full_path,
+                                    "offset": format!("{file_off:#x}"),
+                                    "architecture": arch,
+                                    "source_format": if filetype == 11 { "macho-kext" } else { "macho-scan" },
+                                })));
+                            }
+                        }
+                    }
+                } else if mod_count < MAX_MODULES && &slice[i..i + 4] == b"\x7fELF" && matches!(slice[i + 4], 1 | 2) && slice[i + 5] == 1 {
                     let etype = le16(slice, i + 16);
                     let emach = le16(slice, i + 18);
                     let arch = match emach {
@@ -617,7 +806,8 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
                         if !name.is_empty() {
                             let file_off = window_base + i as u64;
                             if seen.insert((name.to_ascii_lowercase(), 0)) {
-                                out.push(json!({
+                                mod_count += 1;
+                                out.push(("memory.module", json!({
                                     "module_name": name,
                                     "base": format!("{file_off:#x}"),
                                     "size": 0,
@@ -625,7 +815,97 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<Value>> {
                                     "offset": format!("{file_off:#x}"),
                                     "architecture": arch,
                                     "source_format": "elf-scan",
-                                }));
+                                })));
+                            }
+                        }
+                    }
+                }
+                // Linux kernel `struct module` carving (native `linux.lsmod`):
+                // `struct module` is 64-byte aligned in kernel module space:
+                //   +0x00: state == 0 (MODULE_STATE_LIVE)
+                //   +0x08: list.next (0xffffffff80000000..0xfffffffffeffffff, 8-byte aligned)
+                //   +0x10: list.prev (0xffffffff80000000..0xfffffffffeffffff, 8-byte aligned)
+                //   +0x18: char name[56] (NUL-padded ASCII module identifier)
+                if mod_count < MAX_MODULES && !saw_pe {
+                    let mut m = i;
+                    let page_end = i + 4096;
+                    while m + 80 <= page_end && mod_count < MAX_MODULES {
+                        if le64(slice, m) == 0 {
+                            let nxt = le64(slice, m + 8);
+                            let prv = le64(slice, m + 16);
+                            let in_kmod = |v: u64| (0xffff_ffff_c000_0000..=0xffff_ffff_feff_ffff).contains(&v);
+                            let in_ktext = |v: u64| (0xffff_ffff_8000_0000..=0xffff_ffff_feff_ffff).contains(&v);
+                            if (nxt & 7) == 0
+                                && (prv & 7) == 0
+                                && nxt != prv
+                                && in_ktext(nxt)
+                                && in_ktext(prv)
+                                && (in_kmod(nxt) || in_kmod(prv))
+                                && ((nxt & 0x3f) == 8 || (prv & 0x3f) == 8)
+                            {
+                                let nbuf = &slice[m + 24..m + 80];
+                                if nbuf[0].is_ascii_alphabetic()
+                                    && let Some(nul) = nbuf.iter().position(|&b| b == 0)
+                                    && (2..=48).contains(&nul)
+                                    && nbuf[..nul].iter().all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                                    && nbuf[nul..].iter().all(|&b| b == 0)
+                                {
+                                    let kmod = String::from_utf8_lossy(&nbuf[..nul]).into_owned();
+                                    let file_off = window_base + m as u64;
+                                    if seen.insert((format!("kmod:{}", kmod.to_ascii_lowercase()), 0)) {
+                                        mod_count += 1;
+                                        out.push(("memory.module", json!({
+                                            "module_name": kmod,
+                                            "base": format!("{file_off:#x}"),
+                                            "size": 0,
+                                            "path": format!("next={nxt:#x}, prev={prv:#x}"),
+                                            "offset": format!("{file_off:#x}"),
+                                            "architecture": "x86_64",
+                                            "source_format": "linux-lsmod",
+                                        })));
+                                    }
+                                }
+                            }
+                        }
+                        m += 64;
+                    }
+                }
+                // Linux kernel module (.ko) .modinfo carving ("vermagic=<kver>" + nearby "name=<mod>")
+                if mod_count < MAX_MODULES
+                    && !saw_pe
+                    && let Some(rel) = find_bytes(&slice[i..i + 4096], b"vermagic=")
+                {
+                    let abs = i + rel;
+                    let vtail = &slice[abs + 9..slice.len().min(abs + 128)];
+                    if let Some(nul) = vtail.iter().position(|&b| b == 0)
+                        && (8..=110).contains(&nul)
+                        && vtail[0].is_ascii_digit()
+                        && vtail[..nul].iter().all(|&b| (0x20..0x7e).contains(&b))
+                    {
+                        let vermagic = String::from_utf8_lossy(&vtail[..nul]).trim().to_owned();
+                        let win_s = abs.saturating_sub(256);
+                        let win_e = slice.len().min(abs + 256);
+                        let win = &slice[win_s..win_e];
+                        if let Some(npos) = find_bytes(win, b"name=") {
+                            let ntail = &win[npos + 5..win.len().min(npos + 64)];
+                            if let Some(nnul) = ntail.iter().position(|&b| b == 0)
+                                && (2..=48).contains(&nnul)
+                                && ntail[0].is_ascii_alphanumeric()
+                                && ntail[..nnul].iter().all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                            {
+                                let kmod = String::from_utf8_lossy(&ntail[..nnul]).into_owned();
+                                let file_off = window_base + abs as u64;
+                                if seen.insert((format!("kmod:{}", kmod.to_ascii_lowercase()), 0)) {
+                                    mod_count += 1;
+                                    out.push(("memory.module", json!({
+                                        "module_name": kmod,
+                                        "base": format!("{file_off:#x}"),
+                                        "size": 0,
+                                        "path": vermagic,
+                                        "offset": format!("{file_off:#x}"),
+                                        "source_format": "linux-modinfo",
+                                    })));
+                                }
                             }
                         }
                     }
@@ -670,12 +950,12 @@ fn main() -> io::Result<()> {
                 let mut count = 0u64;
                 match result {
                     Ok(items) if !stopped => {
-                        for attributes in items {
+                        for (artifact_type, attributes) in items {
                             send(json!({
                                 "type": "artifact",
                                 "input_id": input_id,
                                 "artifact": {
-                                    "type": "memory.module",
+                                    "type": artifact_type,
                                     "category": "data",
                                     "sensitivity": "private",
                                     "attributes": attributes,

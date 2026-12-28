@@ -11,22 +11,17 @@ const PAGE: u64 = 4096;
 const MAX_SAMPLES: u64 = 1024;
 
 const ALLOWED_EXTS: &[&str] = &[
-    "raw", "mem", "bin", "dmp", "mdmp", "dump", "lime", "core", "elf", "vmem", "vmsn", "vmss",
-    "sav", "vmcore",
+    "raw", "mem", "bin", "dmp", "mdmp", "dump", "lime", "core", "elf", "macho", "mach-o", "vmem",
+    "vmsn", "vmss", "sav", "vmcore",
 ];
 
 fn open_dump(path: &Path) -> io::Result<File> {
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default();
-    let is_vmcore_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("vmcore"));
-    if (!is_vmcore_name && !ALLOWED_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
-        || !path.symlink_metadata()?.is_file()
-    {
+    let ext = path.extension().and_then(|s| s.to_str());
+    let allowed = match ext {
+        None => true, // Allow extensionless memory dumps (e.g. vmcore, ramdump)
+        Some(e) => ALLOWED_EXTS.iter().any(|ok| e.eq_ignore_ascii_case(ok)),
+    };
+    if !allowed || !path.symlink_metadata()?.is_file() {
         return Err(ErrorKind::InvalidInput.into());
     }
     let mut options = OpenOptions::new();
@@ -124,6 +119,7 @@ fn parse_structured_layout(mut file: &File, size: u64) -> (&'static str, Vec<Seg
         let min_ent = if class64 { 56 } else { 32 };
         if phoff > 0 && phentsize >= min_ent && phnum > 0 && phnum < 4096 {
             let mut segs = Vec::new();
+            let mut elf_layout = "elf-core";
             let mut ph = vec![0u8; phentsize as usize];
             for i in 0..phnum {
                 let Some(pos) = phoff.checked_add(i * phentsize) else { break };
@@ -133,23 +129,45 @@ fn parse_structured_layout(mut file: &File, size: u64) -> (&'static str, Vec<Seg
                 {
                     break;
                 }
-                if u32_at(&ph, 0) == 1 {
-                    let (poff, pvaddr, pfilesz) = if class64 {
-                        (u64_at(&ph, 8), u64_at(&ph, 16), u64_at(&ph, 32))
+                let p_type = u32_at(&ph, 0);
+                if p_type == 1 {
+                    let (poff, pvaddr, ppaddr, pfilesz) = if class64 {
+                        (u64_at(&ph, 8), u64_at(&ph, 16), u64_at(&ph, 24), u64_at(&ph, 32))
                     } else {
-                        (u32_at(&ph, 4) as u64, u32_at(&ph, 8) as u64, u32_at(&ph, 16) as u64)
+                        (
+                            u32_at(&ph, 4) as u64,
+                            u32_at(&ph, 8) as u64,
+                            u32_at(&ph, 12) as u64,
+                            u32_at(&ph, 16) as u64,
+                        )
                     };
                     if pfilesz > 0 && poff.saturating_add(pfilesz) <= size {
                         segs.push(Segment {
-                            address: pvaddr,
+                            address: if pvaddr != 0 { pvaddr } else { ppaddr },
                             length: pfilesz,
                             file_offset: poff,
                         });
                     }
+                } else if p_type == 4 && elf_layout == "elf-core" {
+                    let (noff, nsz) = if class64 {
+                        (u64_at(&ph, 8), u64_at(&ph, 32))
+                    } else {
+                        (u32_at(&ph, 4) as u64, u32_at(&ph, 16) as u64)
+                    };
+                    if nsz > 0 && nsz <= 65536 && noff.saturating_add(nsz) <= size {
+                        let mut nb = vec![0u8; (nsz as usize).min(4096)];
+                        if file.seek(SeekFrom::Start(noff)).is_ok() && file.read_exact(&mut nb).is_ok() {
+                            if nb.windows(6).any(|w| w == b"VBCORE") || nb.windows(5).any(|w| w == b"VBCPU") {
+                                elf_layout = "virtualbox-core";
+                            } else if nb.windows(5).any(|w| w == b"QEMU\0") {
+                                elf_layout = "qemu-core";
+                            }
+                        }
+                    }
                 }
             }
             if !segs.is_empty() {
-                return ("elf-core", segs);
+                return (elf_layout, segs);
             }
         }
     } else if n >= 32 && hdr.starts_with(b"MDMP") {
@@ -225,6 +243,74 @@ fn parse_structured_layout(mut file: &File, size: u64) -> (&'static str, Vec<Seg
                             return ("minidump-memlist", segs);
                         }
                     }
+                }
+            }
+        }
+    } else if n >= 32
+        && matches!(
+            u32::from_le_bytes(hdr[0..4].try_into().unwrap()),
+            0xfeed_facf | 0xfeed_face | 0xcffa_edfe | 0xcefa_edfe
+        )
+    {
+        let raw_magic = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
+        let (is_64, little) = match raw_magic {
+            0xfeed_facf => (true, true),
+            0xfeed_face => (false, true),
+            0xcffa_edfe => (true, false),
+            _ => (false, false),
+        };
+        let u32_at = |b: &[u8], o: usize| {
+            let q: [u8; 4] = b[o..o + 4].try_into().unwrap();
+            if little { u32::from_le_bytes(q) } else { u32::from_be_bytes(q) }
+        };
+        let u64_at = |b: &[u8], o: usize| {
+            let q: [u8; 8] = b[o..o + 8].try_into().unwrap();
+            if little { u64::from_le_bytes(q) } else { u64::from_be_bytes(q) }
+        };
+        let ncmds = u32_at(&hdr, 16) as usize;
+        let sizeofcmds = u32_at(&hdr, 20) as u64;
+        let hdr_sz: u64 = if is_64 { 32 } else { 28 };
+        if ncmds > 0 && sizeofcmds > 0 && sizeofcmds <= 4 * 1024 * 1024 && hdr_sz + sizeofcmds <= size {
+            let mut cmds = vec![0u8; sizeofcmds as usize];
+            if file.seek(SeekFrom::Start(hdr_sz)).is_ok() && file.read_exact(&mut cmds).is_ok() {
+                let mut pos = 0usize;
+                let mut segs = Vec::new();
+                for _ in 0..ncmds.min(4096) {
+                    if pos + 8 > cmds.len() {
+                        break;
+                    }
+                    let cmd = u32_at(&cmds, pos);
+                    let cmdsize = u32_at(&cmds, pos + 4) as usize;
+                    if cmdsize < 8 || pos + cmdsize > cmds.len() {
+                        break;
+                    }
+                    if cmd == 0x19 && cmdsize >= 72 {
+                        let vmaddr = u64_at(&cmds, pos + 24);
+                        let fileoff = u64_at(&cmds, pos + 40);
+                        let filesize = u64_at(&cmds, pos + 48);
+                        if filesize > 0 && fileoff.saturating_add(filesize) <= size {
+                            segs.push(Segment {
+                                address: vmaddr,
+                                length: filesize,
+                                file_offset: fileoff,
+                            });
+                        }
+                    } else if cmd == 0x01 && cmdsize >= 56 {
+                        let vmaddr = u32_at(&cmds, pos + 24) as u64;
+                        let fileoff = u32_at(&cmds, pos + 32) as u64;
+                        let filesize = u32_at(&cmds, pos + 36) as u64;
+                        if filesize > 0 && fileoff.saturating_add(filesize) <= size {
+                            segs.push(Segment {
+                                address: vmaddr,
+                                length: filesize,
+                                file_offset: fileoff,
+                            });
+                        }
+                    }
+                    pos += cmdsize;
+                }
+                if !segs.is_empty() {
+                    return ("macho-core", segs);
                 }
             }
         }

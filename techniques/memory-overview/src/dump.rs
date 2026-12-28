@@ -34,6 +34,8 @@ pub fn inspect(path: &Path, cancelled: &AtomicBool) -> io::Result<Value> {
         }
     } else if h.starts_with(b"\x7fELF") {
         elf(&mut file, size, &h[..len], &mut a)?;
+    } else if is_macho_magic(&h[..len]) {
+        macho(&mut file, size, &h[..len], &mut a)?;
     } else {
         container(&mut file, size, &h[..len], &mut a)?;
         if a["format"] == "raw" && size >= 4096 {
@@ -104,6 +106,7 @@ fn format_hint(path: &Path) -> Option<&'static str> {
             "dmp" | "dump" => "dump",
             "elf" => "elf",
             "core" => "elf-core",
+            "macho" | "mach-o" => "macho-core",
             "raw" | "mem" | "bin" => "raw",
             _ => return None,
         },
@@ -217,17 +220,27 @@ fn unix_kernel_banner_raw(file: &mut File, size: u64, a: &mut Value) -> io::Resu
     if size < 4096 {
         return Ok(());
     }
-    // Sample first 24 MiB + 16 evenly spaced 2 MiB windows across the dump to find kernel banners fast.
-    let block = 2 * 1024 * 1024usize;
+    // Sample first 24 MiB + 32 evenly spaced 4 MiB windows across the dump (up to ~152 MiB sampled)
+    // so kernel banners at high physical addresses (e.g. VirtualBox VBCORE or 3 GiB Android ramdump)
+    // are reliably discovered in <0.4s.
+    let block = 4 * 1024 * 1024usize;
     let mut offsets: Vec<u64> = (0..size.min(24 * 1024 * 1024))
         .step_by(block)
         .collect();
+    // Linux x86_64 KASLR kernels in VirtualBox/QEMU VMs commonly reside in the 128-256 MiB window.
+    if size > 128 * 1024 * 1024 {
+        for off in (128 * 1024 * 1024..size.min(256 * 1024 * 1024)).step_by(block * 2) {
+            offsets.push(off);
+        }
+    }
     if size > 24 * 1024 * 1024 {
         let rest = size - 24 * 1024 * 1024;
-        let samples = 16u64;
+        let samples = 32u64;
         for i in 0..samples {
             let off = 24 * 1024 * 1024 + (rest.saturating_sub(block as u64) * i) / (samples - 1).max(1);
-            offsets.push(off);
+            if !offsets.contains(&off) {
+                offsets.push(off);
+            }
         }
     }
     let mut buf = vec![0u8; block];
@@ -785,6 +798,123 @@ fn minidump(file: &mut File, size: u64, h: &[u8; 64], a: &mut Value) -> io::Resu
     Ok(())
 }
 
+fn is_macho_magic(h: &[u8]) -> bool {
+    if h.len() < 28 {
+        return false;
+    }
+    matches!(
+        u32::from_le_bytes(h[0..4].try_into().unwrap()),
+        0xfeed_facf | 0xfeed_face | 0xcffa_edfe | 0xcefa_edfe
+    )
+}
+
+fn macho(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
+    let raw_magic = u32::from_le_bytes(h[0..4].try_into().unwrap());
+    let (is_64, little) = match raw_magic {
+        0xfeed_facf => (true, true),
+        0xfeed_face => (false, true),
+        0xcffa_edfe => (true, false),
+        0xcefa_edfe => (false, false),
+        _ => return Ok(()),
+    };
+    let u32_at = |b: &[u8], o: usize| {
+        let q: [u8; 4] = b[o..o + 4].try_into().unwrap();
+        if little { u32::from_le_bytes(q) } else { u32::from_be_bytes(q) }
+    };
+    let u64_at = |b: &[u8], o: usize| {
+        let q: [u8; 8] = b[o..o + 8].try_into().unwrap();
+        if little { u64::from_le_bytes(q) } else { u64::from_be_bytes(q) }
+    };
+    let cputype = u32_at(h, 4);
+    let filetype = u32_at(h, 12);
+    let ncmds = u32_at(h, 16) as usize;
+    let sizeofcmds = u32_at(h, 20) as u64;
+    let hdr_size: u64 = if is_64 { 32 } else { 28 };
+
+    a["format"] = json!(if filetype == 4 { "macho-core" } else { "macho" });
+    a["platform"] = json!("mac");
+    a["bits"] = json!(if is_64 { 64 } else { 32 });
+    a["endianness"] = json!(if little { "little" } else { "big" });
+    a["architecture"] = json!(match cputype {
+        0x0100_0007 => "x86_64",
+        0x0100_000c => "arm64",
+        7 => "x86",
+        12 => "arm",
+        _ => "unknown",
+    });
+
+    if ncmds == 0 || sizeofcmds == 0 || hdr_size + sizeofcmds > size || sizeofcmds > 4 * 1024 * 1024 {
+        return Ok(());
+    }
+    let mut cmds = vec![0u8; sizeofcmds as usize];
+    file.seek(SeekFrom::Start(hdr_size))?;
+    file.read_exact(&mut cmds)?;
+    let mut pos = 0usize;
+    let mut seg_count = 0u64;
+    let mut mapped_bytes = 0u64;
+    let mut thread_count = 0u64;
+    for _ in 0..ncmds.min(4096) {
+        if pos + 8 > cmds.len() {
+            break;
+        }
+        let cmd = u32_at(&cmds, pos);
+        let cmdsize = u32_at(&cmds, pos + 4) as usize;
+        if cmdsize < 8 || pos + cmdsize > cmds.len() {
+            break;
+        }
+        match cmd {
+            0x19 if cmdsize >= 72 => {
+                // LC_SEGMENT_64
+                seg_count += 1;
+                let vmsize = u64_at(&cmds, pos + 32);
+                let filesize = u64_at(&cmds, pos + 48);
+                mapped_bytes = mapped_bytes.saturating_add(vmsize.max(filesize));
+            }
+            0x01 if cmdsize >= 56 => {
+                // LC_SEGMENT (32-bit)
+                seg_count += 1;
+                let vmsize = u32_at(&cmds, pos + 28) as u64;
+                let filesize = u32_at(&cmds, pos + 36) as u64;
+                mapped_bytes = mapped_bytes.saturating_add(vmsize.max(filesize));
+            }
+            0x04 | 0x05 => {
+                // LC_THREAD / LC_UNIXTHREAD
+                thread_count += 1;
+            }
+            0x32 if cmdsize >= 24 => {
+                // LC_BUILD_VERSION: platform (u32 +8), minos (u32 +12), sdk (u32 +16)
+                let plat = u32_at(&cmds, pos + 8);
+                let minos = u32_at(&cmds, pos + 12);
+                let maj = minos >> 16;
+                let min = (minos >> 8) & 0xff;
+                let pat = minos & 0xff;
+                let pname = match plat {
+                    1 => "macOS",
+                    2 => "iOS",
+                    3 => "tvOS",
+                    4 => "watchOS",
+                    _ => "Darwin",
+                };
+                a["system_version"] = json!(format!("{pname} {maj}.{min}.{pat}"));
+            }
+            _ => {}
+        }
+        pos += cmdsize;
+    }
+    if seg_count > 0 {
+        a["load_segment_count"] = json!(seg_count);
+        a["mapped_bytes"] = json!(mapped_bytes);
+    }
+    if thread_count > 0 {
+        a["thread_count"] = json!(thread_count);
+    }
+    // If large macOS kernel/VM core dump, probe for Darwin Kernel Version banner.
+    if filetype == 4 && mapped_bytes >= 32 * 1024 * 1024 {
+        unix_kernel_banner_raw(file, size, a)?;
+    }
+    Ok(())
+}
+
 fn elf(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
     a["format"] = json!("elf");
     if h.len() < 20 || !matches!(h[4], 1 | 2) || !matches!(h[5], 1 | 2) {
@@ -876,6 +1006,9 @@ fn elf(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
         a["load_segment_count"] = json!(pt_load_count);
         a["mapped_bytes"] = json!(pt_load_bytes);
     }
+    let mut is_vm_core = false;
+    let mut vcpu_count = 0u64;
+    let mut saw_prpsinfo = false;
     for (noff, nlen) in note_spans.into_iter().take(4) {
         let mut ndata = vec![0u8; nlen as usize];
         file.seek(SeekFrom::Start(noff))?;
@@ -899,7 +1032,20 @@ fn elf(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
             }
             let desc = &ndata[pos..pos + descsz];
             pos = pos.saturating_add(desc_aligned);
-            if nname_str == b"LINUX" {
+            if nname_str == b"VBCORE" {
+                is_vm_core = true;
+                a["format"] = json!("virtualbox-core");
+            } else if nname_str == b"VBCPU" {
+                is_vm_core = true;
+                vcpu_count += 1;
+                if a["format"] == "elf-core" {
+                    a["format"] = json!("virtualbox-core");
+                }
+            } else if nname_str == b"QEMU" {
+                is_vm_core = true;
+                vcpu_count += 1;
+                a["format"] = json!("qemu-core");
+            } else if nname_str == b"LINUX" {
                 a["platform"] = json!("linux");
             }
             // NT_PRPSINFO (3)
@@ -923,6 +1069,7 @@ fn elf(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
                     .trim()
                     .to_owned();
                     if !fname.is_empty() {
+                        saw_prpsinfo = true;
                         a["process_name"] = json!(fname);
                         a["pid"] = json!(pid);
                         a["ppid"] = json!(ppid);
@@ -947,6 +1094,19 @@ fn elf(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
                     a["platform"] = json!("linux");
                 }
             }
+        }
+    }
+    if vcpu_count > 0 {
+        a["processor_count"] = json!(vcpu_count);
+    }
+    // For full VM ELF core dumps (VirtualBox VBCORE, QEMU dump-guest-memory, or large kernel
+    // vmcore without user-mode NT_PRPSINFO), probe guest RAM for guest OS banners / Windows PDBs.
+    if is_vm_core || (e_type == 4 && !saw_prpsinfo && pt_load_bytes >= 64 * 1024 * 1024) {
+        let saved_fmt = a["format"].clone();
+        unix_kernel_banner_raw(file, size, a)?;
+        if a["platform"] == "unknown" {
+            windows_kernel_raw(file, size, a)?;
+            a["format"] = saved_fmt;
         }
     }
     Ok(())

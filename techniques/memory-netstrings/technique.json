@@ -7,13 +7,21 @@
   "executable": ["martyrdom-memory-netstrings"],
   "mode": "data-source",
   "selectors": [
+    {"mimeType": "application/octet-stream", "maximumBytes": 8796093022208},
     {"extension": "raw", "caseSensitive": false},
     {"extension": "mem", "caseSensitive": false},
     {"extension": "bin", "caseSensitive": false},
     {"extension": "vmem", "caseSensitive": false},
     {"extension": "dmp", "caseSensitive": false},
     {"extension": "mdmp", "caseSensitive": false},
-    {"extension": "dump", "caseSensitive": false}
+    {"extension": "dump", "caseSensitive": false},
+    {"extension": "lime", "caseSensitive": false},
+    {"extension": "core", "caseSensitive": false},
+    {"extension": "elf", "caseSensitive": false},
+    {"extension": "vmsn", "caseSensitive": false},
+    {"extension": "vmss", "caseSensitive": false},
+    {"extension": "sav", "caseSensitive": false},
+    {"extension": "vmcore", "caseSensitive": false}
   ],
   "outputs": ["memory.network", "memory.process_indicator"],
   "network": false,
