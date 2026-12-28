@@ -130,14 +130,35 @@ struct BlockRun {
 
 impl DirectExtVolume {
     pub(crate) fn open(image: &DiskImageBackend, fs_offset: u64) -> Option<Self> {
-        let mut sb = [0u8; 1024];
-        image
-            .read_exact(fs_offset.checked_add(EXT_SUPERBLOCK_OFFSET)?, &mut sb)
-            .ok()?;
-        let magic = u16::from_le_bytes([sb[0x38], sb[0x39]]);
-        if magic != EXT_SUPER_MAGIC {
-            return None;
+        // Probe primary superblock at +1024 first, then standard backup superblock
+        // offsets (block group 1 at 1K/2K/4K block sizes) to recover corrupted headers.
+        for sb_off in [
+            EXT_SUPERBLOCK_OFFSET,
+            8193 * 1024,
+            16384 * 2048,
+            32768 * 4096,
+        ] {
+            let mut sb = [0u8; 1024];
+            let Some(abs) = fs_offset.checked_add(sb_off) else {
+                continue;
+            };
+            if image.read_exact(abs, &mut sb).is_err() {
+                continue;
+            }
+            if u16::from_le_bytes([sb[0x38], sb[0x39]]) == EXT_SUPER_MAGIC
+                && let Some(vol) = Self::open_from_superblock(image, fs_offset, &sb)
+            {
+                return Some(vol);
+            }
         }
+        None
+    }
+
+    fn open_from_superblock(
+        image: &DiskImageBackend,
+        fs_offset: u64,
+        sb: &[u8; 1024],
+    ) -> Option<Self> {
         let inodes_count = u32::from_le_bytes(sb[0x00..0x04].try_into().ok()?);
         let blocks_lo = u32::from_le_bytes(sb[0x04..0x08].try_into().ok()?) as u64;
         let first_data_block = u32::from_le_bytes(sb[0x14..0x18].try_into().ok()?);

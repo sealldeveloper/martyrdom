@@ -125,7 +125,7 @@ pub fn image_type_for_path(path: &Path) -> Option<&'static str> {
 }
 
 pub fn supported_image_extensions() -> &'static str {
-    ".img, .dd, .raw, .ntfs, split .001, .iso, .dmg, .ad1, .zip, .7z, .ova, .tar, .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz, .tar.zst/.tzst, .rar, .gz/.bz2/.xz/.zst, .E01/.Ex01, .aff/.afd/.afm, standalone supported streamOptimized/flat .vmdk, or fixed/dynamic .vhd"
+    ".img, .dd, .raw, .ntfs, .xfs, .squashfs/.sfs, split .001, .iso, .dmg, .ad1, .zip, .7z, .ova, .tar, .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz, .tar.zst/.tzst, .rar, .gz/.bz2/.xz/.zst, .E01/.Ex01, .aff/.afd/.afm, .vhdx, .vdi, .qcow2/.qcow, standalone supported streamOptimized/flat .vmdk, or fixed/dynamic .vhd"
 }
 
 /// Resolve a Sleuth Kit CLI executable (`tsk_loaddb`, `icat`, `fls`, `istat`,
@@ -366,8 +366,13 @@ fn classify_extension(extension: &str) -> Option<(&'static str, bool)> {
     match extension {
         "img" | "dd" | "raw" => Some(("Raw image", false)),
         "ntfs" => Some(("NTFS image", false)),
+        "xfs" => Some(("XFS image", false)),
+        "squashfs" | "sfs" => Some(("SquashFS image", false)),
         "iso" => Some(("ISO image", false)),
         "dmg" => Some(("Apple DMG image", false)),
+        "vhdx" => Some(("Hyper-V virtual disk (VHDX)", false)),
+        "vdi" => Some(("VirtualBox disk image (VDI)", false)),
+        "qcow2" | "qcow" => Some(("QEMU QCOW2 disk image", false)),
         "ad1" => Some(("AD1 logical image", false)),
         "zip" => Some(("ZIP logical image", false)),
         "7z" => Some(("7-Zip archive", false)),
@@ -489,7 +494,58 @@ fn validate_container_compatibility(
             }
             Ok(Some("raw"))
         }
-        "dmg" => Ok(Some("dmg")),
+        "dmg" => {
+            use std::io::Read;
+            let mut magic = [0u8; 8];
+            if let Ok(mut f) = fs::File::open(path)
+                && f.read_exact(&mut magic).is_ok()
+                && &magic == b"encrcdsa"
+            {
+                return Err(AppError::BadRequest(
+                    "encrypted Apple DMG container (encrcdsa); decrypt the DMG or run the Apple DMG password recovery technique first".into(),
+                ));
+            }
+            Ok(Some("dmg"))
+        }
+        "vhdx" => {
+            use std::io::Read;
+            let size = fs::metadata(path)?.len();
+            let mut magic = [0u8; 8];
+            let mut f = fs::File::open(path)?;
+            if size < 0x50000 || f.read_exact(&mut magic).is_err() || &magic != b"vhdxfile" {
+                return Err(AppError::BadRequest(
+                    "invalid or truncated VHDX container".into(),
+                ));
+            }
+            Ok(Some("vhdx"))
+        }
+        "vdi" => {
+            use std::io::Read;
+            let size = fs::metadata(path)?.len();
+            let mut hdr = [0u8; 0x48];
+            let mut f = fs::File::open(path)?;
+            if size < 512
+                || f.read_exact(&mut hdr).is_err()
+                || u32::from_le_bytes(hdr[0x40..0x44].try_into().unwrap()) != 0xBEDA_107F
+            {
+                return Err(AppError::BadRequest(
+                    "invalid or truncated VirtualBox VDI container".into(),
+                ));
+            }
+            Ok(Some("vdi"))
+        }
+        "qcow2" | "qcow" => {
+            use std::io::Read;
+            let size = fs::metadata(path)?.len();
+            let mut magic = [0u8; 4];
+            let mut f = fs::File::open(path)?;
+            if size < 72 || f.read_exact(&mut magic).is_err() || &magic != b"QFI\xfb" {
+                return Err(AppError::BadRequest(
+                    "invalid or truncated QCOW2 container".into(),
+                ));
+            }
+            Ok(Some("qcow2"))
+        }
         _ => Ok(None),
     }
 }

@@ -132,6 +132,15 @@ pub(crate) fn looks_like_wrapped_disk_header(extension: &str, prefix: &[u8], siz
             prefix.starts_with(b"EVF\x09\x0d\x0a\xff\x00") || prefix.starts_with(b"EVF2")
         }
         "vhd" => size >= 512 && size % 512 == 0,
+        "vhdx" => prefix.starts_with(b"vhdxfile") && size >= 512,
+        "vdi" => {
+            prefix.len() >= 0x44
+                && u32::from_le_bytes(prefix[0x40..0x44].try_into().unwrap()) == 0xBEDA_107F
+        }
+        "qcow2" | "qcow" => prefix.starts_with(b"QFI\xfb") && size >= 72,
+        "xfs" => prefix.starts_with(b"XFSB") && size >= 512,
+        "squashfs" | "sfs" => prefix.starts_with(b"hsqs") && size >= 96,
+        "dmg" => size >= 512 && !prefix.starts_with(b"encrcdsa"),
         "vmdk" => {
             // Support both flat/raw VMDK extents and valid monolithic/streamOptimized
             // KDMV sparse VMDKs (read directly in pure Rust via `VmdkSparseImage`).
@@ -159,6 +168,12 @@ pub(crate) fn looks_like_wrapped_disk_header(extension: &str, prefix: &[u8], siz
                 && (&prefix[1024..1026] == b"H+" || &prefix[1024..1026] == b"HX");
             let has_fat = prefix.len() >= 90
                 && (&prefix[54..57] == b"FAT" || &prefix[82..87] == b"FAT32");
+            let has_xfs = prefix.starts_with(b"XFSB");
+            let has_squashfs = prefix.starts_with(b"hsqs");
+            let has_qcow2 = prefix.starts_with(b"QFI\xfb");
+            let has_vhdx = prefix.starts_with(b"vhdxfile");
+            let has_vdi = prefix.len() >= 0x44
+                && u32::from_le_bytes(prefix[0x40..0x44].try_into().unwrap()) == 0xBEDA_107F;
             has_boot_sig
                 || has_gpt
                 || has_ntfs
@@ -167,6 +182,11 @@ pub(crate) fn looks_like_wrapped_disk_header(extension: &str, prefix: &[u8], siz
                 || has_apfs
                 || has_hfs
                 || has_fat
+                || has_xfs
+                || has_squashfs
+                || has_qcow2
+                || has_vhdx
+                || has_vdi
                 || (size >= 64 * 1024 && size % 512 == 0)
         }
         value if crate::image::is_raw_segment_extension(value) => size >= 512,

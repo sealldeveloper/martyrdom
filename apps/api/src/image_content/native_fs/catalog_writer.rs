@@ -25,6 +25,8 @@ pub(crate) const FS_TYPE_ISO9660: i64 = 0x0800;
 pub(crate) const FS_TYPE_EXT4: i64 = 0x2000;
 pub(crate) const FS_TYPE_BTRFS: i64 = 0x4000;
 pub(crate) const FS_TYPE_APFS: i64 = 0x8000;
+pub(crate) const FS_TYPE_XFS: i64 = 0x8100;
+pub(crate) const FS_TYPE_SQUASHFS: i64 = 0x8200;
 
 /// TSK `tsk_files.type` constants.
 pub(crate) const FILE_DB_TYPE_FS: i64 = 0;

@@ -25,7 +25,7 @@ pub fn inspect(path: &Path, cancelled: &AtomicBool) -> io::Result<Value> {
     let mut a =
         json!({"format":"raw", "platform":"unknown", "architecture":"unknown", "size_bytes":size});
     if h.starts_with(b"PAGEDUMP") || h.starts_with(b"PAGEDU64") {
-        crash(&h[..len], &mut a);
+        crash(&mut file, size, &h[..len], &mut a)?;
     } else if h.starts_with(b"MDMP") {
         a["format"] = json!("minidump");
         a["endianness"] = json!("little");
@@ -33,13 +33,16 @@ pub fn inspect(path: &Path, cancelled: &AtomicBool) -> io::Result<Value> {
             minidump(&mut file, size, &h, &mut a)?;
         }
     } else if h.starts_with(b"\x7fELF") {
-        elf(&h[..len], &mut a);
+        elf(&mut file, size, &h[..len], &mut a)?;
     } else {
         container(&mut file, size, &h[..len], &mut a)?;
         if a["format"] == "raw" && size >= 4096 {
             kuser_shared_data(&mut file, &mut a)?;
             if a["format"] == "raw" {
                 windows_kernel_raw(&mut file, size, &mut a)?;
+            }
+            if a["format"] == "raw" {
+                unix_kernel_banner_raw(&mut file, size, &mut a)?;
             }
         }
     }
@@ -116,6 +119,8 @@ fn container(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<
             let v = le32(h, 4);
             a["container_version"] = json!(if little { v } else { v.swap_bytes() });
         }
+        parse_lime_ranges(file, size, little, a)?;
+        unix_kernel_banner_raw(file, size, a)?;
         "lime"
     } else if h.len() >= 4
         && matches!(
@@ -157,6 +162,132 @@ fn container(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<
 
 fn le32(b: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(b[offset..offset + 4].try_into().unwrap())
+}
+
+fn le64(b: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes(b[offset..offset + 8].try_into().unwrap())
+}
+
+fn parse_lime_ranges(file: &mut File, size: u64, little: bool, a: &mut Value) -> io::Result<()> {
+    let mut off = 0u64;
+    let mut count = 0u64;
+    let mut total_bytes = 0u64;
+    let mut min_addr = u64::MAX;
+    let mut max_addr = 0u64;
+    let mut hdr = [0u8; 32];
+    let magic = if little { b"EMiL" } else { b"LiME" };
+    while off + 32 <= size && count < 256 {
+        file.seek(SeekFrom::Start(off))?;
+        if file.read_exact(&mut hdr).is_err() || &hdr[0..4] != magic {
+            break;
+        }
+        let saddr = if little {
+            le64(&hdr, 8)
+        } else {
+            u64::from_be_bytes(hdr[8..16].try_into().unwrap())
+        };
+        let eaddr = if little {
+            le64(&hdr, 16)
+        } else {
+            u64::from_be_bytes(hdr[16..24].try_into().unwrap())
+        };
+        if eaddr < saddr {
+            break;
+        }
+        let rlen = match eaddr.checked_sub(saddr).and_then(|d| d.checked_add(1)) {
+            Some(v) if v > 0 && off.saturating_add(32).saturating_add(v) <= size => v,
+            _ => break,
+        };
+        count += 1;
+        total_bytes = total_bytes.saturating_add(rlen);
+        min_addr = min_addr.min(saddr);
+        max_addr = max_addr.max(eaddr);
+        off = off.saturating_add(32).saturating_add(rlen);
+    }
+    if count > 0 {
+        a["lime_range_count"] = json!(count);
+        a["physical_bytes"] = json!(total_bytes);
+        a["min_physical_address"] = json!(format!("{min_addr:#x}"));
+        a["max_physical_address"] = json!(format!("{max_addr:#x}"));
+    }
+    Ok(())
+}
+
+fn unix_kernel_banner_raw(file: &mut File, size: u64, a: &mut Value) -> io::Result<()> {
+    if size < 4096 {
+        return Ok(());
+    }
+    // Sample first 24 MiB + 16 evenly spaced 2 MiB windows across the dump to find kernel banners fast.
+    let block = 2 * 1024 * 1024usize;
+    let mut offsets: Vec<u64> = (0..size.min(24 * 1024 * 1024))
+        .step_by(block)
+        .collect();
+    if size > 24 * 1024 * 1024 {
+        let rest = size - 24 * 1024 * 1024;
+        let samples = 16u64;
+        for i in 0..samples {
+            let off = 24 * 1024 * 1024 + (rest.saturating_sub(block as u64) * i) / (samples - 1).max(1);
+            offsets.push(off);
+        }
+    }
+    let mut buf = vec![0u8; block];
+    for off in offsets {
+        let n = (size - off).min(block as u64) as usize;
+        if n < 32 {
+            continue;
+        }
+        file.seek(SeekFrom::Start(off))?;
+        if file.read_exact(&mut buf[..n]).is_err() {
+            continue;
+        }
+        let slice = &buf[..n];
+        for (needle, platform) in [
+            (&b"Linux version "[..], "linux"),
+            (&b"Darwin Kernel Version "[..], "mac"),
+        ] {
+            let mut pos = 0usize;
+            while pos + needle.len() + 8 <= slice.len() {
+                let Some(rel) = slice[pos..]
+                    .windows(needle.len())
+                    .position(|w| w == needle)
+                else {
+                    break;
+                };
+                let idx = pos + rel;
+                let rest = &slice[idx..slice.len().min(idx + 200)];
+                let end = rest
+                    .iter()
+                    .position(|&b| b == 0 || b == b'\n' || b == b'\r' || !(0x20..=0x7e).contains(&b))
+                    .unwrap_or(rest.len());
+                if end > needle.len() + 4 {
+                    let banner = String::from_utf8_lossy(&rest[..end]).trim().to_owned();
+                    let ver_tail = &banner[needle.len()..];
+                    if ver_tail.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                        && ver_tail.contains('.')
+                    {
+                        a["platform"] = json!(platform);
+                        a["system_version"] = json!(banner);
+                        if a["architecture"] == "unknown" {
+                            let low = banner.to_ascii_lowercase();
+                            if low.contains("x86_64") || low.contains("amd64") {
+                                a["architecture"] = json!("x86_64");
+                                a["bits"] = json!(64);
+                            } else if low.contains("aarch64") || low.contains("arm64") {
+                                a["architecture"] = json!("arm64");
+                                a["bits"] = json!(64);
+                            } else if low.contains("i686") || low.contains("i386") {
+                                a["architecture"] = json!("x86");
+                                a["bits"] = json!(32);
+                            }
+                        }
+                        return Ok(());
+                    }
+                }
+                pos = idx + needle.len();
+            }
+        }
+    }
+    Ok(())
 }
 
 fn kuser_shared_data(file: &mut File, a: &mut Value) -> io::Result<()> {
@@ -237,68 +368,150 @@ fn kuser_shared_data(file: &mut File, a: &mut Value) -> io::Result<()> {
 }
 
 fn windows_kernel_raw(file: &mut File, size: u64, a: &mut Value) -> io::Result<()> {
-    let scan_len = size.min(16 * 1024 * 1024) as usize;
-    if scan_len < 4096 {
+    if size < 4096 {
         return Ok(());
     }
-    file.seek(SeekFrom::Start(0))?;
-    let mut buf = vec![0u8; scan_len];
-    file.read_exact(&mut buf)?;
+    const WIN_KERNELS: &[&str] = &["ntkrpamp.pdb", "ntkrnlpa.pdb", "ntkrnlmp.pdb", "ntoskrnl.pdb"];
+    const WIN_DRIVERS: &[&str] = &[
+        "fltmgr.pdb",
+        "win32k.pdb",
+        "win32kfull.pdb",
+        "win32kbase.pdb",
+        "ndis.pdb",
+        "ntfs.pdb",
+        "tcpip.pdb",
+        "ntdll.pdb",
+        "dxgkrnl.pdb",
+        "storport.pdb",
+    ];
 
+    let block = 2 * 1024 * 1024usize;
+    let mut offsets: Vec<u64> = (0..size.min(16 * 1024 * 1024)).step_by(block).collect();
+    if size > 16 * 1024 * 1024 {
+        let rest = size - 16 * 1024 * 1024;
+        let samples = 24u64;
+        for i in 0..samples {
+            let off = 16 * 1024 * 1024 + (rest.saturating_sub(block as u64) * i) / (samples - 1).max(1);
+            offsets.push(off);
+        }
+    }
+
+    let mut buf = vec![0u8; block];
     let mut pdb_name: Option<String> = None;
+    let mut driver_mask: u32 = 0;
+    let mut generic_pdbs: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut has_kdbg = false;
     let mut arch: Option<&'static str> = None;
     let mut ts: Option<u32> = None;
 
-    for i in 0..scan_len.saturating_sub(40) {
-        if !has_kdbg && &buf[i..i + 4] == b"KDBG" && i >= 8 {
-            let ksize = le32(&buf, i + 4);
-            if (0x200..=0x600).contains(&ksize) {
-                has_kdbg = true;
-            }
+    for off in offsets {
+        let n = (size - off).min(block as u64) as usize;
+        if n < 4096 {
+            continue;
         }
-        if pdb_name.is_none() && &buf[i..i + 4] == b"RSDS" {
-            let tail = &buf[i + 24..(i + 44).min(scan_len)];
-            for known in ["ntkrpamp.pdb", "ntkrnlpa.pdb", "ntkrnlmp.pdb", "ntoskrnl.pdb"] {
-                if tail.len() >= known.len()
-                    && tail[..known.len()].eq_ignore_ascii_case(known.as_bytes())
-                {
-                    pdb_name = Some(known.to_owned());
-                    break;
+        file.seek(SeekFrom::Start(off))?;
+        if file.read_exact(&mut buf[..n]).is_err() {
+            continue;
+        }
+        let slice = &buf[..n];
+
+        let mut i = 0usize;
+        while i + 40 <= n {
+            if !has_kdbg && &slice[i..i + 4] == b"KDBG" && i >= 8 {
+                let ksize = le32(slice, i + 4);
+                if (0x200..=0x600).contains(&ksize) {
+                    has_kdbg = true;
                 }
             }
+            if &slice[i..i + 4] == b"RSDS" {
+                let tail = &slice[i + 24..(i + 128).min(n)];
+                if pdb_name.is_none() {
+                    for known in WIN_KERNELS {
+                        if tail.len() >= known.len()
+                            && tail[..known.len()].eq_ignore_ascii_case(known.as_bytes())
+                        {
+                            pdb_name = Some((*known).to_owned());
+                            break;
+                        }
+                    }
+                }
+                for (didx, drv) in WIN_DRIVERS.iter().enumerate() {
+                    if tail.len() >= drv.len()
+                        && tail[..drv.len()].eq_ignore_ascii_case(drv.as_bytes())
+                    {
+                        driver_mask |= 1 << didx;
+                    }
+                }
+                if generic_pdbs.len() < 8
+                    && let Some(nul) = tail.iter().position(|&b| b == 0)
+                    && (5..=96).contains(&nul)
+                    && tail[..nul].iter().all(|&b| (0x20..0x7f).contains(&b))
+                {
+                    let cand = String::from_utf8_lossy(&tail[..nul]);
+                    if cand.to_ascii_lowercase().ends_with(".pdb") {
+                        generic_pdbs.insert(cand.to_ascii_lowercase());
+                    }
+                }
+            }
+            i += 1;
         }
-        if has_kdbg && pdb_name.is_some() {
+
+        if arch != Some("x86_64") && arch != Some("arm64") {
+            let mut p = 0usize;
+            while p + 4096 <= n {
+                if slice[p] == b'M' && slice[p + 1] == b'Z' {
+                    let pe_off = le32(slice, p + 0x3c) as usize;
+                    if (0x40..0x400).contains(&pe_off)
+                        && p + pe_off + 16 <= n
+                        && &slice[p + pe_off..p + pe_off + 4] == b"PE\0\0"
+                    {
+                        let mach = u16::from_le_bytes([slice[p + pe_off + 4], slice[p + pe_off + 5]]);
+                        let t = le32(slice, p + pe_off + 8);
+                        match mach {
+                            0x8664 => {
+                                arch = Some("x86_64");
+                                if t > 0x4000_0000 {
+                                    ts = Some(t);
+                                }
+                                break;
+                            }
+                            0xaa64 => {
+                                arch = Some("arm64");
+                                if t > 0x4000_0000 {
+                                    ts = Some(t);
+                                }
+                                break;
+                            }
+                            0x014c if arch.is_none() => {
+                                arch = Some("x86");
+                                if ts.is_none() && t > 0x4000_0000 {
+                                    ts = Some(t);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                p += 4096;
+            }
+        }
+
+        if (pdb_name.is_some()
+            || has_kdbg
+            || driver_mask.count_ones() >= 2
+            || (generic_pdbs.len() >= 3 && arch.is_some()))
+            && matches!(arch, Some("x86_64" | "arm64"))
+        {
             break;
         }
     }
 
-    if !has_kdbg && pdb_name.is_none() {
+    if !has_kdbg
+        && pdb_name.is_none()
+        && driver_mask.count_ones() < 2
+        && !(generic_pdbs.len() >= 3 && arch.is_some())
+    {
         return Ok(());
-    }
-
-    let mut p = 0usize;
-    while p + 4096 <= scan_len.min(8 * 1024 * 1024) {
-        if buf[p] == b'M' && buf[p + 1] == b'Z' {
-            let off = le32(&buf, p + 0x3c) as usize;
-            if (0x40..0x400).contains(&off) && p + off + 16 <= scan_len && &buf[p + off..p + off + 4] == b"PE\0\0" {
-                let mach = u16::from_le_bytes([buf[p + off + 4], buf[p + off + 5]]);
-                arch = match mach {
-                    0x8664 => Some("x86_64"),
-                    0x014c => Some("x86"),
-                    0xaa64 => Some("arm64"),
-                    _ => None,
-                };
-                let t = le32(&buf, p + off + 8);
-                if t > 0x4000_0000 {
-                    ts = Some(t);
-                }
-                if arch.is_some() {
-                    break;
-                }
-            }
-        }
-        p += 4096;
     }
 
     a["format"] = json!("windows-kernel-raw");
@@ -322,35 +535,159 @@ fn windows_kernel_raw(file: &mut File, size: u64, a: &mut Value) -> io::Result<(
     };
     let sys_ver = match &pdb_name {
         Some(pdb) => format!("Windows kernel ({pdb}, profile {profile})"),
-        None => format!("Windows kernel (KDBG, profile {profile})"),
+        None if has_kdbg => format!("Windows kernel (KDBG, profile {profile})"),
+        None if driver_mask.count_ones() >= 2 => {
+            format!("Windows kernel ({} driver PDBs, profile {profile})", driver_mask.count_ones())
+        }
+        None => format!("Windows memory ({} PE/PDB modules, profile {profile})", generic_pdbs.len()),
     };
     a["system_version"] = json!(sys_ver);
     Ok(())
 }
 
-fn crash(h: &[u8], a: &mut Value) {
+fn bugcheck_name(code: u32) -> Option<&'static str> {
+    Some(match code {
+        0x0000_000a => "IRQL_NOT_LESS_OR_EQUAL",
+        0x0000_001a => "MEMORY_MANAGEMENT",
+        0x0000_001e => "KMODE_EXCEPTION_NOT_HANDLED",
+        0x0000_0024 => "NTFS_FILE_SYSTEM",
+        0x0000_003b => "SYSTEM_SERVICE_EXCEPTION",
+        0x0000_0050 => "PAGE_FAULT_IN_NONPAGED_AREA",
+        0x0000_007e => "SYSTEM_THREAD_EXCEPTION_NOT_HANDLED",
+        0x0000_007f => "UNEXPECTED_KERNEL_MODE_TRAP",
+        0x0000_009f => "DRIVER_POWER_STATE_FAILURE",
+        0x0000_00d1 => "DRIVER_IRQL_NOT_LESS_OR_EQUAL",
+        0x0000_00ef => "CRITICAL_PROCESS_DIED",
+        0x0000_00f4 => "CRITICAL_OBJECT_TERMINATION",
+        0x0000_0109 => "CRITICAL_STRUCTURE_CORRUPTION",
+        0x0000_0116 => "VIDEO_TDR_FAILURE",
+        0x0000_0133 => "DPC_WATCHDOG_VIOLATION",
+        0x0000_0139 => "KERNEL_SECURITY_CHECK_FAILURE",
+        0x0000_0154 => "UNEXPECTED_STORE_EXCEPTION",
+        0xdead_dead => "MANUALLY_INITIATED_CRASH1",
+        0x0000_00e2 => "MANUALLY_INITIATED_CRASH",
+        _ => return None,
+    })
+}
+
+fn crash(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
     let wide = h.starts_with(b"PAGEDU64");
     a["format"] = json!("windows-crash");
     a["platform"] = json!("windows");
     a["bits"] = json!(if wide { 64 } else { 32 });
     a["endianness"] = json!("little");
+    let hdr_len = size.min(if wide { 8192 } else { 4096 }) as usize;
+    let mut full = vec![0u8; hdr_len];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut full)?;
+
     // MachineImageType follows four pointer-sized fields in DUMP_HEADER.
     let machine = if wide { 48 } else { 32 };
-    if h.len() < machine + 12 {
-        return;
+    if full.len() < machine + 12 {
+        return Ok(());
     }
-    a["version_major"] = json!(le32(h, 8));
-    a["version_minor"] = json!(le32(h, 12));
-    a["architecture"] = json!(match le32(h, machine) {
+    let maj = le32(&full, 8);
+    let min_build = le32(&full, 12);
+    a["version_major"] = json!(maj);
+    a["version_minor"] = json!(min_build);
+    let arch = match le32(&full, machine) {
         0x014c => "x86",
         0x8664 => "x86_64",
         0xaa64 => "arm64",
         0x1c0 | 0x1c4 => "arm",
         0x200 => "ia64",
         _ => "unknown",
-    });
-    a["processor_count"] = json!(le32(h, machine + 4));
-    a["bugcheck_code"] = json!(le32(h, machine + 8));
+    };
+    a["architecture"] = json!(arch);
+    let ncpu = le32(&full, machine + 4);
+    if ncpu <= 4096 {
+        a["processor_count"] = json!(ncpu);
+    }
+    let bc = le32(&full, machine + 8);
+    a["bugcheck_code"] = json!(bc);
+    a["bugcheck_hex"] = json!(format!("{bc:#x}"));
+    if let Some(name) = bugcheck_name(bc) {
+        a["bugcheck_name"] = json!(name);
+    }
+
+    const PAGE_SENTINEL32: u32 = 0x4547_4150; // "PAGE"
+    const PAGE_SENTINEL64: u64 = 0x4547_4150_4547_4150; // "PAGEPAGE"
+
+    if wide {
+        let dtb = le64(&full, 16);
+        let psmod = le64(&full, 32);
+        let psproc = le64(&full, 40);
+        if dtb != 0 && dtb != PAGE_SENTINEL64 && (dtb & 0xfff) == 0 {
+            a["directory_table_base"] = json!(format!("{dtb:#x}"));
+        }
+        if psmod >= 0xffff_8000_0000_0000 && psmod != PAGE_SENTINEL64 {
+            a["ps_loaded_module_list"] = json!(format!("{psmod:#x}"));
+        }
+        if psproc >= 0xffff_8000_0000_0000 && psproc != PAGE_SENTINEL64 {
+            a["ps_active_process_head"] = json!(format!("{psproc:#x}"));
+        }
+        if full.len() >= 112 {
+            let kdbg = le64(&full, 104);
+            if kdbg >= 0xffff_8000_0000_0000 && kdbg != PAGE_SENTINEL64 {
+                a["kd_debugger_data_block"] = json!(format!("{kdbg:#x}"));
+            }
+        }
+        if full.len() >= 96 {
+            let params: Vec<String> = (0..4)
+                .map(|i| le64(&full, 64 + i * 8))
+                .filter(|&v| v != PAGE_SENTINEL64)
+                .map(|v| format!("{v:#x}"))
+                .collect();
+            if !params.is_empty() {
+                a["bugcheck_parameters"] = json!(params);
+            }
+        }
+        if full.len() >= 0xf9c {
+            let dt = le32(&full, 0xf98);
+            if dt != PAGE_SENTINEL32 && dt <= 10 {
+                a["dump_type"] = json!(match dt {
+                    1 => "full",
+                    2 => "kernel-summary",
+                    3 => "header-only",
+                    4 => "triage-minidump",
+                    5 => "bitmap",
+                    6 => "active-memory",
+                    _ => "other",
+                });
+            }
+        }
+        if full.len() >= 0xfa8 {
+            let filetime = le64(&full, 0xfa0);
+            const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+            if filetime != PAGE_SENTINEL64 && filetime > EPOCH_DIFF_100NS {
+                let unix_secs = (filetime - EPOCH_DIFF_100NS) / 10_000_000;
+                if (946_684_800..=4_102_444_800).contains(&unix_secs) {
+                    a["timestamp_unix"] = json!(unix_secs);
+                }
+            }
+        }
+    } else if full.len() >= 32 {
+        let dtb = le32(&full, 16);
+        if dtb != 0 && dtb != PAGE_SENTINEL32 && (dtb & 0xfff) == 0 {
+            a["directory_table_base"] = json!(format!("{dtb:#x}"));
+        }
+    }
+
+    if (2600..=100_000).contains(&min_build) {
+        a["build_number"] = json!(min_build);
+        let os_label = match min_build {
+            22000.. => "Windows 11",
+            10240..=21999 => "Windows 10",
+            9600 => "Windows 8.1",
+            9200 => "Windows 8",
+            7600..=7601 => "Windows 7",
+            6000..=6003 => "Windows Vista",
+            2600 => "Windows XP",
+            _ => "Windows",
+        };
+        a["system_version"] = json!(format!("{os_label} build {min_build} ({arch})"));
+    }
+    Ok(())
 }
 
 fn minidump(file: &mut File, size: u64, h: &[u8; 64], a: &mut Value) -> io::Result<()> {
@@ -366,72 +703,115 @@ fn minidump(file: &mut File, size: u64, h: &[u8; 64], a: &mut Value) -> io::Resu
         return Ok(());
     }
     file.seek(SeekFrom::Start(directory))?;
+    let mut dirs = Vec::with_capacity(count.min(128) as usize);
     for _ in 0..count.min(128) {
         let mut entry = [0; 12];
         file.read_exact(&mut entry)?;
-        if le32(&entry, 0) != 7 {
-            continue;
-        } // SystemInfoStream only
-        let length = le32(&entry, 4) as u64;
-        let rva = le32(&entry, 8) as u64;
-        if length < 24 || rva < 32 || rva + length > size {
-            continue;
+        dirs.push((le32(&entry, 0), le32(&entry, 4) as u64, le32(&entry, 8) as u64));
+    }
+    let mut has_breakpad_linux = false;
+    for &(st, length, rva) in &dirs {
+        match st {
+            7 if length >= 24 && rva >= 32 && rva + length <= size => {
+                let mut info = [0; 24];
+                file.seek(SeekFrom::Start(rva))?;
+                file.read_exact(&mut info)?;
+                a["architecture"] = json!(match u16::from_le_bytes([info[0], info[1]]) {
+                    0 => "x86",
+                    5 => "arm",
+                    6 => "ia64",
+                    9 => "x86_64",
+                    12 | 0x8003 => "arm64",
+                    _ => "unknown",
+                });
+                a["processor_count"] = json!(info[6]);
+                a["version_major"] = json!(le32(&info, 8));
+                a["version_minor"] = json!(le32(&info, 12));
+                a["build_number"] = json!(le32(&info, 16));
+                a["platform"] = json!(match le32(&info, 20) {
+                    1..=3 => "windows",
+                    0x8101 => "macos",
+                    0x8102 => "ios",
+                    0x8201 => "linux",
+                    0x8203 => "android",
+                    _ => "unknown",
+                });
+            }
+            3 if length >= 4 && rva >= 32 && rva + 4 <= size => {
+                let mut c = [0u8; 4];
+                file.seek(SeekFrom::Start(rva))?;
+                file.read_exact(&mut c)?;
+                a["thread_count"] = json!(le32(&c, 0));
+            }
+            4 if length >= 4 && rva >= 32 && rva + 4 <= size => {
+                let mut c = [0u8; 4];
+                file.seek(SeekFrom::Start(rva))?;
+                file.read_exact(&mut c)?;
+                a["module_count"] = json!(le32(&c, 0));
+            }
+            6 if length >= 48 && rva >= 32 && rva + 48 <= size => {
+                let mut ex = [0u8; 48];
+                file.seek(SeekFrom::Start(rva))?;
+                file.read_exact(&mut ex)?;
+                let code = le32(&ex, 8);
+                a["exception_code"] = json!(format!("{code:#x}"));
+                a["exception_thread_id"] = json!(le32(&ex, 0));
+            }
+            0x4767_0005 if length > 0 && length <= 4096 && rva >= 32 && rva + length <= size => {
+                has_breakpad_linux = true;
+                let mut raw = vec![0u8; length as usize];
+                file.seek(SeekFrom::Start(rva))?;
+                file.read_exact(&mut raw)?;
+                let text = String::from_utf8_lossy(&raw);
+                for line in text.lines() {
+                    if let Some(desc) = line.strip_prefix("DISTRIB_DESCRIPTION=") {
+                        a["system_version"] = json!(desc.trim().trim_matches('"'));
+                        break;
+                    }
+                }
+            }
+            0x4767_0003..=0x4767_000a => {
+                has_breakpad_linux = true;
+            }
+            _ => {}
         }
-        let mut info = [0; 24];
-        file.seek(SeekFrom::Start(rva))?;
-        file.read_exact(&mut info)?;
-        a["architecture"] = json!(match u16::from_le_bytes([info[0], info[1]]) {
-            0 => "x86",
-            5 => "arm",
-            6 => "ia64",
-            9 => "x86_64",
-            12 | 0x8003 => "arm64",
-            _ => "unknown",
-        });
-        a["processor_count"] = json!(info[6]);
-        a["version_major"] = json!(le32(&info, 8));
-        a["version_minor"] = json!(le32(&info, 12));
-        a["build_number"] = json!(le32(&info, 16));
-        a["platform"] = json!(match le32(&info, 20) {
-            1..=3 => "windows",
-            0x8101 => "macos",
-            0x8102 => "ios",
-            0x8201 => "linux",
-            0x8203 => "android",
-            _ => "unknown",
-        });
-        break;
+    }
+    if has_breakpad_linux {
+        a["breakpad_linux"] = json!(true);
+        if a["platform"] == "unknown" {
+            a["platform"] = json!("linux");
+        }
     }
     Ok(())
 }
 
-fn elf(h: &[u8], a: &mut Value) {
+fn elf(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
     a["format"] = json!("elf");
     if h.len() < 20 || !matches!(h[4], 1 | 2) || !matches!(h[5], 1 | 2) {
-        return;
+        return Ok(());
     }
+    let class64 = h[4] == 2;
     let little = h[5] == 1;
-    let word = |i: usize| {
-        let pair = [h[i], h[i + 1]];
-        if little {
-            u16::from_le_bytes(pair)
-        } else {
-            u16::from_be_bytes(pair)
-        }
+    let word = |b: &[u8], i: usize| {
+        let pair = [b[i], b[i + 1]];
+        if little { u16::from_le_bytes(pair) } else { u16::from_be_bytes(pair) }
     };
-    if word(16) == 4 {
+    let u32_at = |b: &[u8], i: usize| {
+        let q = [b[i], b[i + 1], b[i + 2], b[i + 3]];
+        if little { u32::from_le_bytes(q) } else { u32::from_be_bytes(q) }
+    };
+    let u64_at = |b: &[u8], i: usize| {
+        let q: [u8; 8] = b[i..i + 8].try_into().unwrap();
+        if little { u64::from_le_bytes(q) } else { u64::from_be_bytes(q) }
+    };
+    let e_type = word(h, 16);
+    if e_type == 4 {
         a["format"] = json!("elf-core");
     }
-    a["elf_type"] = json!(word(16));
-    a["elf_machine"] = json!(word(18));
+    a["elf_type"] = json!(e_type);
+    a["elf_machine"] = json!(word(h, 18));
     a["elf_osabi"] = json!(h[7]);
-    if h.len() >= (if h[4] == 1 { 52 } else { 64 }) {
-        let phnum = word(if h[4] == 1 { 44 } else { 56 });
-        if phnum != 0xffff {
-            a["program_header_count"] = json!(phnum);
-        }
-    }
-    a["bits"] = json!(if h[4] == 1 { 32 } else { 64 });
+    a["bits"] = json!(if class64 { 64 } else { 32 });
     a["endianness"] = json!(if little { "little" } else { "big" });
     a["platform"] = json!(match h[7] {
         3 => "linux",
@@ -439,7 +819,7 @@ fn elf(h: &[u8], a: &mut Value) {
         12 => "openbsd",
         _ => "unknown",
     });
-    a["architecture"] = json!(match word(18) {
+    a["architecture"] = json!(match word(h, 18) {
         3 => "x86",
         62 => "x86_64",
         40 => "arm",
@@ -448,4 +828,126 @@ fn elf(h: &[u8], a: &mut Value) {
         243 => "riscv",
         _ => "unknown",
     });
+
+    let min_hdr = if class64 { 64 } else { 52 };
+    if h.len() < min_hdr {
+        return Ok(());
+    }
+    let (phoff, phentsize, phnum) = if class64 {
+        (u64_at(h, 32), word(h, 54) as u64, word(h, 56) as u64)
+    } else {
+        (u32_at(h, 28) as u64, word(h, 42) as u64, word(h, 44) as u64)
+    };
+    if phnum != 0xffff {
+        a["program_header_count"] = json!(phnum);
+    }
+    if phoff == 0 || phnum == 0 || phnum == 0xffff || phentsize < (if class64 { 56 } else { 32 }) {
+        return Ok(());
+    }
+    let capped_phnum = phnum.min(4096);
+    if phoff.saturating_add(capped_phnum.saturating_mul(phentsize)) > size {
+        return Ok(());
+    }
+    let mut pt_load_count = 0u64;
+    let mut pt_load_bytes = 0u64;
+    let mut note_spans: Vec<(u64, u64)> = Vec::new();
+    let mut phbuf = vec![0u8; phentsize as usize];
+    for i in 0..capped_phnum {
+        file.seek(SeekFrom::Start(phoff + i * phentsize))?;
+        file.read_exact(&mut phbuf)?;
+        let p_type = u32_at(&phbuf, 0);
+        let (p_offset, p_filesz, p_memsz) = if class64 {
+            (u64_at(&phbuf, 8), u64_at(&phbuf, 32), u64_at(&phbuf, 40))
+        } else {
+            (
+                u32_at(&phbuf, 4) as u64,
+                u32_at(&phbuf, 16) as u64,
+                u32_at(&phbuf, 20) as u64,
+            )
+        };
+        if p_type == 1 {
+            pt_load_count += 1;
+            pt_load_bytes = pt_load_bytes.saturating_add(p_memsz.max(p_filesz));
+        } else if p_type == 4 && p_filesz > 0 && p_filesz <= 4 * 1024 * 1024 && p_offset + p_filesz <= size {
+            note_spans.push((p_offset, p_filesz));
+        }
+    }
+    if pt_load_count > 0 {
+        a["load_segment_count"] = json!(pt_load_count);
+        a["mapped_bytes"] = json!(pt_load_bytes);
+    }
+    for (noff, nlen) in note_spans.into_iter().take(4) {
+        let mut ndata = vec![0u8; nlen as usize];
+        file.seek(SeekFrom::Start(noff))?;
+        file.read_exact(&mut ndata)?;
+        let mut pos = 0usize;
+        while pos + 12 <= ndata.len() {
+            let namesz = u32_at(&ndata, pos) as usize;
+            let descsz = u32_at(&ndata, pos + 4) as usize;
+            let ntype = u32_at(&ndata, pos + 8);
+            pos += 12;
+            let name_aligned = (namesz + 3) & !3;
+            let desc_aligned = (descsz + 3) & !3;
+            if pos + name_aligned > ndata.len() {
+                break;
+            }
+            let nname = &ndata[pos..pos + namesz];
+            let nname_str = nname.split(|&b| b == 0).next().unwrap_or(&[]);
+            pos += name_aligned;
+            if pos + descsz > ndata.len() {
+                break;
+            }
+            let desc = &ndata[pos..pos + descsz];
+            pos = pos.saturating_add(desc_aligned);
+            if nname_str == b"LINUX" {
+                a["platform"] = json!("linux");
+            }
+            // NT_PRPSINFO (3)
+            if ntype == 3 {
+                let (pid_off, ppid_off, fname_off, psargs_off) = if class64 {
+                    (24usize, 28usize, 40usize, 56usize)
+                } else {
+                    (12usize, 16usize, 28usize, 44usize)
+                };
+                if desc.len() >= psargs_off + 80 {
+                    let pid = u32_at(desc, pid_off);
+                    let ppid = u32_at(desc, ppid_off);
+                    let fname = String::from_utf8_lossy(
+                        desc[fname_off..fname_off + 16].split(|&b| b == 0).next().unwrap_or(&[]),
+                    )
+                    .trim()
+                    .to_owned();
+                    let psargs = String::from_utf8_lossy(
+                        desc[psargs_off..psargs_off + 80].split(|&b| b == 0).next().unwrap_or(&[]),
+                    )
+                    .trim()
+                    .to_owned();
+                    if !fname.is_empty() {
+                        a["process_name"] = json!(fname);
+                        a["pid"] = json!(pid);
+                        a["ppid"] = json!(ppid);
+                    }
+                    if !psargs.is_empty() {
+                        a["command_line"] = json!(psargs);
+                    }
+                }
+            } else if ntype == 0x4649_4c45 && desc.len() >= (if class64 { 16 } else { 8 }) {
+                // NT_FILE
+                let fcount = if class64 {
+                    u64_at(desc, 0)
+                } else {
+                    u32_at(desc, 0) as u64
+                };
+                a["mapped_file_count"] = json!(fcount);
+                if a["platform"] == "unknown"
+                    && (desc.windows(5).any(|w| w == b"/lib/")
+                        || desc.windows(7).any(|w| w == b"/lib64/")
+                        || desc.windows(9).any(|w| w == b"/usr/lib/"))
+                {
+                    a["platform"] = json!("linux");
+                }
+            }
+        }
+    }
+    Ok(())
 }

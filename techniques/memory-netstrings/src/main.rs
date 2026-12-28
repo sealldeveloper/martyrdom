@@ -64,6 +64,17 @@ fn commands(tx: mpsc::SyncSender<(Option<Command>, Arc<AtomicBool>)>) -> io::Res
     }
 }
 
+#[inline]
+fn is_all_zero(slice: &[u8]) -> bool {
+    let mut chunks = slice.chunks_exact(8);
+    for c in &mut chunks {
+        if u64::from_ne_bytes(c.try_into().unwrap()) != 0 {
+            return false;
+        }
+    }
+    chunks.remainder().iter().all(|&b| b == 0)
+}
+
 fn is_printable(b: u8) -> bool {
     (0x20..=0x7e).contains(&b)
 }
@@ -72,6 +83,12 @@ fn extract_network(raw: &str, lower: &str) -> Option<(&'static str, String)> {
     for (prefix, proto) in [
         ("rdp://", "RDP"),
         ("vnc://", "VNC"),
+        ("ssh://", "SSH"),
+        ("sftp://", "SFTP"),
+        ("smb://", "SMB"),
+        ("ftp://", "FTP"),
+        ("wss://", "WSS"),
+        ("ws://", "WS"),
         ("https://", "HTTPS"),
         ("http://", "HTTP"),
         ("termsrv/", "RDP"),
@@ -91,6 +108,10 @@ fn extract_network(raw: &str, lower: &str) -> Option<(&'static str, String)> {
                 && !host.starts_with("ocsp.digicert.com")
                 && !host.starts_with("ns.adobe.com")
                 && !host.starts_with("purl.org")
+                && !host.starts_with("www.gnu.org")
+                && !host.starts_with("gnu.org")
+                && !host.starts_with("bugs.")
+                && !host.starts_with("spdx.org")
             {
                 return Some((proto, token.chars().take(180).collect()));
             }
@@ -103,6 +124,14 @@ fn extract_network(raw: &str, lower: &str) -> Option<(&'static str, String)> {
             .unwrap_or("");
         if host.len() >= 4 {
             return Some(("RDP", host.chars().take(128).collect()));
+        }
+    }
+    for env_key in ["ssh_connection=", "ssh_client="] {
+        if let Some(pos) = lower.find(env_key) {
+            let val = raw[pos + env_key.len()..].trim();
+            if val.len() >= 7 && val.as_bytes()[0].is_ascii_digit() {
+                return Some(("SSH", val.chars().take(128).collect()));
+            }
         }
     }
     None
@@ -168,7 +197,40 @@ fn classify(
         && !lower.contains("default\\")
     {
         Some("user-path")
-    } else if (lower.contains(".exe ") || lower.contains("powershell") || lower.contains("cmd.exe"))
+    } else if (trimmed.starts_with("/home/")
+        || trimmed.starts_with("/root/")
+        || trimmed.starts_with("/var/www/")
+        || trimmed.starts_with("/etc/shadow")
+        || trimmed.starts_with("/etc/sudoers"))
+        && trimmed.len() <= 200
+    {
+        Some("unix-path")
+    } else if (lower.starts_with("aws_access_key_id=")
+        || lower.starts_with("aws_secret_access_key=")
+        || lower.starts_with("github_token=")
+        || lower.starts_with("api_key=")
+        || lower.starts_with("secret_key=")
+        || lower.starts_with("password=")
+        || lower.starts_with("passwd=")
+        || lower.starts_with("authorization: bearer ")
+        || trimmed.contains("BEGIN RSA PRIVATE KEY")
+        || trimmed.contains("BEGIN OPENSSH PRIVATE KEY")
+        || trimmed.contains("BEGIN PRIVATE KEY"))
+        && trimmed.len() <= 220
+    {
+        Some("credential-or-secret")
+    } else if (lower.contains(".exe ")
+        || lower.contains("powershell")
+        || lower.contains("cmd.exe")
+        || lower.starts_with("curl ")
+        || lower.starts_with("wget ")
+        || lower.starts_with("bash -")
+        || lower.starts_with("sh -c ")
+        || lower.starts_with("python3 -c ")
+        || lower.starts_with("sudo ")
+        || lower.starts_with("chmod +x ")
+        || lower.starts_with("nc ")
+        || lower.starts_with("ncat "))
         && trimmed.len() <= 200
     {
         Some("command-line")
@@ -218,35 +280,46 @@ fn scan_strings(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static
         let window_base = file_offset - carry as u64;
         let slice = &buf[..valid_len];
 
-        let mut i = 0usize;
-        while i < slice.len() && (net.len() < MAX_NETWORK || ind.len() < MAX_INDICATORS) {
-            if is_printable(slice[i]) {
-                let start = i;
-                while i < slice.len() && i - start < 240 && is_printable(slice[i]) {
+        let mut page_off = 0usize;
+        while page_off < slice.len() && (net.len() < MAX_NETWORK || ind.len() < MAX_INDICATORS) {
+            let page_end = (page_off + 4096).min(slice.len());
+            let page = &slice[page_off..page_end];
+            if is_all_zero(page) {
+                page_off = page_end;
+                continue;
+            }
+            let page_base = window_base + page_off as u64;
+            let mut i = 0usize;
+            while i < page.len() && (net.len() < MAX_NETWORK || ind.len() < MAX_INDICATORS) {
+                if is_printable(page[i]) {
+                    let start = i;
+                    while i < page.len() && i - start < 240 && is_printable(page[i]) {
+                        i += 1;
+                    }
+                    if i - start >= 8 && let Ok(s) = std::str::from_utf8(&page[start..i]) {
+                        classify(s, page_base + start as u64, "ascii", &mut seen_net, &mut net, &mut seen_ind, &mut ind);
+                    }
+                } else {
                     i += 1;
                 }
-                if i - start >= 8 && let Ok(s) = std::str::from_utf8(&slice[start..i]) {
-                    classify(s, window_base + start as u64, "ascii", &mut seen_net, &mut net, &mut seen_ind, &mut ind);
-                }
-            } else {
-                i += 1;
             }
-        }
-        let mut j = 0usize;
-        while j + 16 <= slice.len() && (net.len() < MAX_NETWORK || ind.len() < MAX_INDICATORS) {
-            if is_printable(slice[j]) && slice[j + 1] == 0 {
-                let start = j;
-                tmp.clear();
-                while j + 1 < slice.len() && tmp.len() < 240 && is_printable(slice[j]) && slice[j + 1] == 0 {
-                    tmp.push(slice[j] as char);
+            let mut j = 0usize;
+            while j + 16 <= page.len() && (net.len() < MAX_NETWORK || ind.len() < MAX_INDICATORS) {
+                if is_printable(page[j]) && page[j + 1] == 0 {
+                    let start = j;
+                    tmp.clear();
+                    while j + 1 < page.len() && tmp.len() < 240 && is_printable(page[j]) && page[j + 1] == 0 {
+                        tmp.push(page[j] as char);
+                        j += 2;
+                    }
+                    if tmp.len() >= 8 {
+                        classify(&tmp, page_base + start as u64, "utf16le", &mut seen_net, &mut net, &mut seen_ind, &mut ind);
+                    }
+                } else {
                     j += 2;
                 }
-                if tmp.len() >= 8 {
-                    classify(&tmp, window_base + start as u64, "utf16le", &mut seen_net, &mut net, &mut seen_ind, &mut ind);
-                }
-            } else {
-                j += 2;
             }
+            page_off = page_end;
         }
 
         file_offset += to_read as u64;

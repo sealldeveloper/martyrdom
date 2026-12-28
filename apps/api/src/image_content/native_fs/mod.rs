@@ -27,6 +27,8 @@ pub(crate) mod fat_fs;
 pub(crate) mod iso9660_fs;
 pub(crate) mod ntfs_catalog;
 pub(crate) mod partitions;
+pub(crate) mod squashfs_fs;
+pub(crate) mod xfs_fs;
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -42,6 +44,8 @@ use self::ext_fs::DirectExtVolume;
 use self::fat_fs::{DirectExfatVolume, DirectFatVolume};
 use self::iso9660_fs::DirectIsoVolume;
 use self::partitions::{VolumeSystemKind, discover_topology};
+use self::squashfs_fs::DirectSquashfsVolume;
+use self::xfs_fs::DirectXfsVolume;
 
 /// Polymorphic pure-Rust in-process filesystem volume reader cached inside
 /// `direct_image::OpenedImage` keyed by byte offset `fs_offset`.
@@ -53,6 +57,8 @@ pub(crate) enum DirectVolume {
     Iso(DirectIsoVolume),
     Btrfs(DirectBtrfsVolume),
     Apfs(DirectApfsVolume),
+    Xfs(DirectXfsVolume),
+    Squashfs(DirectSquashfsVolume),
 }
 
 impl DirectVolume {
@@ -90,6 +96,12 @@ impl DirectVolume {
         if let Some(apfs) = DirectApfsVolume::open(backend, fs_offset) {
             return Some(Self::Apfs(apfs));
         }
+        if let Some(xfs) = DirectXfsVolume::open(backend, fs_offset) {
+            return Some(Self::Xfs(xfs));
+        }
+        if let Some(sq) = DirectSquashfsVolume::open(backend, fs_offset) {
+            return Some(Self::Squashfs(sq));
+        }
         None
     }
 
@@ -102,6 +114,8 @@ impl DirectVolume {
             Self::Iso(_) => "ISO 9660",
             Self::Btrfs(_) => "BTRFS",
             Self::Apfs(_) => "APFS",
+            Self::Xfs(_) => "XFS",
+            Self::Squashfs(_) => "SquashFS",
         }
     }
 
@@ -147,6 +161,12 @@ impl DirectVolume {
             }
             Self::Apfs(apfs) => {
                 apfs.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
+            }
+            Self::Xfs(xfs) => {
+                xfs.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
+            }
+            Self::Squashfs(sq) => {
+                sq.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
             }
         }
     }
@@ -203,6 +223,8 @@ pub(crate) fn catalog_disk_image(
             DirectVolume::Iso(iso) => iso.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Btrfs(btrfs) => btrfs.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Apfs(apfs) => apfs.catalog_into(&backend, parent_obj_id, &mut builder),
+            DirectVolume::Xfs(xfs) => xfs.catalog_into(&backend, parent_obj_id, &mut builder),
+            DirectVolume::Squashfs(sq) => sq.catalog_into(&backend, parent_obj_id, &mut builder),
         };
         if added > 0 {
             total_entries += added;
@@ -248,6 +270,12 @@ pub(crate) fn catalog_disk_image(
                 }
                 DirectVolume::Apfs(apfs) => {
                     apfs.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
+                DirectVolume::Xfs(xfs) => {
+                    xfs.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
+                DirectVolume::Squashfs(sq) => {
+                    sq.catalog_into(&backend, builder.image_obj_id, &mut builder)
                 }
             };
             total_entries += added;

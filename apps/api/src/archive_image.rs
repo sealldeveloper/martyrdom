@@ -158,6 +158,75 @@ fn stripped_stream_filename(path: &Path) -> Option<String> {
     Some(stem)
 }
 
+/// Returns the inner filename when `path` is a single-stream compressed file
+/// (`.gz`, `.bz2`, `.xz`, `.zst`) and NOT a tar archive (`.tar.gz`, etc.).
+pub(crate) fn compressed_stream_inner_name(path: &Path) -> Option<String> {
+    match ArchiveKind::from_path(path)? {
+        ArchiveKind::Gzip | ArchiveKind::Bzip2 | ArchiveKind::Xz | ArchiveKind::Zstd => {
+            stripped_stream_filename(path)
+        }
+        _ => None,
+    }
+}
+
+/// Decompresses a single-stream compressed file (`.gz`, `.bz2`, `.xz`, `.zst`)
+/// into `dst` atomically via a sibling `.tmp` file, enforcing `max_bytes`.
+pub(crate) fn decompress_single_stream_to_file(
+    src: &Path,
+    dst: &Path,
+    max_bytes: u64,
+) -> AppResult<u64> {
+    let kind = ArchiveKind::from_path(src).filter(|k| {
+        matches!(
+            k,
+            ArchiveKind::Gzip | ArchiveKind::Bzip2 | ArchiveKind::Xz | ArchiveKind::Zstd
+        )
+    }).ok_or_else(|| AppError::BadRequest("unsupported compressed stream format".into()))?;
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = dst.with_extension("tmp");
+    let mut reader = spawn_decompressor(kind, src).map_err(AppError::BadRequest)?;
+    let mut out = fs::File::create(&tmp)?;
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut written = 0u64;
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(AppError::BadRequest(format!(
+                    "failed to decompress memory stream: {e}"
+                )));
+            }
+        };
+        written = written.saturating_add(n as u64);
+        if written > max_bytes {
+            let _ = fs::remove_file(&tmp);
+            return Err(AppError::BadRequest(format!(
+                "decompressed memory dump exceeds safety limit ({} GiB)",
+                max_bytes / (1024 * 1024 * 1024)
+            )));
+        }
+        if let Err(e) = out.write_all(&buf[..n]) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+    }
+    out.flush()?;
+    drop(out);
+    if written == 0 {
+        let _ = fs::remove_file(&tmp);
+        return Err(AppError::BadRequest(
+            "compressed memory dump stream is empty".into(),
+        ));
+    }
+    fs::rename(&tmp, dst)?;
+    Ok(written)
+}
+
 fn find_program(candidates: &[&str]) -> Option<OsString> {
     for name in candidates {
         let mut cmd = crate::background_command(name);

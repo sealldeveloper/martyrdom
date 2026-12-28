@@ -106,7 +106,7 @@ fn main() -> io::Result<()> {
                     } else {
                         (
                             "INPUT_ERROR",
-                            "Expected a stable, nonempty regular .raw, .mem or .bin file",
+                            "Expected a stable, nonempty regular memory dump file",
                         )
                     };
                     send(

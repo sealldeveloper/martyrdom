@@ -14725,6 +14725,51 @@ impl Desktop {
                                             .ends_with(".vhd")
                                         {
                                             Some("VHD (fixed/dynamic)")
+                                        } else if this
+                                            .source_path
+                                            .trim()
+                                            .to_ascii_lowercase()
+                                            .ends_with(".vhdx")
+                                        {
+                                            Some("VHDX (Hyper-V)")
+                                        } else if this
+                                            .source_path
+                                            .trim()
+                                            .to_ascii_lowercase()
+                                            .ends_with(".vdi")
+                                        {
+                                            Some("VDI (VirtualBox)")
+                                        } else if this
+                                            .source_path
+                                            .trim()
+                                            .to_ascii_lowercase()
+                                            .ends_with(".qcow2")
+                                            || this
+                                                .source_path
+                                                .trim()
+                                                .to_ascii_lowercase()
+                                                .ends_with(".qcow")
+                                        {
+                                            Some("QCOW2 (QEMU)")
+                                        } else if this
+                                            .source_path
+                                            .trim()
+                                            .to_ascii_lowercase()
+                                            .ends_with(".xfs")
+                                        {
+                                            Some("XFS image")
+                                        } else if this
+                                            .source_path
+                                            .trim()
+                                            .to_ascii_lowercase()
+                                            .ends_with(".squashfs")
+                                            || this
+                                                .source_path
+                                                .trim()
+                                                .to_ascii_lowercase()
+                                                .ends_with(".sfs")
+                                        {
+                                            Some("SquashFS image")
                                         } else if Self::is_vmdk(&this.source_path) {
                                             Some("VMDK")
                                         } else if Self::is_ad1(&this.source_path) {
@@ -14797,10 +14842,13 @@ impl Desktop {
                                                         "Disk images & archives",
                                                         &[
                                                             "raw", "img", "dd", "ntfs", "NTFS",
+                                                            "xfs", "XFS", "squashfs", "sfs",
                                                             "dmg", "DMG",
                                                             "001", "e01", "E01", "ex01", "Ex01",
                                                             "iso", "aff", "afd", "afm", "vhd",
-                                                            "VHD", "vmdk", "VMDK", "ad1", "AD1",
+                                                            "VHD", "vhdx", "VHDX", "vdi", "VDI",
+                                                            "qcow2", "QCOW2", "qcow", "vmdk",
+                                                            "VMDK", "ad1", "AD1",
                                                             "zip", "ZIP", "7z", "7Z", "ova", "OVA",
                                                             "tar", "tgz", "tbz2", "tbz", "txz",
                                                             "tzst", "rar", "RAR", "gz", "bz2",
@@ -14867,9 +14915,10 @@ impl Desktop {
                                                             "Memory dumps",
                                                             &[
                                                                 "raw", "vmem", "vmsn", "vmss",
-                                                                "sav", "mem", "dmp", "mdmp",
-                                                                "dump", "lime", "core", "bin",
-                                                                "img", "aff4", "e01", "E01",
+                                                                "sav", "mem", "dmp", "DMP", "mdmp",
+                                                                "MDMP", "dump", "lime", "core",
+                                                                "elf", "bin", "img", "aff4", "e01",
+                                                                "E01", "gz", "xz", "bz2", "zst",
                                                             ],
                                                         )
                                                         .add_filter("All files", &["*"])
@@ -14906,10 +14955,13 @@ impl Desktop {
                                                         "Disk images & archives",
                                                         &[
                                                             "raw", "img", "dd", "ntfs", "NTFS",
+                                                            "xfs", "XFS", "squashfs", "sfs",
                                                             "dmg", "DMG",
                                                             "001", "e01", "E01", "ex01", "Ex01",
                                                             "iso", "aff", "afd", "afm", "vhd",
-                                                            "VHD", "vmdk", "VMDK", "ad1", "AD1",
+                                                            "VHD", "vhdx", "VHDX", "vdi", "VDI",
+                                                            "qcow2", "QCOW2", "qcow", "vmdk",
+                                                            "VMDK", "ad1", "AD1",
                                                             "zip", "ZIP", "7z", "7Z", "ova", "OVA",
                                                             "tar", "tgz", "tbz2", "tbz", "txz",
                                                             "tzst", "rar", "RAR", "gz", "bz2",

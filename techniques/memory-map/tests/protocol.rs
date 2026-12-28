@@ -114,7 +114,7 @@ fn invalid_inputs_and_cancel_emit_no_artifacts() {
         std::os::unix::fs::symlink(&file, &link).unwrap();
         assert_eq!(run(&link, json!({}), false)[1]["code"], "INPUT_ERROR");
     }
-    let unsupported = file.with_extension("dmp");
+    let unsupported = file.with_extension("txt");
     fs::rename(file, &unsupported).unwrap();
     assert_eq!(
         run(&unsupported, json!({}), false)[1]["code"],

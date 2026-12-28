@@ -167,6 +167,24 @@ impl Hints {
             self.linux = bytes.starts_with(b"EMiL\x01\0\0\0")
                 || bytes.starts_with(b"LiME\0\0\0\x01")
                 || bytes.starts_with(b"KDUMP   ");
+            if bytes.starts_with(b"MDMP") {
+                if let Some(os) = detect_mdmp_platform(bytes) {
+                    match os {
+                        "windows" => self.windows = true,
+                        "linux" => self.linux = true,
+                        "mac" => self.mac = true,
+                        _ => {}
+                    }
+                    return;
+                }
+            } else if bytes.starts_with(b"\x7fELF") && bytes.len() >= 20 {
+                if let Some(os) = detect_elf_core_platform(bytes) {
+                    if os == "linux" {
+                        self.linux = true;
+                        return;
+                    }
+                }
+            }
             if self.ambiguous() {
                 return;
             }
@@ -203,6 +221,63 @@ impl Hints {
             }
         }
     }
+}
+
+fn detect_mdmp_platform(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 32 || !bytes.starts_with(b"MDMP") {
+        return None;
+    }
+    let count = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
+    let dir = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;
+    if dir < 32 || dir.saturating_add(count.saturating_mul(12)) > bytes.len() {
+        return None;
+    }
+    for i in 0..count.min(128) {
+        let off = dir + i * 12;
+        let st = u32::from_le_bytes(bytes[off..off + 4].try_into().ok()?);
+        let len = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().ok()?) as usize;
+        let rva = u32::from_le_bytes(bytes[off + 8..off + 12].try_into().ok()?) as usize;
+        if st == 7 && len >= 24 && rva >= 32 && rva.saturating_add(24) <= bytes.len() {
+            let platform_id = u32::from_le_bytes(bytes[rva + 20..rva + 24].try_into().ok()?);
+            return match platform_id {
+                1..=3 => Some("windows"),
+                0x8101 | 0x8102 => Some("mac"),
+                0x8201 | 0x8203 => Some("linux"),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+fn detect_elf_core_platform(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 64 || !bytes.starts_with(b"\x7fELF") {
+        return None;
+    }
+    let little = bytes[5] == 1;
+    let u16_at = |o: usize| {
+        let p = [bytes[o], bytes[o + 1]];
+        if little { u16::from_le_bytes(p) } else { u16::from_be_bytes(p) }
+    };
+    let e_type = u16_at(16);
+    if e_type != 4 {
+        return None;
+    }
+    if bytes[7] == 3 {
+        return Some("linux");
+    }
+    // Many Linux ELF core dumps leave EI_OSABI=0 (SYSV) but contain a "LINUX" note
+    // or NT_FILE /lib/ /usr/ paths inside PT_NOTE.
+    let probe = &bytes[..bytes.len().min(256 * 1024)];
+    if probe.windows(6).any(|w| w == b"LINUX\0")
+        || (probe.windows(5).any(|w| w == b"CORE\0")
+            && (probe.windows(5).any(|w| w == b"/lib/")
+                || probe.windows(7).any(|w| w == b"/lib64/")
+                || probe.windows(9).any(|w| w == b"/usr/lib/")))
+    {
+        return Some("linux");
+    }
+    None
 }
 
 fn is_kuser_shared_data(bytes: &[u8]) -> bool {
@@ -248,6 +323,34 @@ pub(super) fn detect_windows_vol2_profile(path: &Path) -> io::Result<Option<&'st
     while offset < scan_len as u64 {
         let n = (scan_len as u64 - offset).min(buf.len() as u64) as usize;
         file.read_exact(&mut buf[..n])?;
+        if offset == 0 && n >= 64 && (buf.starts_with(b"PAGEDU64") || buf.starts_with(b"PAGEDUMP")) {
+            let wide = buf.starts_with(b"PAGEDU64");
+            let minor_build = u32::from_le_bytes(buf[12..16].try_into().unwrap());
+            let mach_off = if wide { 48 } else { 32 };
+            let mach = u32::from_le_bytes(buf[mach_off..mach_off + 4].try_into().unwrap());
+            let x64 = wide || mach == 0x8664;
+            if (2600..=100_000).contains(&minor_build) {
+                return Ok(Some(match (minor_build, x64) {
+                    (b, true) if b >= 19041 => "Win10x64_19041",
+                    (b, true) if b >= 18362 => "Win10x64_18362",
+                    (b, true) if b >= 17763 => "Win10x64_17763",
+                    (b, true) if b >= 17134 => "Win10x64_17134",
+                    (b, true) if b >= 15063 => "Win10x64_15063",
+                    (b, true) if b >= 10240 => "Win10x64",
+                    (b, false) if b >= 10240 => "Win10x86",
+                    (9600, true) => "Win8SP1x64",
+                    (9600, false) => "Win8SP1x86",
+                    (9200, true) => "Win8SP0x64",
+                    (7601, true) => "Win7SP1x64",
+                    (7601, false) => "Win7SP1x86",
+                    (7600, true) => "Win7SP0x64",
+                    (7600, false) => "Win7SP0x86",
+                    (2600, false) => "WinXPSP3x86",
+                    (_, true) => "Win10x64_19041",
+                    (_, false) => "Win7SP1x86",
+                }));
+            }
+        }
         if offset == 0 && is_kuser_shared_data(&buf[..n]) {
             let major = u32::from_le_bytes(buf[0x26c..0x270].try_into().unwrap());
             let minor = u32::from_le_bytes(buf[0x270..0x274].try_into().unwrap());
@@ -389,6 +492,42 @@ mod tests {
         );
         check(b"PAGEDUMP\0Linux version 6.1", None);
         check(b"Linux version 5.1\0Darwin Kernel Version 22.1", None);
+    }
+
+    #[test]
+    fn detects_mdmp_elf_core_and_pagedu64_profile() {
+        // MDMP with SystemInfoStream (7) reporting Windows (platform_id=2)
+        let mut mdmp = vec![0u8; 96];
+        mdmp[0..4].copy_from_slice(b"MDMP");
+        mdmp[8..12].copy_from_slice(&1u32.to_le_bytes()); // stream_count = 1
+        mdmp[12..16].copy_from_slice(&32u32.to_le_bytes()); // dir_rva = 32
+        mdmp[32..36].copy_from_slice(&7u32.to_le_bytes()); // SystemInfoStream
+        mdmp[36..40].copy_from_slice(&24u32.to_le_bytes()); // len
+        mdmp[40..44].copy_from_slice(&48u32.to_le_bytes()); // rva
+        mdmp[48 + 20..48 + 24].copy_from_slice(&2u32.to_le_bytes()); // Windows
+        check(&mdmp, Some("windows"));
+        mdmp[48 + 20..48 + 24].copy_from_slice(&0x8201u32.to_le_bytes()); // Linux
+        check(&mdmp, Some("linux"));
+
+        // ELF64 ET_CORE with SYSV OSABI=0 and LINUX note
+        let mut elf = vec![0u8; 128];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2; // 64-bit
+        elf[5] = 1; // little-endian
+        elf[16..18].copy_from_slice(&4u16.to_le_bytes()); // ET_CORE
+        elf[80..86].copy_from_slice(b"LINUX\0");
+        check(&elf, Some("linux"));
+
+        // PAGEDU64 Win10 19041 Vol2 profile detection
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("crash.dmp");
+        let mut pg = vec![0u8; 128];
+        pg[0..8].copy_from_slice(b"PAGEDU64");
+        pg[8..12].copy_from_slice(&15u32.to_le_bytes());
+        pg[12..16].copy_from_slice(&19041u32.to_le_bytes());
+        pg[48..52].copy_from_slice(&0x8664u32.to_le_bytes());
+        fs::write(&p, &pg).unwrap();
+        assert_eq!(detect_windows_vol2_profile(&p).unwrap(), Some("Win10x64_19041"));
     }
 
     #[test]

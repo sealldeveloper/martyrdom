@@ -48,6 +48,7 @@ pub mod registry;
 pub mod registry_catalog;
 mod state;
 pub mod strings;
+pub(crate) mod virtual_disk;
 pub mod windows;
 pub(crate) mod zip_image;
 

@@ -451,7 +451,45 @@ fn row(source: &DataSourceRecord, pinned: &EvidenceFile) -> AppResult<FileRecord
     Ok(record)
 }
 
+const MAX_DECOMPRESSED_MEMORY_BYTES: u64 = 64 * 1024 * 1024 * 1024; // 64 GiB
+
 impl IngestService {
+    /// If `raw_path` is a single-stream compressed memory dump (`.gz`, `.xz`, `.bz2`, `.zst`),
+    /// transparently materializes (or reuses) a read-only decompressed copy inside the case
+    /// workspace (`memory-cache/<source.id>/<inner_name>`) so all native memory workers and
+    /// Volatility can analyze it without mutating original evidence.
+    fn resolve_memory_analysis_path(
+        &self,
+        source: &DataSourceRecord,
+        raw_path: &Path,
+        pinned: &EvidenceFile,
+    ) -> AppResult<(PathBuf, u64)> {
+        let Some(inner_name) = crate::archive_image::compressed_stream_inner_name(raw_path) else {
+            return Ok((raw_path.to_owned(), pinned.len()));
+        };
+        let identity = serde_json::to_vec(&pinned.metadata().identity)?;
+        let fingerprint = format!("{:x}", Sha256::digest(&identity));
+        let cache_dir = self
+            .config
+            .data_dir
+            .join("memory-cache")
+            .join(&source.id)
+            .join(&fingerprint[..16]);
+        let dst = cache_dir.join(&inner_name);
+        if let Ok(meta) = fs::symlink_metadata(&dst)
+            && meta.is_file()
+            && meta.len() > 0
+        {
+            return Ok((dst, meta.len()));
+        }
+        let size = crate::archive_image::decompress_single_stream_to_file(
+            raw_path,
+            &dst,
+            MAX_DECOMPRESSED_MEMORY_BYTES,
+        )?;
+        Ok((dst, size))
+    }
+
     pub(super) fn run_memory_dump(
         &self,
         mut source: DataSourceRecord,
@@ -502,7 +540,8 @@ impl IngestService {
         let path = Path::new(&source.canonical_path);
         let pinned = pin(path)?;
         self.verify_memory_record(source, &pinned)?;
-        Ok(path.to_owned())
+        let (analysis_path, _) = self.resolve_memory_analysis_path(source, path, &pinned)?;
+        Ok(analysis_path)
     }
 
     fn verify_memory_record(
@@ -543,6 +582,8 @@ impl IngestService {
         let path = Path::new(&source.canonical_path);
         let pinned = pin(path)?;
         let file = self.verify_memory_record(source, &pinned)?;
+        let (analysis_path, analysis_size) =
+            self.resolve_memory_analysis_path(source, path, &pinned)?;
         let mut aggregate = TechniqueOutcome::default();
         for technique in techniques {
             let manifest = &technique.definition.manifest;
@@ -588,12 +629,12 @@ impl IngestService {
                 worker_run_id: run_id.clone(),
                 file_id: file.id.clone(),
                 source_path: file.path.clone(),
-                staged_path: path.to_owned(),
+                staged_path: analysis_path.clone(),
                 companions: Vec::new(),
                 metadata: Map::from_iter([
                     ("source_kind".into(), json!("memory-dump")),
                     ("relative_path".into(), json!(file.path)),
-                    ("size".into(), json!(file.size)),
+                    ("size".into(), json!(analysis_size)),
                 ]),
                 derivation_depth: 0,
                 content_sha256: None,
@@ -614,7 +655,7 @@ impl IngestService {
                 let remote = options.remove("remoteIsf") == Some(Value::Bool(true));
                 let url = options.remove("remoteIsfUrl");
                 let auto = options.get("autoDetectOs") == Some(&Value::Bool(true));
-                let os = match route(options, path) {
+                let os = match route(options, &analysis_path) {
                     Ok(os) => os,
                     Err(message) => {
                         self.finish_technique(technique, "skipped", "os-unknown", message, None);
@@ -633,7 +674,7 @@ impl IngestService {
                     technique.job.message =
                         "Checking the remote ISF index for matching kernel symbols".into();
                     self.persist_technique(technique);
-                    match provision(path, os, url, || self.technique_cancelled(technique)) {
+                    match provision(&analysis_path, os, url, || self.technique_cancelled(technique)) {
                         Ok(root) => {
                             // A first download may have created the store after the plan was queued.
                             technique
@@ -826,6 +867,27 @@ mod tests {
         ] {
             assert!(validated_config("memory-dump", Some(invalid)).is_err());
         }
+    }
+
+    #[test]
+    fn compressed_memory_stream_decompresses_cleanly() {
+        use flate2::{Compression, write::GzEncoder};
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let gz_path = temp.path().join("sample.raw.gz");
+        let mut enc = GzEncoder::new(fs::File::create(&gz_path).unwrap(), Compression::fast());
+        enc.write_all(b"PAGEDU64\x0f\0\0\0\x61\x4a\0\0").unwrap();
+        enc.finish().unwrap();
+
+        assert_eq!(
+            crate::archive_image::compressed_stream_inner_name(&gz_path).as_deref(),
+            Some("sample.raw")
+        );
+        let dst = temp.path().join("out").join("sample.raw");
+        let n = crate::archive_image::decompress_single_stream_to_file(&gz_path, &dst, 1024 * 1024)
+            .unwrap();
+        assert_eq!(n, 16);
+        assert!(fs::read(&dst).unwrap().starts_with(b"PAGEDU64"));
     }
 
     #[test]

@@ -50,7 +50,7 @@ const MAX_LZNT1_UNIT_BYTES: usize = 2 * 1024 * 1024; // guard against pathologic
 const LZNT1_CHUNK_MAX_BYTES: usize = 4096;
 
 /// Platform-agnostic concurrent `pread` on an immutable open `File`.
-fn read_exact_at(file: &File, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
+pub(crate) fn read_exact_at(file: &File, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
     while !buf.is_empty() {
         let n = read_at_once(file, offset, buf)?;
         if n == 0 {
@@ -94,7 +94,7 @@ pub(crate) struct ConcurrentFile {
 }
 
 impl ConcurrentFile {
-    fn from_open(path: &Path, file: File) -> Self {
+    pub(crate) fn from_open(path: &Path, file: File) -> Self {
         #[cfg(unix)]
         {
             let _ = path;
@@ -109,7 +109,7 @@ impl ConcurrentFile {
         }
     }
 
-    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+    pub(crate) fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         #[cfg(unix)]
         {
             read_exact_at(&self.file, offset, buf)
@@ -148,6 +148,9 @@ pub(crate) enum DiskImageBackend {
     VhdDynamic(VhdDynamicImage),
     VmdkSparse(VmdkSparseImage),
     Dmg(DmgImage),
+    Vhdx(crate::virtual_disk::VhdxImage),
+    Vdi(crate::virtual_disk::VdiImage),
+    Qcow2(crate::virtual_disk::Qcow2Image),
 }
 
 #[derive(Clone, Debug)]
@@ -500,6 +503,42 @@ impl VhdDynamicImage {
     }
 }
 
+const VMDK_GT_CACHE_CAP: usize = 128;
+const VMDK_GRAIN_CACHE_CAP: usize = 256;
+
+struct VmdkCache<K: Eq + std::hash::Hash + Copy, V: Clone> {
+    cap: usize,
+    map: HashMap<K, V>,
+    order: VecDeque<K>,
+}
+
+impl<K: Eq + std::hash::Hash + Copy, V: Clone> VmdkCache<K, V> {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            map: HashMap::with_capacity(cap),
+            order: VecDeque::with_capacity(cap),
+        }
+    }
+
+    fn get(&self, key: K) -> Option<V> {
+        self.map.get(&key).cloned()
+    }
+
+    fn insert(&mut self, key: K, val: V) {
+        if self.map.contains_key(&key) {
+            return;
+        }
+        while self.order.len() >= self.cap {
+            if let Some(evict) = self.order.pop_front() {
+                self.map.remove(&evict);
+            }
+        }
+        self.order.push_back(key);
+        self.map.insert(key, val);
+    }
+}
+
 pub(crate) struct VmdkSparseImage {
     file: ConcurrentFile,
     virtual_len: u64,
@@ -507,6 +546,8 @@ pub(crate) struct VmdkSparseImage {
     num_gtes_per_gt: u64,
     compressed: bool,
     gd: Vec<u32>,
+    gt_cache: Mutex<VmdkCache<u32, Arc<[u32]>>>,
+    grain_cache: Mutex<VmdkCache<u32, Arc<[u8]>>>,
 }
 
 impl VmdkSparseImage {
@@ -587,25 +628,81 @@ impl VmdkSparseImage {
             num_gtes_per_gt,
             compressed,
             gd,
+            gt_cache: Mutex::new(VmdkCache::new(VMDK_GT_CACHE_CAP)),
+            grain_cache: Mutex::new(VmdkCache::new(VMDK_GRAIN_CACHE_CAP)),
         }))
     }
 
-    fn read_exact(&self, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
+    fn load_gt(&self, gt_sector: u32) -> io::Result<Arc<[u32]>> {
+        {
+            let guard = self.gt_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = guard.get(gt_sector) {
+                return Ok(cached);
+            }
+        }
+        let gt_bytes = (self.num_gtes_per_gt as usize).saturating_mul(4);
+        let mut raw = vec![0u8; gt_bytes];
+        self.file
+            .read_exact_at(u64::from(gt_sector) * 512, &mut raw)?;
+        let entries: Vec<u32> = raw
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        let arc: Arc<[u32]> = Arc::from(entries);
+        let mut guard = self.gt_cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(gt_sector, Arc::clone(&arc));
+        Ok(arc)
+    }
+
+    fn load_compressed_grain(&self, grain_sector: u32) -> io::Result<Arc<[u8]>> {
+        {
+            let guard = self.grain_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = guard.get(grain_sector) {
+                return Ok(cached);
+            }
+        }
+        let marker_off = u64::from(grain_sector) * 512;
+        let mut mhdr = [0u8; 12];
+        self.file.read_exact_at(marker_off, &mut mhdr)?;
+        let comp_size = u32::from_le_bytes(mhdr[8..12].try_into().unwrap()) as usize;
+        if comp_size == 0 || comp_size > 16 * 1024 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid VMDK compressed grain size",
+            ));
+        }
+        let mut comp = vec![0u8; comp_size];
+        self.file.read_exact_at(marker_off + 12, &mut comp)?;
         let mut grain_buf = vec![0u8; self.grain_bytes as usize];
+        let mut dec = ZlibDecoder::new(&comp[..]);
+        let mut filled = 0usize;
+        while filled < grain_buf.len() {
+            match dec.read(&mut grain_buf[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        let arc: Arc<[u8]> = Arc::from(grain_buf);
+        let mut guard = self.grain_cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(grain_sector, Arc::clone(&arc));
+        Ok(arc)
+    }
+
+    fn read_exact(&self, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
         while !buf.is_empty() {
             let grain_idx = offset / self.grain_bytes;
             let in_grain = (offset % self.grain_bytes) as usize;
             let take = buf.len().min(self.grain_bytes as usize - in_grain);
             let gd_idx = (grain_idx / self.num_gtes_per_gt) as usize;
-            let gt_idx = grain_idx % self.num_gtes_per_gt;
+            let gt_idx = (grain_idx % self.num_gtes_per_gt) as usize;
             let gt_sector = self.gd.get(gd_idx).copied().unwrap_or(0);
             if gt_sector == 0 {
                 buf[..take].fill(0);
             } else {
-                let mut gte_raw = [0u8; 4];
-                self.file
-                    .read_exact_at(u64::from(gt_sector) * 512 + gt_idx * 4, &mut gte_raw)?;
-                let grain_sector = u32::from_le_bytes(gte_raw);
+                let gt = self.load_gt(gt_sector)?;
+                let grain_sector = gt.get(gt_idx).copied().unwrap_or(0);
                 if grain_sector == 0 || grain_sector == 1 {
                     buf[..take].fill(0);
                 } else if !self.compressed {
@@ -614,31 +711,8 @@ impl VmdkSparseImage {
                         &mut buf[..take],
                     )?;
                 } else {
-                    // Stream-optimized grain marker: [lba: u64][compressed_size: u32][zlib payload]
-                    let marker_off = u64::from(grain_sector) * 512;
-                    let mut mhdr = [0u8; 12];
-                    self.file.read_exact_at(marker_off, &mut mhdr)?;
-                    let comp_size = u32::from_le_bytes(mhdr[8..12].try_into().unwrap()) as usize;
-                    if comp_size == 0 || comp_size > 16 * 1024 * 1024 {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "invalid VMDK compressed grain size",
-                        ));
-                    }
-                    let mut comp = vec![0u8; comp_size];
-                    self.file.read_exact_at(marker_off + 12, &mut comp)?;
-                    grain_buf.fill(0);
-                    let mut dec = ZlibDecoder::new(&comp[..]);
-                    let mut filled = 0usize;
-                    while filled < grain_buf.len() {
-                        match dec.read(&mut grain_buf[filled..]) {
-                            Ok(0) => break,
-                            Ok(n) => filled += n,
-                            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                            Err(e) => return Err(e),
-                        }
-                    }
-                    buf[..take].copy_from_slice(&grain_buf[in_grain..in_grain + take]);
+                    let dec = self.load_compressed_grain(grain_sector)?;
+                    buf[..take].copy_from_slice(&dec[in_grain..in_grain + take]);
                 }
             }
             offset += take as u64;
@@ -659,6 +733,9 @@ impl DiskImageBackend {
             if lower != "raw"
                 && lower != "ewf"
                 && lower != "vhd"
+                && lower != "vhdx"
+                && lower != "vdi"
+                && lower != "qcow2"
                 && lower != "vmdk"
                 && lower != "dmg"
             {
@@ -680,12 +757,26 @@ impl DiskImageBackend {
                 return VhdDynamicImage::open(&segments[0], first, first_len)
                     .map(|opt| opt.map(DiskImageBackend::VhdDynamic));
             }
-            if &magic[..4] == b"QFI\xfb"
-                || &magic[..8] == b"vhdxfile"
-                || &magic[..4] == b"EVF2"
-                || &magic[..8] == b"ADSEGMEN"
-            {
+            if &magic[..8] == b"vhdxfile" && segments.len() == 1 {
+                return crate::virtual_disk::VhdxImage::open(&segments[0], first, first_len)
+                    .map(|opt| opt.map(DiskImageBackend::Vhdx));
+            }
+            if &magic[..4] == b"QFI\xfb" && segments.len() == 1 {
+                return crate::virtual_disk::Qcow2Image::open(&segments[0], first, first_len)
+                    .map(|opt| opt.map(DiskImageBackend::Qcow2));
+            }
+            if &magic[..4] == b"EVF2" || &magic[..8] == b"ADSEGMEN" {
                 return Ok(None);
+            }
+        }
+        // Check Oracle VirtualBox VDI signature (0xBEDA107F at offset 0x40).
+        if segments.len() == 1 && first_len >= 512 {
+            let mut vdi_sig = [0u8; 4];
+            if read_exact_at(&first, 0x40, &mut vdi_sig).is_ok()
+                && u32::from_le_bytes(vdi_sig) == 0xBEDA_107F
+            {
+                return crate::virtual_disk::VdiImage::open(&segments[0], first, first_len)
+                    .map(|opt| opt.map(DiskImageBackend::Vdi));
             }
         }
         if segments.len() == 1 {
@@ -732,6 +823,9 @@ impl DiskImageBackend {
             DiskImageBackend::VhdDynamic(vhd) => vhd.virtual_len,
             DiskImageBackend::VmdkSparse(vmdk) => vmdk.virtual_len,
             DiskImageBackend::Dmg(dmg) => dmg.virtual_len,
+            DiskImageBackend::Vhdx(vhdx) => vhdx.len(),
+            DiskImageBackend::Vdi(vdi) => vdi.len(),
+            DiskImageBackend::Qcow2(qcow2) => qcow2.len(),
         }
     }
 
@@ -752,6 +846,9 @@ impl DiskImageBackend {
             DiskImageBackend::VhdDynamic(vhd) => vhd.read_exact(offset, buf),
             DiskImageBackend::VmdkSparse(vmdk) => vmdk.read_exact(offset, buf),
             DiskImageBackend::Dmg(dmg) => dmg.read_exact(offset, buf),
+            DiskImageBackend::Vhdx(vhdx) => vhdx.read_exact(offset, buf),
+            DiskImageBackend::Vdi(vdi) => vdi.read_exact(offset, buf),
+            DiskImageBackend::Qcow2(qcow2) => qcow2.read_exact(offset, buf),
         }
     }
 }
