@@ -13,9 +13,31 @@ VERSION = '2.28.2'
 WHEELS = f'''volatility3=={VERSION} --hash=sha256:0461d6dd71b9ddbaf70c96e079c06efdf174ac65383b3dcf10dd165181fbd3c3
 pefile==2024.8.26 --hash=sha256:76f8b485dcd3b1bb8166f1128d395fa3d87af26360c2358fb75b80019b957c6f
 '''
-PLUGINS = ('windows.pslist.PsList', 'windows.modules.Modules', 'windows.netscan.NetScan',
-           'windows.svcscan.SvcScan', 'windows.registry.hivelist.HiveList',
-           'linux.pslist.PsList', 'linux.lsmod.Lsmod', 'mac.pslist.PsList', 'mac.lsmod.Lsmod')
+PLUGINS = (
+    'windows.pslist.PsList',
+    'windows.psscan.PsScan',
+    'windows.pstree.PsTree',
+    'windows.cmdline.CmdLine',
+    'windows.modules.Modules',
+    'windows.dlllist.DllList',
+    'windows.netscan.NetScan',
+    'windows.netstat.NetStat',
+    'windows.svcscan.SvcScan',
+    'windows.registry.hivelist.HiveList',
+    'windows.malfind.Malfind',
+    'linux.pslist.PsList',
+    'linux.pstree.PsTree',
+    'linux.psaux.PsAux',
+    'linux.lsmod.Lsmod',
+    'linux.sockstat.Sockstat',
+    'linux.bash.Bash',
+    'linux.malfind.Malfind',
+    'mac.pslist.PsList',
+    'mac.pstree.PsTree',
+    'mac.lsmod.Lsmod',
+    'mac.netstat.Netstat',
+    'mac.bash.Bash',
+)
 
 
 def allowed(args):

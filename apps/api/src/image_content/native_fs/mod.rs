@@ -19,6 +19,7 @@
 //! - ISO 9660 / Joliet (`iso9660_fs.rs`)
 //! - BTRFS (`btrfs_fs.rs`)
 
+pub(crate) mod apfs_fs;
 pub(crate) mod btrfs_fs;
 pub(crate) mod catalog_writer;
 pub(crate) mod ext_fs;
@@ -34,6 +35,7 @@ use crate::direct_image::{DirectNtfsVolume, DiskImageBackend};
 use crate::error::{AppError, AppResult};
 use crate::image::DiskImageSpec;
 
+use self::apfs_fs::DirectApfsVolume;
 use self::btrfs_fs::DirectBtrfsVolume;
 use self::catalog_writer::NativeCatalogBuilder;
 use self::ext_fs::DirectExtVolume;
@@ -50,6 +52,7 @@ pub(crate) enum DirectVolume {
     Exfat(DirectExfatVolume),
     Iso(DirectIsoVolume),
     Btrfs(DirectBtrfsVolume),
+    Apfs(DirectApfsVolume),
 }
 
 impl DirectVolume {
@@ -84,6 +87,9 @@ impl DirectVolume {
         if let Some(btrfs) = DirectBtrfsVolume::open(backend, fs_offset) {
             return Some(Self::Btrfs(btrfs));
         }
+        if let Some(apfs) = DirectApfsVolume::open(backend, fs_offset) {
+            return Some(Self::Apfs(apfs));
+        }
         None
     }
 
@@ -95,6 +101,7 @@ impl DirectVolume {
             Self::Exfat(_) => "exFAT",
             Self::Iso(_) => "ISO 9660",
             Self::Btrfs(_) => "BTRFS",
+            Self::Apfs(_) => "APFS",
         }
     }
 
@@ -137,6 +144,9 @@ impl DirectVolume {
             }
             Self::Btrfs(btrfs) => {
                 btrfs.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
+            }
+            Self::Apfs(apfs) => {
+                apfs.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
             }
         }
     }
@@ -192,6 +202,7 @@ pub(crate) fn catalog_disk_image(
             DirectVolume::Exfat(exfat) => exfat.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Iso(iso) => iso.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Btrfs(btrfs) => btrfs.catalog_into(&backend, parent_obj_id, &mut builder),
+            DirectVolume::Apfs(apfs) => apfs.catalog_into(&backend, parent_obj_id, &mut builder),
         };
         if added > 0 {
             total_entries += added;
@@ -234,6 +245,9 @@ pub(crate) fn catalog_disk_image(
                 }
                 DirectVolume::Btrfs(btrfs) => {
                     btrfs.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
+                DirectVolume::Apfs(apfs) => {
+                    apfs.catalog_into(&backend, builder.image_obj_id, &mut builder)
                 }
             };
             total_entries += added;

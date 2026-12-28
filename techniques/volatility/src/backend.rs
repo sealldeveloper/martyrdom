@@ -370,6 +370,12 @@ fn command(tool: &Path, config: &VolatilityConfig, work: &Path) -> Result<Comman
         cmd.env(key, &home);
     }
     cmd.env("PYTHONDONTWRITEBYTECODE", "1").env("TZ", "UTC");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     #[cfg(unix)]
     cmd.process_group(0);
     #[cfg(target_os = "linux")]

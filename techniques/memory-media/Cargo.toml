@@ -1,9 +1,9 @@
 [package]
-name = "martyrdom-memory-process"
+name = "martyrdom-memory-media"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
-description = "Windows process dump and raw memory analyzer for Martyrdom"
+description = "Embedded image and raw DWM/GDI framebuffer carver for Martyrdom"
 publish = false
 
 [dependencies]

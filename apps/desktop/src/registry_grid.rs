@@ -261,12 +261,13 @@ fn grid(
         }
     }
     let width = ui.available_width();
+    let max_table_h = (ui.available_height() * 0.56).clamp(120.0, 340.0);
     let mut table = TableBuilder::new(ui)
         .striped(true)
         .sense(egui::Sense::click())
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .min_scrolled_height(64.0)
-        .max_scroll_height(260.0)
+        .max_scroll_height(max_table_h)
         .column(Column::exact(width * 0.26).clip(true))
         .column(Column::exact((width * 0.22).min(160.0)).clip(true))
         .column(Column::remainder().clip(true))
@@ -333,38 +334,42 @@ fn grid(
 
 pub(super) fn show(view: &mut RegistryView, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     let Some(key) = view.selected_key.clone() else {
-        ui.label("Select a registry key.");
+        ui.weak("Select a registry key from the tree.");
         return;
     };
-    ui.strong(&key.path);
-    last_written(ui, &key.last_written);
-    ui.label(format!(
-        "Key cell {} + {} bytes · {} · {}",
+    ui.horizontal_wrapped(|ui| {
+        ui.add(egui::Label::new(egui::RichText::new(&key.path).strong()).truncate())
+            .on_hover_text(&key.path);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let ready = view.open_pending.is_none()
+                && view.open_error.is_none()
+                && view.values.pending.is_none()
+                && view.values.error.is_none()
+                && view.values.page.is_some();
+            if ui
+                .add_enabled(ready, egui::Button::new("Export page"))
+                .on_hover_text("Exports the full value page as redacted JSON.")
+                .clicked()
+            {
+                match view.export_page() {
+                    Ok(action) => actions.push(action),
+                    Err(error) => view.input_error = Some(error),
+                }
+            }
+            if ui.button("Copy path").clicked() {
+                ui.ctx().copy_text(key.path.clone());
+            }
+        });
+    });
+    let utc = key.last_written.utc.as_deref().unwrap_or("n/a");
+    ui.weak(format!(
+        "Modified (UTC): {utc} · {} · {} · cell {} + {} B",
+        crate::count_label(key.subkey_count.0, "subkey"),
+        crate::count_label(key.value_count.0, "value"),
         key.cell.offset,
         key.cell.length,
-        crate::count_label(key.subkey_count.0, "subkey"),
-        crate::count_label(key.value_count.0, "value")
-    ));
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Copy key path").clicked() {
-            ui.ctx().copy_text(key.path.clone());
-        }
-        let ready = view.open_pending.is_none()
-            && view.open_error.is_none()
-            && view.values.pending.is_none()
-            && view.values.error.is_none()
-            && view.values.page.is_some();
-        if ui
-            .add_enabled(ready, egui::Button::new("Export current value page"))
-            .on_hover_text("Exports the full page, regardless of the local filter or sort.")
-            .clicked()
-        {
-            match view.export_page() {
-                Ok(action) => actions.push(action),
-                Err(error) => view.input_error = Some(error),
-            }
-        }
-    });
+    ))
+    .on_hover_text(format!("Raw FILETIME: {}", key.last_written.raw_filetime));
     if key.values_restricted {
         ui.colored_label(WARNING, "This key contains restricted values.");
     }

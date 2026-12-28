@@ -161,7 +161,9 @@ impl Hints {
 
     fn scan(&mut self, bytes: &[u8], header: bool) {
         if header {
-            self.windows = bytes.starts_with(b"PAGEDU64") || bytes.starts_with(b"PAGEDUMP");
+            self.windows = bytes.starts_with(b"PAGEDU64")
+                || bytes.starts_with(b"PAGEDUMP")
+                || is_kuser_shared_data(bytes);
             self.linux = bytes.starts_with(b"EMiL\x01\0\0\0")
                 || bytes.starts_with(b"LiME\0\0\0\x01")
                 || bytes.starts_with(b"KDUMP   ");
@@ -201,6 +203,145 @@ impl Hints {
             }
         }
     }
+}
+
+fn is_kuser_shared_data(bytes: &[u8]) -> bool {
+    if bytes.len() < 0x274 {
+        return false;
+    }
+    let tick = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    let major = u32::from_le_bytes(bytes[0x26c..0x270].try_into().unwrap());
+    let minor = u32::from_le_bytes(bytes[0x270..0x274].try_into().unwrap());
+    let product = u32::from_le_bytes(bytes[0x264..0x268].try_into().unwrap());
+    tick == 0x0fa0_0000
+        && (5..=10).contains(&major)
+        && minor <= 3
+        && (1..=3).contains(&product)
+        && bytes[0x30].is_ascii_alphabetic()
+        && bytes[0x31] == 0
+        && bytes[0x32] == b':'
+        && bytes[0x33] == 0
+        && bytes[0x34] == b'\\'
+        && bytes[0x35] == 0
+}
+
+/// Best-effort Volatility 2 Windows profile heuristic from kernel PDB, PE
+/// architecture/timestamp, or `KUSER_SHARED_DATA`. Never executes external tools.
+pub(super) fn detect_windows_vol2_profile(path: &Path) -> io::Result<Option<&'static str>> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Ok(None);
+    }
+    let mut file = fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    let scan_len = size.min(PREFIX) as usize;
+    if scan_len < 64 {
+        return Ok(None);
+    }
+    let mut buf = vec![0u8; scan_len.min(BLOCK)];
+    let mut is_x86_pae = false;
+    let mut is_x64 = false;
+    let mut saw_win_kernel = false;
+    let mut kuser_ver: Option<(u32, u32, u32)> = None;
+    let mut kernel_ts: Option<u32> = None;
+
+    let mut offset = 0u64;
+    while offset < scan_len as u64 {
+        let n = (scan_len as u64 - offset).min(buf.len() as u64) as usize;
+        file.read_exact(&mut buf[..n])?;
+        if offset == 0 && is_kuser_shared_data(&buf[..n]) {
+            let major = u32::from_le_bytes(buf[0x26c..0x270].try_into().unwrap());
+            let minor = u32::from_le_bytes(buf[0x270..0x274].try_into().unwrap());
+            let build = u32::from_le_bytes(buf[0x260..0x264].try_into().unwrap());
+            kuser_ver = Some((major, minor, build));
+        }
+        // Scan for RSDS kernel PDB markers.
+        for i in 0..n.saturating_sub(36) {
+            if &buf[i..i + 4] == b"RSDS" {
+                let tail = &buf[i + 24..(i + 44).min(n)];
+                if tail.len() >= 12 {
+                    if tail[..12].eq_ignore_ascii_case(b"ntkrpamp.pdb")
+                        || tail[..12].eq_ignore_ascii_case(b"ntkrnlpa.pdb")
+                    {
+                        saw_win_kernel = true;
+                        is_x86_pae = true;
+                    } else if tail[..12].eq_ignore_ascii_case(b"ntkrnlmp.pdb")
+                        || tail[..12].eq_ignore_ascii_case(b"ntoskrnl.pdb")
+                    {
+                        saw_win_kernel = true;
+                    }
+                }
+            }
+        }
+        // Check page-aligned kernel PE machine/timestamp in early pages.
+        if offset < 8 * 1024 * 1024 {
+            let mut p = 0usize;
+            while p + 4096 <= n {
+                if buf[p] == b'M' && buf[p + 1] == b'Z' {
+                    let off = u32::from_le_bytes(buf[p + 0x3c..p + 0x40].try_into().unwrap()) as usize;
+                    if (0x40..0x400).contains(&off)
+                        && p + off + 16 <= n
+                        && &buf[p + off..p + off + 4] == b"PE\0\0"
+                    {
+                        let mach = u16::from_le_bytes([buf[p + off + 4], buf[p + off + 5]]);
+                        let ts = u32::from_le_bytes(
+                            buf[p + off + 8..p + off + 12].try_into().unwrap(),
+                        );
+                        if mach == 0x8664 {
+                            is_x64 = true;
+                        } else if mach == 0x014c {
+                            is_x86_pae = true;
+                        }
+                        if kernel_ts.is_none() && ts > 0x4000_0000 {
+                            kernel_ts = Some(ts);
+                        }
+                    }
+                }
+                p += 4096;
+            }
+        }
+        offset += n as u64;
+    }
+
+    if let Some((major, minor, build)) = kuser_ver {
+        return Ok(Some(match (major, minor, build, is_x64) {
+            (10, _, b, true) if b >= 19041 => "Win10x64_19041",
+            (10, _, b, true) if b >= 18362 => "Win10x64_18362",
+            (10, _, b, true) if b >= 17763 => "Win10x64_17763",
+            (10, _, b, true) if b >= 17134 => "Win10x64_17134",
+            (10, _, b, true) if b >= 15063 => "Win10x64_15063",
+            (10, _, _, true) => "Win10x64",
+            (10, _, _, false) => "Win10x86",
+            (6, 3, _, true) => "Win8SP1x64",
+            (6, 3, _, false) => "Win8SP1x86",
+            (6, 2, _, true) => "Win8SP0x64",
+            (6, 1, 7600, false) => "Win7SP0x86",
+            (6, 1, 7600, true) => "Win7SP0x64",
+            (6, 1, _, false) => "Win7SP1x86",
+            (6, 1, _, true) => "Win7SP1x64",
+            (5, 1, _, _) => "WinXPSP3x86",
+            _ if is_x64 => "Win10x64_19041",
+            _ => "Win7SP1x86",
+        }));
+    }
+
+    if saw_win_kernel {
+        if is_x86_pae && !is_x64 {
+            // Win7 SP1 x86 PAE (2010-11-20 ts 0x4ce79297) and similar x86 PAE images.
+            if kernel_ts.is_some_and(|ts| ts < 0x4900_0000) {
+                return Ok(Some("WinXPSP3x86"));
+            }
+            return Ok(Some("Win7SP1x86"));
+        }
+        if is_x64 {
+            if kernel_ts.is_some_and(|ts| ts >= 0x5500_0000) {
+                return Ok(Some("Win10x64_19041"));
+            }
+            return Ok(Some("Win7SP1x64"));
+        }
+        return Ok(Some("Win7SP1x64"));
+    }
+
+    Ok(None)
 }
 
 #[cfg(test)]

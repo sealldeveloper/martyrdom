@@ -2788,7 +2788,6 @@ impl IngestService {
             .control
             .list_completed_inputs(&technique.run.id)
             .unwrap_or_default();
-        let total = matched.len().max(technique.job.total.unwrap_or(0) as usize) as u64;
         let matched: Vec<TechniqueCandidate> = if prior_done.is_empty() {
             matched
         } else {
@@ -2797,14 +2796,19 @@ impl IngestService {
                 .filter(|c| !prior_done.contains(&c.file_id))
                 .collect()
         };
+        let total = (technique.job.processed as usize)
+            .saturating_add(matched.len())
+            .max(technique.job.total.unwrap_or(0) as usize) as u64;
         technique.job.status = "running".into();
         technique.job.phase = "parsing".into();
         technique.job.total = Some(total);
+        technique.job.completed_at = None;
         if technique.job.started_at.is_none() {
             technique.job.started_at = Some(now());
         }
         technique.job.warning_count += dropped;
         technique.run.status = "running".into();
+        technique.run.completed_at = None;
         if technique.run.started_at.is_none() {
             technique.run.started_at = technique.job.started_at.clone();
         }
@@ -3220,7 +3224,7 @@ impl IngestService {
                 .control
                 .list_completed_inputs(&rec.run.id)
                 .unwrap_or_default();
-            let total_matched = list.len().max(rec.job.total.unwrap_or(0) as usize);
+            let list_len = list.len();
             let mut remaining: Vec<TechniqueCandidate> = if prior_done.is_empty() {
                 list
             } else {
@@ -3228,10 +3232,15 @@ impl IngestService {
                     .filter(|c| !prior_done.contains(&c.file_id))
                     .collect()
             };
+            let total_matched = (rec.job.processed as usize)
+                .saturating_add(remaining.len())
+                .max(list_len)
+                .max(rec.job.total.unwrap_or(0) as usize);
             let resuming = rec.job.total.is_some();
             rec.job.status = "running".into();
             rec.job.phase = "parsing".into();
             rec.job.total = Some(total_matched as u64);
+            rec.job.completed_at = None;
             if rec.job.started_at.is_none() {
                 rec.job.started_at = Some(now());
             }
@@ -3240,6 +3249,7 @@ impl IngestService {
             }
             rec.job.message = format!("Streaming {} inputs", total_matched);
             rec.run.status = "running".into();
+            rec.run.completed_at = None;
             if rec.run.started_at.is_none() {
                 rec.run.started_at = rec.job.started_at.clone();
             }

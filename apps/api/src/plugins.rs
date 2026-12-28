@@ -946,7 +946,10 @@ fn discovered_definition(
         "org.martyrdom.volatility"
             | "org.martyrdom.memory-overview"
             | "org.martyrdom.memory-map"
-            | "org.martyrdom.memory-process"
+            | "org.martyrdom.memory-psscan"
+            | "org.martyrdom.memory-modules"
+            | "org.martyrdom.memory-media"
+            | "org.martyrdom.memory-netstrings"
     );
     let enabled_by_default =
         enabled_by_default && (!memory || manifest.mode == TechniqueMode::DataSource);
@@ -1032,11 +1035,29 @@ fn trusted_catalog_policy(
             "memory-overview",
             "martyrdom-memory-overview",
         ),
-        "org.martyrdom.memory-process" => (
-            "Extracts loaded PE modules, Minidump metadata, embedded images, raw DWM/GDI BGRA framebuffers, and remote-desktop/network indicators from process and raw memory dumps.",
+        "org.martyrdom.memory-psscan" => (
+            "Scans Windows EPROCESS/KDBG/ETHREAD structures for active and DKOM-hidden processes and walks per-process DTB user memory pages.",
             true,
-            "memory-process",
-            "martyrdom-memory-process",
+            "memory-psscan",
+            "martyrdom-memory-psscan",
+        ),
+        "org.martyrdom.memory-modules" => (
+            "Extracts loaded PE modules (ImageBase, Export DLL names, CodeView PDBs) and Minidump ModuleList entries.",
+            true,
+            "memory-modules",
+            "martyrdom-memory-modules",
+        ),
+        "org.martyrdom.memory-media" => (
+            "Carves embedded PNG, JPEG, and BMP images and detects raw 32-bit BGRA/BGRX DWM/GDI framebuffer surfaces.",
+            true,
+            "memory-media",
+            "martyrdom-memory-media",
+        ),
+        "org.martyrdom.memory-netstrings" => (
+            "Scans ASCII and UTF-16LE memory for network/RDP/VNC endpoints and high-signal remote-desktop, UNC, and command-line indicators.",
+            true,
+            "memory-netstrings",
+            "martyrdom-memory-netstrings",
         ),
         "org.martyrdom.browser.chromium" => (
             "Extracts Chromium-family history, searches, downloads, and bookmarks from supported profile files.",
@@ -2141,7 +2162,10 @@ fn catalog_category(id: &str) -> &'static str {
         "org.martyrdom.volatility"
         | "org.martyrdom.memory-overview"
         | "org.martyrdom.memory-map"
-        | "org.martyrdom.memory-process"
+        | "org.martyrdom.memory-psscan"
+        | "org.martyrdom.memory-modules"
+        | "org.martyrdom.memory-media"
+        | "org.martyrdom.memory-netstrings"
         | "org.martyrdom.memprocfs"
         | "org.martyrdom.memory-filesystem" => "Memory",
         "org.martyrdom.yara.analyzer" | "org.martyrdom.malware.scanner" => "Malware",

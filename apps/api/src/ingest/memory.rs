@@ -60,25 +60,45 @@ pub(crate) fn validated_config(kind: &str, config: Option<Value>) -> AppResult<M
         return Err(invalid());
     }
     let both = options.get("includeVolatility2") == Some(&Value::Bool(true));
+    let auto_os = options.get("autoDetectOs") == Some(&Value::Bool(true));
     if version == Some(2)
         && (options.contains_key("includeVolatility2") || options.contains_key("remoteIsf"))
     {
         return Err(invalid());
     }
-    if both || version == Some(2) {
-        let p = options
-            .get("profile")
-            .and_then(Value::as_str)
-            .ok_or_else(invalid)?;
-        if !p.starts_with("Win")
-            || !(4..=64).contains(&p.len())
-            || !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    if let Some(p_val) = options.get("profile") {
+        let p = p_val.as_str().ok_or_else(invalid)?;
+        if !p.is_empty()
+            && (!p.starts_with("Win")
+                || !(4..=64).contains(&p.len())
+                || !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
         {
             return Err(invalid());
         }
     }
+    let has_profile = options
+        .get("profile")
+        .and_then(Value::as_str)
+        .is_some_and(|p| !p.is_empty());
+    if (both || version == Some(2)) && !has_profile && !auto_os {
+        return Err(invalid());
+    }
+    if !has_profile {
+        options.remove("profile");
+    }
     let allowed: &[&str] = match version {
-        Some(2) => &["pslist", "modules", "netscan"],
+        Some(2) => &[
+            "pslist",
+            "psscan",
+            "pstree",
+            "psxview",
+            "cmdline",
+            "modules",
+            "netscan",
+            "svcscan",
+            "hivelist",
+            "malfind",
+        ],
         Some(3) if both || !options.contains_key("profile") => {
             // Select exactly one OS family. Missing plugins retain worker defaults.
             match options
@@ -88,14 +108,34 @@ pub(crate) fn validated_config(kind: &str, config: Option<Value>) -> AppResult<M
                 .and_then(|name| name.split_once('.'))
                 .map(|(os, _)| os)
             {
-                Some("linux") => &["linux.pslist.PsList", "linux.lsmod.Lsmod"],
-                Some("mac") => &["mac.pslist.PsList", "mac.lsmod.Lsmod"],
+                Some("linux") => &[
+                    "linux.pslist.PsList",
+                    "linux.pstree.PsTree",
+                    "linux.psaux.PsAux",
+                    "linux.lsmod.Lsmod",
+                    "linux.sockstat.Sockstat",
+                    "linux.bash.Bash",
+                    "linux.malfind.Malfind",
+                ],
+                Some("mac") => &[
+                    "mac.pslist.PsList",
+                    "mac.pstree.PsTree",
+                    "mac.lsmod.Lsmod",
+                    "mac.netstat.Netstat",
+                    "mac.bash.Bash",
+                ],
                 _ => &[
                     "windows.pslist.PsList",
+                    "windows.psscan.PsScan",
+                    "windows.pstree.PsTree",
+                    "windows.cmdline.CmdLine",
                     "windows.modules.Modules",
+                    "windows.dlllist.DllList",
                     "windows.netscan.NetScan",
+                    "windows.netstat.NetStat",
                     "windows.svcscan.SvcScan",
                     "windows.registry.hivelist.HiveList",
+                    "windows.malfind.Malfind",
                 ],
             }
         }
@@ -110,8 +150,14 @@ pub(crate) fn validated_config(kind: &str, config: Option<Value>) -> AppResult<M
                     p.as_str(),
                     Some(
                         "windows.pslist.PsList"
+                            | "windows.psscan.PsScan"
+                            | "windows.pstree.PsTree"
+                            | "windows.cmdline.CmdLine"
                             | "windows.modules.Modules"
                             | "windows.netscan.NetScan"
+                            | "windows.svcscan.SvcScan"
+                            | "windows.registry.hivelist.HiveList"
+                            | "windows.malfind.Malfind"
                     )
                 )
             })
@@ -155,9 +201,29 @@ fn route(options: &mut Map<String, Value>, path: &Path) -> Result<&'static str, 
         }
         options.remove("profile");
         options.remove("includeVolatility2");
+    } else if !options
+        .get("profile")
+        .and_then(Value::as_str)
+        .is_some_and(|p| !p.is_empty())
+        && (options["volatilityVersion"] == 2
+            || options.get("includeVolatility2") == Some(&Value::Bool(true)))
+    {
+        // Auto-detect a Volatility 2 Windows profile from kernel PDB/PE/KUSER_SHARED_DATA.
+        if let Ok(Some(profile)) = memory_detect::detect_windows_vol2_profile(path) {
+            options.insert("profile".into(), json!(profile));
+        } else if options.get("includeVolatility2") == Some(&Value::Bool(true)) {
+            options.remove("includeVolatility2");
+        } else {
+            return Err("Could not auto-detect a Volatility 2 Windows profile. Enter a profile manually or select Volatility 3.");
+        }
     }
     if options["volatilityVersion"] == 3 {
-        let mut mapped = Vec::new();
+        let mut mapped: Vec<String> = Vec::new();
+        let mut push_unique = |name: String| {
+            if !mapped.contains(&name) {
+                mapped.push(name);
+            }
+        };
         for plugin in options
             .get("plugins")
             .and_then(Value::as_array)
@@ -165,20 +231,51 @@ fn route(options: &mut Map<String, Value>, path: &Path) -> Result<&'static str, 
             .flatten()
             .filter_map(Value::as_str)
         {
-            if plugin.ends_with(".PsList") {
-                mapped.push(format!("{os}.pslist.PsList"));
+            if os == "windows" {
+                push_unique(plugin.into());
+            } else if plugin.ends_with(".PsList") {
+                push_unique(format!("{os}.pslist.PsList"));
+            } else if plugin.ends_with(".PsTree") {
+                push_unique(format!("{os}.pstree.PsTree"));
+            } else if plugin.ends_with(".CmdLine") && os == "linux" {
+                push_unique("linux.psaux.PsAux".into());
             } else if plugin.ends_with(".Modules") || plugin.ends_with(".Lsmod") {
-                mapped.push(if os == "windows" {
-                    "windows.modules.Modules".into()
+                push_unique(format!("{os}.lsmod.Lsmod"));
+            } else if plugin.ends_with(".NetScan") || plugin.ends_with(".NetStat") {
+                if os == "linux" {
+                    push_unique("linux.sockstat.Sockstat".into());
                 } else {
-                    format!("{os}.lsmod.Lsmod")
-                });
-            } else if os == "windows" {
-                mapped.push(plugin.into());
+                    push_unique("mac.netstat.Netstat".into());
+                }
+            } else if plugin.ends_with(".Malfind") {
+                if os == "linux" {
+                    push_unique("linux.malfind.Malfind".into());
+                    push_unique("linux.bash.Bash".into());
+                } else {
+                    push_unique("mac.bash.Bash".into());
+                }
             }
         }
         if !options.contains_key("plugins") && os != "windows" {
-            mapped = vec![format!("{os}.pslist.PsList"), format!("{os}.lsmod.Lsmod")];
+            if os == "linux" {
+                mapped = vec![
+                    "linux.pslist.PsList".into(),
+                    "linux.pstree.PsTree".into(),
+                    "linux.psaux.PsAux".into(),
+                    "linux.lsmod.Lsmod".into(),
+                    "linux.sockstat.Sockstat".into(),
+                    "linux.bash.Bash".into(),
+                    "linux.malfind.Malfind".into(),
+                ];
+            } else {
+                mapped = vec![
+                    "mac.pslist.PsList".into(),
+                    "mac.pstree.PsTree".into(),
+                    "mac.lsmod.Lsmod".into(),
+                    "mac.netstat.Netstat".into(),
+                    "mac.bash.Bash".into(),
+                ];
+            }
         }
         if mapped.is_empty() && options.contains_key("plugins") {
             return Err("No selected inventories support the detected OS.");
@@ -235,7 +332,7 @@ fn provision(
     url: &str,
     cancelled: impl Fn() -> bool,
 ) -> Result<PathBuf, &'static str> {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let root =
         crate::NativeCore::memory_symbol_root().ok_or("No safe local symbol cache directory.")?;
     let python = if cfg!(windows) {
@@ -243,7 +340,7 @@ fn provision(
     } else {
         "python3"
     };
-    let mut child = Command::new(python)
+    let mut child = crate::background_command(python)
         .args(["-I", "-B", "-c", include_str!("remote_isf.py")])
         .arg(path)
         .arg(&root)
@@ -452,7 +549,13 @@ impl IngestService {
             if manifest.mode != TechniqueMode::DataSource
                 || !matches!(
                     manifest.id.as_str(),
-                    VOLATILITY | OVERVIEW | "org.martyrdom.memory-map" | "org.martyrdom.memory-process"
+                    VOLATILITY
+                        | OVERVIEW
+                        | "org.martyrdom.memory-map"
+                        | "org.martyrdom.memory-psscan"
+                        | "org.martyrdom.memory-modules"
+                        | "org.martyrdom.memory-media"
+                        | "org.martyrdom.memory-netstrings"
                 )
                 || !technique.definition.supports_source_kind("memory-dump")
             {

@@ -147,6 +147,195 @@ pub(crate) enum DiskImageBackend {
     Ewf(EwfImage),
     VhdDynamic(VhdDynamicImage),
     VmdkSparse(VmdkSparseImage),
+    Dmg(DmgImage),
+}
+
+#[derive(Clone, Debug)]
+struct DmgRun {
+    virt_start: u64,
+    virt_end: u64,
+    kind: u32, // 0=zero, 1=raw, 2=sparse/zero, 0x80000005=zlib
+    comp_offset: u64,
+    comp_length: u64,
+}
+
+pub(crate) struct DmgImage {
+    file: ConcurrentFile,
+    virtual_len: u64,
+    runs: Vec<DmgRun>,
+    cache: Mutex<Vec<(usize, Arc<[u8]>)>>,
+}
+
+impl DmgImage {
+    fn open(path: &Path, file: File, file_len: u64) -> io::Result<Option<Self>> {
+        if file_len < 512 {
+            return Ok(None);
+        }
+        let mut footer = [0u8; 512];
+        read_exact_at(&file, file_len - 512, &mut footer)?;
+        if &footer[0..4] != b"koly" {
+            return Ok(None);
+        }
+        let data_fork_offset = u64::from_be_bytes(footer[24..32].try_into().unwrap());
+        let xml_offset = u64::from_be_bytes(footer[216..224].try_into().unwrap());
+        let xml_length = u64::from_be_bytes(footer[224..232].try_into().unwrap());
+        if xml_length == 0
+            || xml_length > 64 * 1024 * 1024
+            || xml_offset.saturating_add(xml_length) > file_len
+        {
+            return Ok(None);
+        }
+        let mut xml_bytes = vec![0u8; xml_length as usize];
+        read_exact_at(&file, xml_offset, &mut xml_bytes)?;
+        let xml = String::from_utf8_lossy(&xml_bytes);
+
+        // Extract <key>blkx</key> ... <array> ... </array> <data> base64 mish blobs.
+        let mut runs = Vec::new();
+        let mut max_end = 0u64;
+        if let Some(blkx_pos) = xml.find("<key>blkx</key>") {
+            let tail = &xml[blkx_pos..];
+            let array_end = tail.find("</array>").unwrap_or(tail.len());
+            let mut slice = &tail[..array_end];
+            while let Some(ds) = slice.find("<data>") {
+                let after = &slice[ds + 6..];
+                let Some(de) = after.find("</data>") else {
+                    break;
+                };
+                let b64: String = after[..de]
+                    .chars()
+                    .filter(|c| !c.is_ascii_whitespace())
+                    .collect();
+                slice = &after[de + 7..];
+                let Ok(mish) = base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    &b64,
+                ) else {
+                    continue;
+                };
+                if mish.len() < 204 || &mish[0..4] != b"mish" {
+                    continue;
+                }
+                let part_sector = u64::from_be_bytes(mish[8..16].try_into().unwrap());
+                let part_data_off = u64::from_be_bytes(mish[24..32].try_into().unwrap());
+                let chunk_count = u32::from_be_bytes(mish[200..204].try_into().unwrap()) as usize;
+                for c in 0..chunk_count {
+                    let off = 204 + c * 40;
+                    if off + 40 > mish.len() {
+                        break;
+                    }
+                    let kind = u32::from_be_bytes(mish[off..off + 4].try_into().unwrap());
+                    if kind == 0xffff_ffff || kind == 0x7fff_ffff {
+                        continue;
+                    }
+                    let sec_start = u64::from_be_bytes(mish[off + 8..off + 16].try_into().unwrap());
+                    let sec_cnt = u64::from_be_bytes(mish[off + 16..off + 24].try_into().unwrap());
+                    let comp_off = u64::from_be_bytes(mish[off + 24..off + 32].try_into().unwrap());
+                    let comp_len = u64::from_be_bytes(mish[off + 32..off + 40].try_into().unwrap());
+                    if sec_cnt == 0 {
+                        continue;
+                    }
+                    let virt_start = part_sector
+                        .saturating_add(sec_start)
+                        .saturating_mul(512);
+                    let virt_end = virt_start.saturating_add(sec_cnt.saturating_mul(512));
+                    max_end = max_end.max(virt_end);
+                    runs.push(DmgRun {
+                        virt_start,
+                        virt_end,
+                        kind,
+                        comp_offset: data_fork_offset
+                            .saturating_add(part_data_off)
+                            .saturating_add(comp_off),
+                        comp_length: comp_len,
+                    });
+                }
+            }
+        }
+        if runs.is_empty() || max_end == 0 {
+            return Ok(None);
+        }
+        runs.sort_by_key(|r| r.virt_start);
+        Ok(Some(Self {
+            file: ConcurrentFile::from_open(path, file),
+            virtual_len: max_end,
+            runs,
+            cache: Mutex::new(Vec::new()),
+        }))
+    }
+
+    fn decode_zlib_run(&self, run_idx: usize, run: &DmgRun) -> io::Result<Arc<[u8]>> {
+        {
+            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, data)) = cache.iter().find(|(idx, _)| *idx == run_idx) {
+                return Ok(Arc::clone(data));
+            }
+        }
+        if run.comp_length > 64 * 1024 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "DMG compressed chunk exceeds 64 MiB limit",
+            ));
+        }
+        let mut comp = vec![0u8; run.comp_length as usize];
+        self.file.read_exact_at(run.comp_offset, &mut comp)?;
+        let expected_len = (run.virt_end - run.virt_start) as usize;
+        let mut out = Vec::with_capacity(expected_len.min(32 * 1024 * 1024));
+        let mut dec = flate2::read::ZlibDecoder::new(comp.as_slice());
+        dec.read_to_end(&mut out)?;
+        if out.len() < expected_len {
+            out.resize(expected_len, 0);
+        }
+        let arc: Arc<[u8]> = Arc::from(out);
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 16 {
+            cache.remove(0);
+        }
+        cache.push((run_idx, Arc::clone(&arc)));
+        Ok(arc)
+    }
+
+    fn read_exact(&self, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
+        while !buf.is_empty() {
+            let idx = self.runs.partition_point(|r| r.virt_end <= offset);
+            if idx >= self.runs.len() || offset < self.runs[idx].virt_start {
+                let next_start = self
+                    .runs
+                    .get(idx)
+                    .map(|r| r.virt_start)
+                    .unwrap_or(self.virtual_len);
+                let gap = (next_start.saturating_sub(offset) as usize).min(buf.len());
+                buf[..gap].fill(0);
+                offset += gap as u64;
+                buf = &mut buf[gap..];
+                continue;
+            }
+            let run = &self.runs[idx];
+            let in_run = (offset - run.virt_start) as usize;
+            let take = ((run.virt_end - offset) as usize).min(buf.len());
+            match run.kind {
+                0x0000_0000 | 0x0000_0002 => {
+                    buf[..take].fill(0);
+                }
+                0x0000_0001 => {
+                    self.file
+                        .read_exact_at(run.comp_offset + in_run as u64, &mut buf[..take])?;
+                }
+                0x8000_0005 => {
+                    let dec = self.decode_zlib_run(idx, run)?;
+                    buf[..take].copy_from_slice(&dec[in_run..in_run + take]);
+                }
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        format!("unsupported DMG compression chunk type {:#x}", run.kind),
+                    ));
+                }
+            }
+            offset += take as u64;
+            buf = &mut buf[take..];
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct SplitRawImage {
@@ -467,7 +656,12 @@ impl DiskImageBackend {
         }
         if let Some(kind) = image_type {
             let lower = kind.to_ascii_lowercase();
-            if lower != "raw" && lower != "ewf" && lower != "vhd" && lower != "vmdk" {
+            if lower != "raw"
+                && lower != "ewf"
+                && lower != "vhd"
+                && lower != "vmdk"
+                && lower != "dmg"
+            {
                 return Ok(None);
             }
         }
@@ -499,21 +693,25 @@ impl DiskImageBackend {
             let mut effective_len = first_len;
             if first_len >= 512 {
                 let mut footer = [0u8; 512];
-                if read_exact_at(&first, first_len - 512, &mut footer).is_ok()
-                    && &footer[..8] == b"conectix"
-                {
-                    let disk_type = u32::from_be_bytes(footer[60..64].try_into().unwrap());
-                    if disk_type == 3 {
-                        return VhdDynamicImage::open(&segments[0], first, first_len)
-                            .map(|opt| opt.map(DiskImageBackend::VhdDynamic));
+                if read_exact_at(&first, first_len - 512, &mut footer).is_ok() {
+                    if &footer[0..4] == b"koly" {
+                        return DmgImage::open(&segments[0], first, first_len)
+                            .map(|opt| opt.map(DiskImageBackend::Dmg));
                     }
-                    if disk_type == 2 {
-                        let current_size =
-                            u64::from_be_bytes(footer[48..56].try_into().unwrap());
-                        if current_size > 0 && current_size <= first_len - 512 {
-                            effective_len = current_size;
-                        } else {
-                            effective_len = first_len - 512;
+                    if &footer[..8] == b"conectix" {
+                        let disk_type = u32::from_be_bytes(footer[60..64].try_into().unwrap());
+                        if disk_type == 3 {
+                            return VhdDynamicImage::open(&segments[0], first, first_len)
+                                .map(|opt| opt.map(DiskImageBackend::VhdDynamic));
+                        }
+                        if disk_type == 2 {
+                            let current_size =
+                                u64::from_be_bytes(footer[48..56].try_into().unwrap());
+                            if current_size > 0 && current_size <= first_len - 512 {
+                                effective_len = current_size;
+                            } else {
+                                effective_len = first_len - 512;
+                            }
                         }
                     }
                 }
@@ -533,6 +731,7 @@ impl DiskImageBackend {
             DiskImageBackend::Ewf(ewf) => ewf.total_bytes,
             DiskImageBackend::VhdDynamic(vhd) => vhd.virtual_len,
             DiskImageBackend::VmdkSparse(vmdk) => vmdk.virtual_len,
+            DiskImageBackend::Dmg(dmg) => dmg.virtual_len,
         }
     }
 
@@ -552,6 +751,7 @@ impl DiskImageBackend {
             DiskImageBackend::Ewf(ewf) => ewf.read_exact(offset, buf),
             DiskImageBackend::VhdDynamic(vhd) => vhd.read_exact(offset, buf),
             DiskImageBackend::VmdkSparse(vmdk) => vmdk.read_exact(offset, buf),
+            DiskImageBackend::Dmg(dmg) => dmg.read_exact(offset, buf),
         }
     }
 }
@@ -927,7 +1127,7 @@ enum ResolveFailure {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SliceOutcome {
+pub(crate) enum SliceOutcome {
     Hit { via_attrlist: bool, via_lznt1: bool },
     FallbackDeleted,
     FallbackMftRead,
@@ -2038,7 +2238,7 @@ impl DirectNtfsVolume {
     /// slack space into `writer`, validating exact size invariants against
     /// the catalog's `expected_size` and `output_prefix_bytes`.
     #[allow(clippy::too_many_arguments)]
-    fn stream_file_slice<W: Write>(
+    pub(crate) fn stream_file_slice<W: Write>(
         &self,
         image: &DiskImageBackend,
         meta_addr: u64,

@@ -1,8 +1,9 @@
 use crate::{time::filetime_to_rfc3339, *};
 use serde_json::{Value, json};
 use std::{
+    collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{BufReader, Read},
+    io::{BufReader, Read, Seek, SeekFrom},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -58,6 +59,10 @@ pub fn parse_input(
         ));
     }
     buf.resize(size as usize, 0);
+    // Quick directory-parent index pass so every emitted record carries a
+    // reconstructed full path (e.g. "/Users/Alice/flag.zip") instead of bare filename.
+    let dir_parents = build_dir_parent_map(&input.staged_path, total, size as usize, c, &cancel);
+    reader.seek(SeekFrom::Start(0))?;
     let mut stats = ParseStats::default();
     while stats.bytes_scanned < total {
         if cancel.load(Ordering::Relaxed) {
@@ -85,8 +90,7 @@ pub fn parse_input(
             })?;
             break;
         }
-        let start = if offset == 0 { 48 } else { 0 };
-        reader.read_exact(&mut buf[start..])?;
+        reader.read_exact(&mut buf)?;
         stats.records_seen += 1;
         stats.bytes_scanned += size;
         if stats.records_seen % 4096 == 0 {
@@ -96,7 +100,7 @@ pub fn parse_input(
             stats.zero_padding_bytes += size;
             continue;
         }
-        match decode(&mut buf, offset, input, c) {
+        match decode(&mut buf, offset, input, c, &dir_parents) {
             Ok(a) => {
                 sink.artifact(a)?;
                 stats.record(KIND);
@@ -140,6 +144,7 @@ fn decode(
     offset: u64,
     input: &InputMessage,
     c: ParseConfig,
+    dir_parents: &HashMap<u64, (u64, String)>,
 ) -> Result<Artifact, &'static str> {
     let size = b.len();
     if &b[..4] != b"FILE" || dword(b, 28) as usize != size {
@@ -233,10 +238,27 @@ fn decode(
     let timestamp = si["timestamps"]["modified"]["utc"]
         .as_str()
         .map(str::to_owned);
-    let Value::Object(attributes) = json!({"semantic_type":KIND,"platform":"windows","evidenceKind":"ntfs_mft","recordIndex":index,"recordOffset":offset,"recordLength":size,"usedBytes":used,"firstAttributeOffset":first,"fileReference":reference(number|(u64::from(word(b,16))<<48)),"baseFileReference":reference(quad(b,32)),"linkCount":word(b,18),"flags":flags,"inUse":flags&1!=0,"isDirectory":flags&2!=0,"usaOffset":usa,"usaCount":count,"sectorBytes":sector,"usaVerified":true,"standardInformation":si,"fileNames":names})
+    let mut full_path: Option<String> = None;
+    let best_name = names
+        .iter()
+        .find(|n| n["namespace"].as_u64() != Some(2))
+        .or_else(|| names.first());
+    if let Some(best) = best_name
+        && let Some(leaf) = best["filename"].as_str()
+        && !leaf.is_empty()
+    {
+        let parent_ref = best["parentFileReference"]["recordNumber"]
+            .as_u64()
+            .unwrap_or(5);
+        full_path = Some(reconstruct_full_path(leaf, parent_ref, number, dir_parents));
+    }
+    let Value::Object(mut attributes) = json!({"semantic_type":KIND,"platform":"windows","evidenceKind":"ntfs_mft","recordIndex":index,"recordOffset":offset,"recordLength":size,"usedBytes":used,"firstAttributeOffset":first,"fileReference":reference(number|(u64::from(word(b,16))<<48)),"baseFileReference":reference(quad(b,32)),"linkCount":word(b,18),"flags":flags,"inUse":flags&1!=0,"isDirectory":flags&2!=0,"usaOffset":usa,"usaCount":count,"sectorBytes":sector,"usaVerified":true,"standardInformation":si,"fileNames":names})
     else {
         unreachable!()
     };
+    if let Some(fp) = full_path {
+        attributes.insert("fullPath".into(), Value::String(fp));
+    }
     Ok(Artifact {
         artifact_type: KIND.into(),
         category: "file-system".into(),
@@ -255,4 +277,130 @@ fn decode(
             byte_length: size as u64,
         },
     })
+}
+
+fn build_dir_parent_map(
+    path: &std::path::Path,
+    total: u64,
+    size: usize,
+    c: ParseConfig,
+    cancel: &Arc<AtomicBool>,
+) -> HashMap<u64, (u64, String)> {
+    let mut map = HashMap::new();
+    let Ok(file) = File::open(path) else {
+        return map;
+    };
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
+    let mut buf = vec![0u8; size];
+    let max_slots = (total / size as u64).min(c.max_records.min(HARD_MAX_RECORDS));
+    for slot in 0..max_slots {
+        if slot % 8192 == 0 && cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if reader.read_exact(&mut buf).is_err() {
+            break;
+        }
+        if &buf[..4] != b"FILE" || dword(&buf, 28) as usize != size {
+            continue;
+        }
+        let flags = word(&buf, 22);
+        // Only directory entries can be parents in a path chain.
+        if flags & 2 == 0 {
+            continue;
+        }
+        let usa = word(&buf, 4) as usize;
+        let count = word(&buf, 6) as usize;
+        let first = word(&buf, 20) as usize;
+        let used = dword(&buf, 24) as usize;
+        if first % 8 != 0 || first + 4 > used || used > size || usa < 42 || usa % 2 != 0 || count < 2 || size % (count - 1) != 0 {
+            continue;
+        }
+        let sector = size / (count - 1);
+        if !matches!(sector, 512 | 1024 | 2048 | 4096) || usa + count * 2 > first.min(sector - 2) {
+            continue;
+        }
+        let mut usa_ok = true;
+        for n in 1..count {
+            let end = n * sector;
+            if buf[end - 2..end] != buf[usa..usa + 2] {
+                usa_ok = false;
+                break;
+            }
+            buf.copy_within(usa + 2 * n..usa + 2 * n + 2, end - 2);
+        }
+        if !usa_ok {
+            continue;
+        }
+        let number = if usa >= 48 { dword(&buf, 44) as u64 } else { slot };
+        let mut pos = first;
+        let mut best: Option<(u8, u64, String)> = None;
+        while pos + 16 <= used {
+            let a = &buf[pos..used];
+            let kind = dword(a, 0);
+            if kind == u32::MAX {
+                break;
+            }
+            let len = dword(a, 4) as usize;
+            if len < 16 || len % 8 != 0 || len > a.len() {
+                break;
+            }
+            if kind == 0x30 && a[8] == 0 && a[9] == 0 {
+                let start = word(a, 20) as usize;
+                let length = dword(a, 16) as usize;
+                if start >= 24 && start <= len && length <= len - start && length >= 66 {
+                    let v = &a[start..start + length];
+                    let nbytes = v[64] as usize * 2;
+                    let ns = v[65];
+                    if nbytes > 0 && nbytes as u64 <= c.max_filename_bytes && 66 + nbytes == v.len() && ns <= 3 {
+                        let filename: String =
+                            char::decode_utf16(v[66..].chunks_exact(2).map(|p| word(p, 0)))
+                                .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+                                .collect();
+                        let parent = quad(v, 0) & 0xffff_ffff_ffff;
+                        // Prefer Win32/Win32+DOS/POSIX (ns != 2) over DOS 8.3 (ns == 2).
+                        let replace = match &best {
+                            None => true,
+                            Some((prev_ns, _, _)) => *prev_ns == 2 && ns != 2,
+                        };
+                        if replace {
+                            best = Some((ns, parent, filename));
+                        }
+                    }
+                }
+            }
+            pos += len;
+        }
+        if let Some((_, parent, name)) = best {
+            map.insert(number, (parent, name));
+        }
+    }
+    map
+}
+
+fn reconstruct_full_path(
+    leaf: &str,
+    mut parent: u64,
+    self_num: u64,
+    dir_parents: &HashMap<u64, (u64, String)>,
+) -> String {
+    if self_num == 5 || leaf == "." {
+        return "/".into();
+    }
+    let mut parts = vec![leaf];
+    let mut visited = HashSet::new();
+    visited.insert(self_num);
+    for _ in 0..64 {
+        if parent == 5 || !visited.insert(parent) {
+            break;
+        }
+        let Some((next_parent, name)) = dir_parents.get(&parent) else {
+            break;
+        };
+        if !name.is_empty() && name != "." {
+            parts.push(name.as_str());
+        }
+        parent = *next_parent;
+    }
+    parts.reverse();
+    format!("/{}", parts.join("/"))
 }

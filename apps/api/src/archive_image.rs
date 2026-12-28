@@ -1555,3 +1555,142 @@ pub(crate) fn extract_logical_to_cache(
     entries.extend(files);
     Ok(entries)
 }
+
+#[derive(Debug, Clone)]
+pub(crate) struct ListedArchiveMember {
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+pub(crate) fn list_archive_members(path: &Path) -> AppResult<(ArchiveKind, Vec<ListedArchiveMember>)> {
+    let kind = ArchiveKind::from_path(path).ok_or_else(|| {
+        AppError::BadRequest("unsupported archive format for inline browsing".into())
+    })?;
+
+    if kind.is_single_stream() {
+        let inner = stripped_stream_filename(path)
+            .ok_or_else(|| AppError::BadRequest("invalid compressed filename".into()))?;
+        return Ok((
+            kind,
+            vec![ListedArchiveMember {
+                path: inner,
+                is_dir: false,
+                size: 0,
+            }],
+        ));
+    }
+
+    if kind.is_tar_family() {
+        let mut members = Vec::new();
+        let mut seen = HashSet::new();
+        if matches!(kind, ArchiveKind::Tar | ArchiveKind::Ova) {
+            let mut file = open_readonly(path).map_err(AppError::BadRequest)?;
+            scan_tar_file_seekable(&mut file, 0, |meta, _| {
+                if seen.insert(meta.normalized_path.clone()) {
+                    members.push(ListedArchiveMember {
+                        path: meta.normalized_path,
+                        is_dir: meta.directory,
+                        size: meta.size,
+                    });
+                }
+                Ok(members.len() < MAX_ZIP_ENTRIES)
+            })
+            .map_err(AppError::BadRequest)?;
+        } else {
+            let mut reader = spawn_decompressor(kind, path).map_err(AppError::BadRequest)?;
+            scan_tar_stream(reader.as_mut(), 0, |meta, _| {
+                if seen.insert(meta.normalized_path.clone()) {
+                    members.push(ListedArchiveMember {
+                        path: meta.normalized_path,
+                        is_dir: meta.directory,
+                        size: meta.size,
+                    });
+                }
+                Ok(members.len() < MAX_ZIP_ENTRIES)
+            })
+            .map_err(AppError::BadRequest)?;
+        }
+        return Ok((kind, members));
+    }
+
+    let listed = list_7z_entries(path).map_err(AppError::BadRequest)?;
+    let mut members = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in listed {
+        if !entry.symlink && !entry.encrypted && seen.insert(entry.normalized_path.clone()) {
+            members.push(ListedArchiveMember {
+                path: entry.normalized_path,
+                is_dir: entry.directory,
+                size: entry.size,
+            });
+        }
+    }
+    Ok((kind, members))
+}
+
+pub(crate) fn read_archive_member_bytes(
+    path: &Path,
+    norm_entry: &str,
+    max_bytes: u64,
+) -> AppResult<Vec<u8>> {
+    let kind = ArchiveKind::from_path(path).ok_or_else(|| {
+        AppError::BadRequest("unsupported archive format for inline reading".into())
+    })?;
+
+    if kind.is_single_stream() {
+        let reader = spawn_decompressor(kind, path).map_err(AppError::BadRequest)?;
+        let mut out = Vec::new();
+        reader
+            .take(max_bytes)
+            .read_to_end(&mut out)
+            .map_err(|e| AppError::Conflict(format!("archive stream read failed: {e}")))?;
+        return Ok(out);
+    }
+
+    if kind.is_tar_family() {
+        let mut found: Option<Vec<u8>> = None;
+        if matches!(kind, ArchiveKind::Tar | ArchiveKind::Ova) {
+            let mut file = open_readonly(path).map_err(AppError::BadRequest)?;
+            scan_tar_file_seekable(&mut file, 0, |meta, reader| {
+                if meta.normalized_path == norm_entry && !meta.directory {
+                    let take = meta.size.min(max_bytes);
+                    let mut buf = Vec::with_capacity((take as usize).min(4 * 1024 * 1024));
+                    reader
+                        .take(take)
+                        .read_to_end(&mut buf)
+                        .map_err(|e| format!("TAR member read failed: {e}"))?;
+                    found = Some(buf);
+                    return Ok(false);
+                }
+                Ok(true)
+            })
+            .map_err(AppError::BadRequest)?;
+        } else {
+            let mut reader = spawn_decompressor(kind, path).map_err(AppError::BadRequest)?;
+            scan_tar_stream(reader.as_mut(), 0, |meta, member_reader| {
+                if meta.normalized_path == norm_entry && !meta.directory {
+                    let take = meta.size.min(max_bytes);
+                    let mut buf = Vec::with_capacity((take as usize).min(4 * 1024 * 1024));
+                    member_reader
+                        .take(take)
+                        .read_to_end(&mut buf)
+                        .map_err(|e| format!("TAR member read failed: {e}"))?;
+                    found = Some(buf);
+                    return Ok(false);
+                }
+                Ok(true)
+            })
+            .map_err(AppError::BadRequest)?;
+        }
+        return found.ok_or_else(|| AppError::NotFound(format!("archive entry '{norm_entry}'")));
+    }
+
+    let listed = list_7z_entries(path).map_err(AppError::BadRequest)?;
+    let entry = listed
+        .into_iter()
+        .find(|e| !e.directory && !e.symlink && !e.encrypted && e.normalized_path == norm_entry)
+        .ok_or_else(|| AppError::NotFound(format!("archive entry '{norm_entry}'")))?;
+    let limit = (max_bytes as usize).min(entry.size.max(1) as usize);
+    read_7z_member_prefix(path, &entry.raw_path, limit).map_err(AppError::Conflict)
+}

@@ -38,6 +38,9 @@ pub fn inspect(path: &Path, cancelled: &AtomicBool) -> io::Result<Value> {
         container(&mut file, size, &h[..len], &mut a)?;
         if a["format"] == "raw" && size >= 4096 {
             kuser_shared_data(&mut file, &mut a)?;
+            if a["format"] == "raw" {
+                windows_kernel_raw(&mut file, size, &mut a)?;
+            }
         }
     }
     a["format_basis"] = json!(if a["format"] == "raw" {
@@ -230,6 +233,98 @@ fn kuser_shared_data(file: &mut File, a: &mut Value) -> io::Result<()> {
             a["timestamp_unix"] = json!(unix_secs);
         }
     }
+    Ok(())
+}
+
+fn windows_kernel_raw(file: &mut File, size: u64, a: &mut Value) -> io::Result<()> {
+    let scan_len = size.min(16 * 1024 * 1024) as usize;
+    if scan_len < 4096 {
+        return Ok(());
+    }
+    file.seek(SeekFrom::Start(0))?;
+    let mut buf = vec![0u8; scan_len];
+    file.read_exact(&mut buf)?;
+
+    let mut pdb_name: Option<String> = None;
+    let mut has_kdbg = false;
+    let mut arch: Option<&'static str> = None;
+    let mut ts: Option<u32> = None;
+
+    for i in 0..scan_len.saturating_sub(40) {
+        if !has_kdbg && &buf[i..i + 4] == b"KDBG" && i >= 8 {
+            let ksize = le32(&buf, i + 4);
+            if (0x200..=0x600).contains(&ksize) {
+                has_kdbg = true;
+            }
+        }
+        if pdb_name.is_none() && &buf[i..i + 4] == b"RSDS" {
+            let tail = &buf[i + 24..(i + 44).min(scan_len)];
+            for known in ["ntkrpamp.pdb", "ntkrnlpa.pdb", "ntkrnlmp.pdb", "ntoskrnl.pdb"] {
+                if tail.len() >= known.len()
+                    && tail[..known.len()].eq_ignore_ascii_case(known.as_bytes())
+                {
+                    pdb_name = Some(known.to_owned());
+                    break;
+                }
+            }
+        }
+        if has_kdbg && pdb_name.is_some() {
+            break;
+        }
+    }
+
+    if !has_kdbg && pdb_name.is_none() {
+        return Ok(());
+    }
+
+    let mut p = 0usize;
+    while p + 4096 <= scan_len.min(8 * 1024 * 1024) {
+        if buf[p] == b'M' && buf[p + 1] == b'Z' {
+            let off = le32(&buf, p + 0x3c) as usize;
+            if (0x40..0x400).contains(&off) && p + off + 16 <= scan_len && &buf[p + off..p + off + 4] == b"PE\0\0" {
+                let mach = u16::from_le_bytes([buf[p + off + 4], buf[p + off + 5]]);
+                arch = match mach {
+                    0x8664 => Some("x86_64"),
+                    0x014c => Some("x86"),
+                    0xaa64 => Some("arm64"),
+                    _ => None,
+                };
+                let t = le32(&buf, p + off + 8);
+                if t > 0x4000_0000 {
+                    ts = Some(t);
+                }
+                if arch.is_some() {
+                    break;
+                }
+            }
+        }
+        p += 4096;
+    }
+
+    a["format"] = json!("windows-kernel-raw");
+    a["platform"] = json!("windows");
+    a["endianness"] = json!("little");
+    if let Some(ar) = arch {
+        a["architecture"] = json!(ar);
+        a["bits"] = json!(if ar == "x86" { 32 } else { 64 });
+    } else if pdb_name
+        .as_deref()
+        .is_some_and(|n| n.eq_ignore_ascii_case("ntkrpamp.pdb") || n.eq_ignore_ascii_case("ntkrnlpa.pdb"))
+    {
+        a["architecture"] = json!("x86");
+        a["bits"] = json!(32);
+    }
+    let profile = match (a["architecture"].as_str(), ts) {
+        (Some("x86"), Some(t)) if t < 0x4900_0000 => "WinXPSP3x86",
+        (Some("x86"), _) => "Win7SP1x86",
+        (Some("x86_64"), Some(t)) if t >= 0x5500_0000 => "Win10x64_19041",
+        _ => "Win7SP1x64",
+    };
+    let sys_ver = match &pdb_name {
+        Some(pdb) => format!("Windows kernel ({pdb}, profile {profile})"),
+        None => format!("Windows kernel (KDBG, profile {profile})"),
+    };
+    a["system_version"] = json!(sys_ver);
     Ok(())
 }
 

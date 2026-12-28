@@ -264,7 +264,7 @@ fn closed_config() {
     use martyrdom_volatility::VolatilityConfig;
     assert!(VolatilityConfig::from_json(&json!({})).is_ok());
     for config in [
-        json!({"plugins":["windows.cmdline.CmdLine"]}),
+        json!({"plugins":["windows.unlisted.FakePlugin"]}),
         json!({"plugins":["windows.pslist.Other"]}),
         json!({"plugins":[{"name":"windows.pslist.PsList","arguments":["--dump"]}]}),
         json!({"arguments":["--dump"]}),

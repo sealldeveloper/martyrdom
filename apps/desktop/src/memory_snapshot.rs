@@ -119,7 +119,8 @@ fn build(
         core.verified_memory_path(case, source)
             .map_err(|e| e.to_string())
     };
-    let dump = verify()?;
+    let verified_dump = verify()?;
+    let dump = strip_windows_verbatim_disk(verified_dump.clone());
     let helper = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name("memory")
@@ -143,8 +144,8 @@ fn build(
     } else {
         "python3"
     };
-    let mut child = Command::new(python)
-        .args(["-I", "-B"])
+    let mut cmd = Command::new(python);
+    cmd.args(["-I", "-B"])
         .arg(helper)
         .arg(&dump)
         .arg(dir.path())
@@ -153,7 +154,14 @@ fn build(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .env_remove("MARTYRDOM_SESSION_TOKEN")
-        .env_remove("MARTYRDOM_SESSION_PORT")
+        .env_remove("MARTYRDOM_SESSION_PORT");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|_| "MemProcFS requires Python 3 on PATH.".to_string())?;
     let started = Instant::now();
@@ -169,7 +177,7 @@ fn build(
             }
         }
     }
-    if verify()? != dump
+    if verify()? != verified_dump
         || !dir
             .path()
             .read_dir()
@@ -178,4 +186,23 @@ fn build(
         return Err("Memory source changed or snapshot is empty.".into());
     }
     Ok(dir)
+}
+
+fn strip_windows_verbatim_disk(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(text) = path.to_str()
+            && let Some(stripped) = text.strip_prefix(r"\\?\")
+            && stripped.len() < 260
+            && stripped
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphabetic)
+            && stripped.as_bytes().get(1) == Some(&b':')
+            && stripped.as_bytes().get(2) == Some(&b'\\')
+        {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
 }

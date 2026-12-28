@@ -64,7 +64,7 @@ pub fn stream_export(
         }
         *total += 1;
         let mut attrs = row
-            .map(|row| project(&row, plugin.category))
+            .map(|row| project(&row, plugin))
             .unwrap_or_default();
         if attrs.is_empty() {
             stats.skipped += 1;
@@ -154,16 +154,48 @@ pub fn stream_export(
     Ok(stats)
 }
 
-fn project(row: &Map<String, Value>, kind: PluginCategory) -> Map<String, Value> {
+fn project(row: &Map<String, Value>, plugin: &PluginSpec) -> Map<String, Value> {
+    let kind = plugin.category;
+    let include_cmdline = matches!(
+        plugin.name,
+        "windows.cmdline.CmdLine" | "cmdline" | "linux.psaux.PsAux"
+    );
     let columns: &[(&str, &[&str])] = match kind {
-        PluginCategory::Process => &[
+        PluginCategory::Process if include_cmdline => &[
             ("pid", &["PID"]),
             ("ppid", &["PPID"]),
-            ("process_name", &["ImageFileName", "Name", "COMM"]),
+            ("process_name", &["ImageFileName", "Name", "COMM", "Process"]),
+            ("command_line", &["Args", "Arguments", "CommandLine", "Cmd"]),
             ("threads", &["Threads", "Thds"]),
             ("handles", &["Handles", "Hnds"]),
             ("session_id", &["SessionId", "Sess"]),
             ("wow64", &["Wow64"]),
+            ("in_pslist", &["pslist"]),
+            ("in_psscan", &["psscan"]),
+            ("in_thrdscan", &["thrdproc"]),
+            (
+                "create_time",
+                &[
+                    "CreateTime",
+                    "Start",
+                    "Time created",
+                    "CREATION TIME",
+                    "Start Time",
+                ],
+            ),
+            ("exit_time", &["ExitTime", "Exit", "Time exited"]),
+        ],
+        PluginCategory::Process => &[
+            ("pid", &["PID"]),
+            ("ppid", &["PPID"]),
+            ("process_name", &["ImageFileName", "Name", "COMM", "Process"]),
+            ("threads", &["Threads", "Thds"]),
+            ("handles", &["Handles", "Hnds"]),
+            ("session_id", &["SessionId", "Sess"]),
+            ("wow64", &["Wow64"]),
+            ("in_pslist", &["pslist"]),
+            ("in_psscan", &["psscan"]),
+            ("in_thrdscan", &["thrdproc"]),
             (
                 "create_time",
                 &[
@@ -182,6 +214,8 @@ fn project(row: &Map<String, Value>, kind: PluginCategory) -> Map<String, Value>
             ("offset", &["Offset"]),
             ("size", &["Size", "SizeOfImage"]),
             ("code_size", &["Code Size"]),
+            ("pid", &["PID"]),
+            ("process_name", &["Process"]),
             ("path", &["Path", "FullDllName", "File"]),
         ],
         PluginCategory::Service => &[
@@ -194,21 +228,29 @@ fn project(row: &Map<String, Value>, kind: PluginCategory) -> Map<String, Value>
         ],
         PluginCategory::Hive => &[("hive_path", &["FileFullPath"]), ("offset", &["Offset"])],
         PluginCategory::Network => &[
-            ("protocol", &["Proto", "Protocol"]),
-            ("local_address", &["LocalAddr", "Local Address"]),
-            ("local_port", &["LocalPort", "Local Port"]),
+            ("protocol", &["Proto", "Protocol", "Type"]),
+            ("local_address", &["LocalAddr", "Local Address", "SrcAddr", "Local IP"]),
+            ("local_port", &["LocalPort", "Local Port", "SrcPort"]),
             (
                 "remote_address",
-                &["ForeignAddr", "Foreign Address", "RemoteAddr"],
+                &["ForeignAddr", "Foreign Address", "RemoteAddr", "DstAddr", "Remote IP"],
             ),
             (
                 "remote_port",
-                &["ForeignPort", "Foreign Port", "RemotePort"],
+                &["ForeignPort", "Foreign Port", "RemotePort", "DstPort"],
             ),
             ("state", &["State"]),
-            ("pid", &["PID"]),
-            ("process_name", &["Owner", "Process"]),
+            ("pid", &["PID", "Pid"]),
+            ("process_name", &["Owner", "Process", "COMM"]),
             ("created", &["Created", "CreateTime"]),
+        ],
+        PluginCategory::Indicator => &[
+            ("kind", &["Tag", "Protection", "CommandTime"]),
+            ("value", &["Command", "Protection", "Start VPN", "Process"]),
+            ("pid", &["PID", "Pid"]),
+            ("process_name", &["Process", "Name", "COMM"]),
+            ("offset", &["Start VPN", "Offset"]),
+            ("encoding", &["End VPN", "Notes"]),
         ],
     };
     let mut result = Map::new();

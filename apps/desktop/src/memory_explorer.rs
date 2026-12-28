@@ -390,7 +390,19 @@ fn coverage(
 ) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.strong("Latest technique runs");
-        let names: &[&str] = if snapshot { &["memprocfs"] } else { &["memory-overview", "memory-process", "memory-map", "volatility"] };
+        let names: &[&str] = if snapshot {
+            &["memprocfs"]
+        } else {
+            &[
+                "memory-overview",
+                "memory-psscan",
+                "memory-modules",
+                "memory-media",
+                "memory-netstrings",
+                "memory-map",
+                "volatility",
+            ]
+        };
         for &name in names {
             let id = format!("org.martyrdom.{name}");
             ui.horizontal_wrapped(|ui| {
@@ -623,7 +635,7 @@ fn media_table(
         &cache.filtered
     };
     if matches.is_empty() {
-        ui.weak("No matching records. Run Process dump analyzer on this memory dump.");
+        ui.weak("No matching records. Run Memory image & framebuffer carver on this memory dump.");
         return None;
     }
     let mut clicked = None;

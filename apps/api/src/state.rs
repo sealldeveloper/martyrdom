@@ -34,6 +34,7 @@ pub struct AppState {
     pub ingest: IngestService,
     pub deletion: Arc<crate::deletion::DeletionService>,
     pub(crate) image_content: Arc<TskImageContentReader>,
+    pub(crate) inline_containers: Arc<crate::inline_container::InlineContainerCache>,
     pub(crate) bitlocker_leases: BitlockerLeases,
     pub(crate) favicon_cache: Arc<FaviconCache>,
     pub(crate) artifact_declaration_facets: Arc<OnceLock<Vec<ArtifactDeclarationFacet>>>,
@@ -180,6 +181,9 @@ impl AppState {
             image_content.clone(),
             &config.data_dir,
         )?);
+        let inline_containers = Arc::new(crate::inline_container::InlineContainerCache::new(
+            config.data_dir.join("inline-containers"),
+        ));
         Ok(Self {
             config,
             control,
@@ -190,6 +194,7 @@ impl AppState {
             ingest,
             deletion,
             image_content,
+            inline_containers,
             bitlocker_leases,
             favicon_cache,
             artifact_declaration_facets: Arc::new(OnceLock::new()),

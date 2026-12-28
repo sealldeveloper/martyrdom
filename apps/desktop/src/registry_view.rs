@@ -281,13 +281,17 @@ pub struct RegistryView {
     nav: Navigation,
     show_catalog: bool,
     compact_catalog: bool,
+    hive_filter: String,
+    hive_sidebar_width: f32,
     table_height: Option<f32>,
     tree_fraction: f32,
     limit: u16,
 }
 
+#[allow(dead_code)]
 const HIVE_GRIP_HEIGHT: f32 = 12.;
 
+#[allow(dead_code)]
 fn hive_table_height(space: f32, requested: Option<f32>) -> f32 {
     // Leave one hive row and enough explorer space for the open/retry controls.
     requested
@@ -295,6 +299,7 @@ fn hive_table_height(space: f32, requested: Option<f32>) -> f32 {
         .clamp(26., (space - 150.).max(26.))
 }
 
+#[allow(dead_code)]
 fn hive_grip(ui: &mut egui::Ui, space: f32, height: f32, requested: &mut Option<f32>) {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), HIVE_GRIP_HEIGHT),
@@ -362,8 +367,10 @@ impl RegistryView {
             nav: Navigation::default(),
             show_catalog: true,
             compact_catalog: false,
+            hive_filter: String::new(),
+            hive_sidebar_width: 240.0,
             table_height: None,
-            tree_fraction: 0.32,
+            tree_fraction: 0.34,
             limit: PAGE_LIMIT,
         }
     }
@@ -1169,52 +1176,198 @@ impl RegistryView {
         })
     }
 
-    /// Displays a bounded, virtualized tree plus hive metadata, search, values,
-    /// typed preview and exact evidence provenance. All returned requests must
-    /// be executed asynchronously by the host worker.
+    /// Displays a bounded, virtualized 3-pane Registry workspace (Hives sidebar,
+    /// Key tree / Search, Values grid & Inspector) with exact evidence provenance.
+    /// All returned requests must be executed asynchronously by the host worker.
     pub fn show(&mut self, ui: &mut egui::Ui) -> Vec<Action> {
-        egui::ScrollArea::vertical()
-            .id_salt(("registry-page", self.scope()))
-            .auto_shrink([false, false])
-            .show(ui, |ui| self.show_page(ui))
-            .inner
+        let compact = ui.available_width() < 720.0 || ui.available_height() < 340.0;
+        if compact {
+            egui::ScrollArea::vertical()
+                .id_salt(("registry-page", self.scope()))
+                .auto_shrink([false, false])
+                .show(ui, |ui| self.show_compact_page(ui))
+                .inner
+        } else {
+            self.show_three_pane_page(ui)
+        }
     }
 
-    fn show_page(&mut self, ui: &mut egui::Ui) -> Vec<Action> {
-        let mut actions = Vec::new();
-        if self.scope.is_none() {
-            ui.label("Select a case to discover registry evidence.");
-            return actions;
-        }
+    fn filtered_hive_indices(&self) -> Vec<usize> {
+        let Some(page) = self.catalog.page.as_ref() else {
+            return Vec::new();
+        };
+        let needle = self.hive_filter.trim().to_ascii_lowercase();
+        page.items
+            .iter()
+            .enumerate()
+            .filter(|(_, hive)| {
+                needle.is_empty()
+                    || hive.display_name.to_ascii_lowercase().contains(&needle)
+                    || hive.source_path.to_ascii_lowercase().contains(&needle)
+                    || hive_kind_label(hive.hive_kind)
+                        .to_ascii_lowercase()
+                        .contains(&needle)
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn show_top_toolbar(&mut self, ui: &mut egui::Ui, compact: bool, actions: &mut Vec<Action>) {
+        let total_hives = self
+            .catalog
+            .page
+            .as_ref()
+            .map(|p| p.items.len())
+            .unwrap_or(0);
         let mut page_size = self.limit;
-        let wide = ui.available_width() >= 570.;
-        let compact = ui.available_width() < 660. || ui.available_height() < 320.;
         ui.horizontal_wrapped(|ui| {
-            if self.selected_locator.is_some() {
-                let visible = if compact {
-                    &mut self.compact_catalog
-                } else {
-                    &mut self.show_catalog
-                };
-                ui.toggle_value(visible, "Hives")
-                    .on_hover_text("Show or hide the hive list");
+            let toggle_label = if total_hives > 0 {
+                format!("Hives ({total_hives})")
+            } else {
+                "Hives".into()
+            };
+            let visible = if compact {
+                &mut self.compact_catalog
+            } else {
+                &mut self.show_catalog
+            };
+            ui.toggle_value(visible, toggle_label)
+                .on_hover_text("Toggle the registry hives sidebar");
+
+            if let Some(locator) = self.selected_locator.clone() {
+                ui.separator();
+                if let Some(opened) = self.opened.clone() {
+                    let meta = &opened.metadata;
+                    let badge_color = if !meta.checksum_valid {
+                        ERROR
+                    } else if meta.dirty {
+                        WARNING
+                    } else {
+                        Color32::from_rgb(94, 198, 132)
+                    };
+                    ui.colored_label(badge_color, "●")
+                        .on_hover_text(if !meta.checksum_valid {
+                            "Checksum invalid"
+                        } else if meta.dirty {
+                            "Dirty hive (transaction logs may apply)"
+                        } else {
+                            "Clean hive · Checksum valid"
+                        });
+                    ui.strong(hive_kind_label(meta.hive_kind));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(hive_path(&meta.identity.source_path)).weak(),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(format!(
+                        "{}\n{} bytes\nSource: {}\nFile: {}",
+                        meta.identity.source_path,
+                        meta.identity.byte_length,
+                        locator.data_source_id,
+                        locator.file_id
+                    ));
+                    ui.menu_button("Hive info", |ui| {
+                        ui.set_max_width(420.0);
+                        ui.strong(format!(
+                            "{} · {} bytes",
+                            hive_kind_label(meta.hive_kind),
+                            meta.identity.byte_length
+                        ));
+                        ui.weak(&meta.identity.source_path);
+                        ui.separator();
+                        ui.label(format!(
+                            "Status: {} · {} · {:?}",
+                            if meta.dirty { "Dirty" } else { "Clean" },
+                            if meta.checksum_valid {
+                                "Checksum valid"
+                            } else {
+                                "Checksum invalid"
+                            },
+                            meta.recovery_state
+                        ));
+                        ui.label(format!(
+                            "Sequence: {} / {} · Root cell: {} · Bins: {} bytes",
+                            meta.primary_sequence_number,
+                            meta.secondary_sequence_number,
+                            meta.root_cell_offset,
+                            meta.hive_bins_data_size
+                        ));
+                        last_written(ui, &meta.last_written);
+                        ui.label(format!(
+                            "Deleted recovery: {}",
+                            if meta.deleted_recovery_enabled {
+                                "enabled"
+                            } else {
+                                "disabled"
+                            }
+                        ));
+                        ui.weak(format!("Source ID: {}", locator.data_source_id));
+                        ui.weak(format!("File ID: {}", locator.file_id));
+                        ui.weak(format!("Snapshot: {}", meta.snapshot_token));
+                        if !meta.transaction_logs.is_empty() {
+                            ui.separator();
+                            ui.strong("Transaction logs");
+                            for log in &meta.transaction_logs {
+                                ui.label(format!(
+                                    "{} · {} bytes ({})",
+                                    log.display_name,
+                                    log.byte_length,
+                                    if log.supplied_to_parser {
+                                        "replayed"
+                                    } else {
+                                        "not supplied"
+                                    }
+                                ))
+                                .on_hover_text(&log.source_path);
+                            }
+                        }
+                    });
+                } else if let Some(path) = self.catalog.page.as_ref().and_then(|page| {
+                    page.items
+                        .iter()
+                        .find(|h| h.locator == locator)
+                        .map(|h| h.source_path.as_str())
+                }) {
+                    ui.add(egui::Label::new(hive_path(path)).truncate());
+                }
             }
-            ui.label("Page size");
-            egui::ComboBox::from_id_salt("registry-page-size")
-                .selected_text(page_size.to_string())
-                .show_ui(ui, |ui| {
-                    for limit in [25, 50, 100, 250] {
-                        ui.selectable_value(&mut page_size, limit, limit.to_string());
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::ComboBox::from_id_salt("registry-page-size")
+                    .width(56.0)
+                    .selected_text(format!("{page_size}/pg"))
+                    .show_ui(ui, |ui| {
+                        for limit in [25, 50, 100, 250] {
+                            ui.selectable_value(&mut page_size, limit, format!("{limit} / page"));
+                        }
+                    });
+                if ui
+                    .button("Refresh")
+                    .on_hover_text("Re-scan registry hive candidates")
+                    .clicked()
+                    && let Some(request) = self.refresh_catalog()
+                {
+                    actions.push(Action::Request(request));
+                }
+                if let Some(locator) = self.selected_locator.clone() {
+                    if ui
+                        .button("Reload")
+                        .on_hover_text("Reload the currently open registry hive")
+                        .clicked()
+                        && let Some(request) = self.refresh_hive()
+                    {
+                        actions.push(Action::Request(request));
                     }
-                });
-            if ui.button("Refresh hives").clicked()
-                && let Some(request) = self.refresh_catalog()
-            {
-                actions.push(Action::Request(request));
-            }
-            let notice = "Read-only · candidates require validation";
-            ui.weak(if wide { notice } else { "Read-only" })
-                .on_hover_text(notice);
+                    if ui
+                        .add_enabled(self.inspection.is_none(), egui::Button::new("Open file"))
+                        .on_hover_text("Inspect this hive file in the file viewer")
+                        .clicked()
+                    {
+                        actions.push(Action::OpenIndexedFile(locator));
+                    }
+                }
+            });
         });
         if let Some(error) = &self.input_error {
             ui.colored_label(ERROR, error);
@@ -1222,252 +1375,315 @@ impl RegistryView {
         for request in self.set_page_size(page_size) {
             actions.push(Action::Request(request));
         }
-        if let Some(error) = self.catalog.error.clone() {
-            ui.colored_label(
-                if self.catalog.page.is_some() {
-                    WARNING
+    }
+
+    fn show_hive_sidebar(
+        &mut self,
+        ui: &mut egui::Ui,
+        height: f32,
+        actions: &mut Vec<Action>,
+    ) -> bool {
+        let mut clicked = None;
+        let mut opened_new = false;
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                let clear_w = if self.hive_filter.is_empty() {
+                    0.0
                 } else {
-                    ERROR
-                },
-                format!("Hive catalog unavailable: {error}"),
-            );
-            if ui.button("Retry hive discovery").clicked() {
-                if let Some(request) = self.refresh_catalog() {
+                    24.0
+                };
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.hive_filter)
+                        .desired_width((ui.available_width() - clear_w - 6.0).max(80.0))
+                        .hint_text("Filter hives..."),
+                );
+                if !self.hive_filter.is_empty() && ui.small_button("×").clicked() {
+                    self.hive_filter.clear();
+                }
+            });
+            ui.add_space(4.0);
+            if self.catalog.pending.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak("Discovering hives...");
+                });
+            }
+            if let Some(error) = self.catalog.error.clone() {
+                ui.colored_label(
+                    if self.catalog.page.is_some() {
+                        WARNING
+                    } else {
+                        ERROR
+                    },
+                    format!("Catalog error: {error}"),
+                );
+                if ui.small_button("Retry discovery").clicked()
+                    && let Some(request) = self.refresh_catalog()
+                {
                     actions.push(Action::Request(request));
                 }
             }
-        }
-        if self.catalog.pending.is_some() {
-            ui.spinner();
-            ui.label("Discovering registry hives…");
-        }
-        let hives = self
-            .catalog
-            .page
-            .as_ref()
-            .map(|page| page.items.as_slice())
-            .unwrap_or_default();
-        let mut clicked = None;
-        if self.catalog.pending.is_none() && self.catalog.error.is_none() && hives.is_empty() {
-            ui.label("No indexed registry-hive candidates.");
-        }
-        let selected = self.selected_locator.is_some();
-        let list_visible = !selected
-            || if compact {
-                self.compact_catalog
-            } else {
-                self.show_catalog
-            };
-        if list_visible && !hives.is_empty() {
-            let size = egui::vec2(ui.available_width(), 26.);
-            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            ui.painter()
-                .rect_filled(rect, 3., ui.visuals().faint_bg_color);
-            hive_columns(
-                ui,
-                rect,
-                "Hive file",
-                "Folder",
-                ui.visuals().strong_text_color(),
-            );
-            let split = selected && !compact;
-            let space = ui.available_height() - HIVE_GRIP_HEIGHT - 2. * ui.spacing().item_spacing.y;
-            let height = if split {
-                hive_table_height(space, self.table_height)
-            } else if self.initial_file_id.is_some() && !selected {
-                (ui.available_height() - 65.).max(26.)
-            } else {
-                ui.available_height().max(26.)
-            };
-            egui::ScrollArea::vertical()
-                .id_salt("registry-candidates")
-                .auto_shrink([false, false])
-                .min_scrolled_height(26.)
-                .max_height(height)
-                .show_rows(ui, 26., hives.len(), |ui, rows| {
-                    for hive in &hives[rows] {
-                        let selected = self.selected_locator.as_ref() == Some(&hive.locator);
-                        if hive_row(ui, hive, selected).clicked() {
-                            clicked = Some(hive.locator.clone());
+            let filtered = self.filtered_hive_indices();
+            let hives = self
+                .catalog
+                .page
+                .as_ref()
+                .map(|p| p.items.as_slice())
+                .unwrap_or_default();
+            if self.catalog.pending.is_none() && self.catalog.error.is_none() && hives.is_empty() {
+                ui.weak("No indexed registry hives found in this scope.");
+            } else if filtered.is_empty() && !hives.is_empty() {
+                ui.weak("No hives match your filter.");
+            } else if !filtered.is_empty() {
+                let list_h = (height - 38.0).max(48.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("registry-hive-sidebar-list")
+                    .auto_shrink([false, false])
+                    .max_height(list_h)
+                    .show_rows(ui, 42.0, filtered.len(), |ui, range| {
+                        for &idx in &filtered[range] {
+                            let hive = &hives[idx];
+                            let selected = self.selected_locator.as_ref() == Some(&hive.locator);
+                            if hive_card(ui, hive, selected).clicked() {
+                                clicked = Some(hive.locator.clone());
+                            }
                         }
-                    }
-                });
-            if split {
-                hive_grip(ui, space, height, &mut self.table_height);
-            } else if selected && clicked.is_none() {
-                return actions;
+                    });
             }
-        }
+        });
         if let Some(locator) = clicked {
             self.compact_catalog = false;
             if let Some(request) = self.select_hive(&locator) {
                 actions.push(Action::Request(request));
-            }
-            if compact || !selected {
-                ui.ctx().request_repaint();
-                return actions;
+                opened_new = true;
             }
         }
-        let Some(locator) = self.selected_locator.clone() else {
+        opened_new
+    }
+
+    fn show_three_pane_page(&mut self, ui: &mut egui::Ui) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if self.scope.is_none() {
+            ui.label("Select a case to discover registry evidence.");
+            return actions;
+        }
+        self.show_top_toolbar(ui, false, &mut actions);
+        ui.separator();
+
+        let total_w = ui.available_width().max(400.0);
+        let pane_h = ui.available_height().max(220.0);
+        let sidebar_visible = self.show_catalog || self.selected_locator.is_none();
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+
+            let mut remaining_w = total_w;
+            if sidebar_visible {
+                let sidebar_w = self
+                    .hive_sidebar_width
+                    .clamp(175.0, (total_w * 0.34).max(190.0));
+                ui.allocate_ui_with_layout(
+                    egui::vec2(sidebar_w, pane_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(sidebar_w);
+                        ui.set_max_height(pane_h);
+                        self.show_hive_sidebar(ui, pane_h, &mut actions);
+                    },
+                );
+                let (grip_rect, grip) =
+                    ui.allocate_exact_size(egui::vec2(7.0, pane_h), egui::Sense::click_and_drag());
+                let grip = grip
+                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+                    .on_hover_text("Drag to resize hives list · Double-click to reset");
+                if grip.double_clicked() {
+                    self.hive_sidebar_width = 240.0;
+                } else if grip.dragged() {
+                    self.hive_sidebar_width =
+                        (sidebar_w + grip.drag_delta().x).clamp(175.0, (total_w * 0.38).max(220.0));
+                }
+                let color = if grip.hovered() || grip.dragged() {
+                    crate::theme::ACCENT
+                } else {
+                    ui.visuals().widgets.noninteractive.bg_stroke.color
+                };
+                ui.painter()
+                    .vline(grip_rect.center().x, grip_rect.y_range(), (1.0, color));
+                remaining_w = (total_w - sidebar_w - 15.0).max(320.0);
+            }
+
+            // Right workspace (Key tree + Values)
+            ui.allocate_ui_with_layout(
+                egui::vec2(remaining_w, pane_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(remaining_w);
+                    ui.set_max_height(pane_h);
+                    self.show_workspace_panes(ui, remaining_w, pane_h, &mut actions);
+                },
+            );
+        });
+        actions
+    }
+
+    fn show_workspace_panes(
+        &mut self,
+        ui: &mut egui::Ui,
+        width: f32,
+        height: f32,
+        actions: &mut Vec<Action>,
+    ) {
+        let Some(_locator) = self.selected_locator.clone() else {
             if self.catalog.pending.is_none()
                 && self.catalog.error.is_none()
                 && self.initial_file_id.is_some()
             {
                 ui.colored_label(
                     WARNING,
-                    "Requested hive was not found or was ambiguous. Select a hive from the list.",
+                    "Requested hive was not found or was ambiguous. Select a hive from the sidebar.",
                 );
-            }
-            return actions;
-        };
-        egui::ScrollArea::vertical()
-            .id_salt((
-                "registry-explorer",
-                &locator.data_source_id,
-                &locator.file_id,
-            ))
-            .auto_shrink([false, false])
-            .min_scrolled_height(80.)
-            .show(ui, |ui| self.show_explorer(ui, locator, actions))
-            .inner
-    }
-
-    fn show_explorer(
-        &mut self,
-        ui: &mut egui::Ui,
-        locator: HiveLocator,
-        mut actions: Vec<Action>,
-    ) -> Vec<Action> {
-        ui.heading("Hive explorer");
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(self.inspection.is_none(), egui::Button::new("Open source"))
-                .clicked()
-            {
-                actions.push(Action::OpenIndexedFile(locator.clone()));
-            }
-            if ui.button("Reload hive").clicked() {
-                if let Some(request) = self.refresh_hive() {
-                    actions.push(Action::Request(request));
-                }
-            }
-        });
-        let selected = self.catalog.page.as_ref().and_then(|page| {
-            page.items
-                .iter()
-                .find(|h| h.locator == locator)
-                .map(|h| h.source_path.as_str())
-        });
-        let identity = format!(
-            "Source: {}\nFile: {}",
-            locator.data_source_id, locator.file_id
-        );
-        if let Some(path) = selected {
-            ui.add(egui::Label::new(format!("Selected: {}", hive_path(path))).truncate())
-                .on_hover_text(format!("{path}\n{identity}"));
-        } else {
-            ui.add(egui::Label::new(format!("Selected file: {}", locator.file_id)).truncate())
-                .on_hover_text(identity);
-        }
-        if self.open_pending.is_some() {
-            ui.spinner();
-            ui.label(if self.opened.is_some() {
-                "Refreshing hive; previous snapshot shown until the new one is validated…"
             } else {
-                "Opening hive…"
+                ui.centered_and_justified(|ui| {
+                    ui.weak("Select a registry hive from the left sidebar to browse keys and values.");
+                });
+            }
+            return;
+        };
+        if self.open_pending.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(if self.opened.is_some() {
+                    "Refreshing hive..."
+                } else {
+                    "Opening and validating registry hive..."
+                });
             });
         }
         if let Some(error) = self.open_error.clone() {
-            ui.colored_label(
-                if self.opened.is_some() {
-                    WARNING
-                } else {
-                    ERROR
-                },
-                format!("Hive unavailable: {error}"),
-            );
-            if ui.button("Retry opening hive").clicked() {
-                if let Some(request) = self.refresh_hive() {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    if self.opened.is_some() {
+                        WARNING
+                    } else {
+                        ERROR
+                    },
+                    format!("Hive unavailable: {error}"),
+                );
+                if ui.small_button("Retry").clicked()
+                    && let Some(request) = self.refresh_hive()
+                {
                     actions.push(Action::Request(request));
                 }
-            }
+            });
         }
-        let Some(opened) = self.opened.clone() else {
-            return actions;
+        let Some(_opened) = self.opened.clone() else {
+            return;
         };
-        if self.open_error.is_some() {
-            ui.colored_label(WARNING, "Showing stale hive state; refresh failed.");
-        }
-        ui.collapsing("Hive integrity and recovery", |ui| {
-            let meta = &opened.metadata;
-            ui.label(format!("Source ID: {}", locator.data_source_id));
-            ui.label(format!("File ID: {}", locator.file_id));
-            ui.label(format!(
-                "{} · {} bytes · {}",
-                hive_kind_label(meta.hive_kind),
-                meta.identity.byte_length,
-                meta.identity.source_path
-            ));
-            ui.label(format!(
-                "{} · {} · {:?}",
-                if meta.dirty { "Dirty" } else { "Clean" },
-                if meta.checksum_valid {
-                    "Checksum valid"
-                } else {
-                    "Checksum invalid"
+
+        let inner_h = ui.available_height().max(180.0);
+        let key_pane_w = (width * self.tree_fraction).clamp(210.0, (width - 340.0).max(210.0));
+        let val_pane_w = (width - key_pane_w - 15.0).max(260.0);
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+
+            // Middle pane: Search bar + Key Tree / Search Results
+            ui.allocate_ui_with_layout(
+                egui::vec2(key_pane_w, inner_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(key_pane_w);
+                    ui.set_max_height(inner_h);
+                    self.show_search_bar(ui, actions);
+                    ui.add_space(4.0);
+                    self.show_keys(ui, actions);
                 },
-                meta.recovery_state
-            ));
-            ui.label(format!(
-                "Sequence {} / {} · root cell {} · bins {} bytes",
-                meta.primary_sequence_number,
-                meta.secondary_sequence_number,
-                meta.root_cell_offset,
-                meta.hive_bins_data_size
-            ));
-            last_written(ui, &meta.last_written);
-            ui.label(format!(
-                "Deleted recovery: {}",
-                if meta.deleted_recovery_enabled {
-                    "enabled"
-                } else {
-                    "disabled"
-                }
-            ));
-            ui.label(format!("Snapshot: {}", meta.snapshot_token));
-            for log in &meta.transaction_logs {
-                ui.label(format!(
-                    "{} · {} · {} bytes · {}",
-                    log.display_name,
-                    log.source_path,
-                    log.byte_length,
-                    if log.supplied_to_parser {
-                        "supplied to parser"
-                    } else {
-                        "not supplied"
-                    }
-                ));
+            );
+
+            let (rect, grip) =
+                ui.allocate_exact_size(egui::vec2(7.0, inner_h), egui::Sense::click_and_drag());
+            let grip = grip
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+                .on_hover_text("Drag to resize key tree · Double-click to reset");
+            if grip.double_clicked() {
+                self.tree_fraction = 0.34;
+            } else if grip.dragged() {
+                self.tree_fraction = ((key_pane_w + grip.drag_delta().x) / width).clamp(0.20, 0.58);
             }
+            let color = if grip.hovered() || grip.dragged() {
+                crate::theme::ACCENT
+            } else {
+                ui.visuals().widgets.noninteractive.bg_stroke.color
+            };
+            ui.painter().vline(rect.center().x, rect.y_range(), (1.0, color));
+
+            // Right pane: Navigation bar + Key metadata + Values grid + Value inspector
+            ui.allocate_ui_with_layout(
+                egui::vec2(val_pane_w, inner_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(val_pane_w);
+                    ui.set_max_height(inner_h);
+                    let expanded_before = self.expanded_branch_count();
+                    self.navigation_ui(ui, actions);
+                    if self.expanded_branch_count() != expanded_before {
+                        self.mark_tree_dirty();
+                    }
+                    ui.separator();
+                    let values_h = ui.available_height().max(120.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("registry-values-pane")
+                        .auto_shrink([false, false])
+                        .max_height(values_h)
+                        .show(ui, |ui| {
+                            self.show_values(ui, actions);
+                        });
+                },
+            );
         });
-        let expanded_before = self.expanded_branch_count();
-        self.navigation_ui(ui, &mut actions);
-        if self.expanded_branch_count() != expanded_before {
-            self.mark_tree_dirty();
-        }
-        ui.horizontal_wrapped(|ui| {
-            let width = (ui.available_width() - 340.0).clamp(145.0, 400.0);
+        let _ = height;
+    }
+
+    fn show_search_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        ui.horizontal(|ui| {
             let find = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
+            let btn_space = if self.search_query.is_some() {
+                84.0
+            } else {
+                56.0
+            };
+            let edit_w = (ui.available_width() - btn_space).max(90.0);
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.search_draft)
-                    .desired_width(width)
-                    .hint_text("Search this hive…"),
+                    .desired_width(edit_w)
+                    .hint_text("Search hive..."),
             );
             if find {
                 response.request_focus();
             }
             let submitted =
                 response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if submitted || ui.small_button("Find").clicked() {
+                let draft = self.search_draft.clone();
+                match self.set_search(&draft, self.search_scope) {
+                    Ok(Some(request)) => actions.push(Action::Request(request)),
+                    Ok(None) => {}
+                    Err(error) => self.input_error = Some(error.into()),
+                }
+            }
+            if self.search_query.is_some()
+                && ui
+                    .small_button("×")
+                    .on_hover_text("Clear search and return to key tree")
+                    .clicked()
+            {
+                let _ = self.set_search("", SearchScope::All);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.weak("Scope:");
             egui::ComboBox::from_id_salt("registry-search-scope")
+                .width((ui.available_width() - 46.0).clamp(110.0, 220.0))
                 .selected_text(scope_label(self.search_scope))
                 .show_ui(ui, |ui| {
                     for (scope, label) in [
@@ -1479,72 +1695,61 @@ impl RegistryView {
                         ui.selectable_value(&mut self.search_scope, scope, label);
                     }
                 });
-            if submitted || ui.button("Search").clicked() {
-                let draft = self.search_draft.clone();
-                match self.set_search(&draft, self.search_scope) {
-                    Ok(Some(request)) => actions.push(Action::Request(request)),
-                    Ok(None) => {}
-                    Err(error) => self.input_error = Some(error.into()),
-                }
-            }
-            if self.search_query.is_some() && ui.button("Key tree").clicked() {
-                let _ = self.set_search("", SearchScope::All);
-            }
         });
-        ui.separator();
-        if ui.available_width() < 660.0 {
-            self.show_keys(ui, &mut actions);
-            ui.separator();
-            ui.heading("Key values and provenance");
-            self.show_values(ui, &mut actions);
-        } else {
-            let width = ui.available_width();
-            // The clip rect stays fixed while the explorer content scrolls.
-            let height = ui.available_height().max(220.);
-            let left = (width * self.tree_fraction).clamp(195., width - 400.);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(left, height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_width(left);
-                        self.show_keys(ui, &mut actions);
-                    },
-                );
-                let (rect, grip) =
-                    ui.allocate_exact_size(egui::vec2(8., height), egui::Sense::click_and_drag());
-                let grip = grip.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-                if grip.double_clicked() {
-                    self.tree_fraction = 0.32;
-                } else if grip.dragged() {
-                    self.tree_fraction = ((left + grip.drag_delta().x) / width).clamp(0.15, 0.65);
-                }
-                let color = if grip.hovered() || grip.dragged() {
-                    crate::theme::ACCENT
-                } else {
-                    ui.visuals().widgets.noninteractive.bg_stroke.color
-                };
-                ui.painter()
-                    .vline(rect.center().x, rect.y_range(), (1., color));
-                ui.painter().rect_filled(
-                    egui::Rect::from_center_size(rect.center(), egui::vec2(3., 32.)),
-                    2.,
-                    color,
-                );
-                ui.vertical(|ui| {
-                    ui.heading("Key values and provenance");
-                    self.show_values(ui, &mut actions);
-                });
-            });
+    }
+
+    fn show_compact_page(&mut self, ui: &mut egui::Ui) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if self.scope.is_none() {
+            ui.label("Select a case to discover registry evidence.");
+            return actions;
         }
+        self.show_top_toolbar(ui, true, &mut actions);
+        ui.separator();
+        let selected = self.selected_locator.is_some();
+        if !selected || self.compact_catalog {
+            let h = ui.available_height().max(120.0);
+            if self.show_hive_sidebar(ui, h, &mut actions) {
+                ui.ctx().request_repaint();
+                return actions;
+            }
+            if selected {
+                return actions;
+            }
+            return actions;
+        }
+        if self.open_pending.is_some() {
+            ui.spinner();
+            ui.label("Opening hive...");
+        }
+        if let Some(error) = self.open_error.clone() {
+            ui.colored_label(ERROR, format!("Hive unavailable: {error}"));
+            if ui.button("Retry").clicked()
+                && let Some(request) = self.refresh_hive()
+            {
+                actions.push(Action::Request(request));
+            }
+        }
+        if self.opened.is_none() {
+            return actions;
+        }
+        let expanded_before = self.expanded_branch_count();
+        self.navigation_ui(ui, &mut actions);
+        if self.expanded_branch_count() != expanded_before {
+            self.mark_tree_dirty();
+        }
+        self.show_search_bar(ui, &mut actions);
+        ui.separator();
+        self.show_keys(ui, &mut actions);
+        ui.separator();
+        self.show_values(ui, &mut actions);
         actions
     }
 
     fn show_keys(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         if self.search_query.is_some() {
             ui.horizontal(|ui| {
-                ui.heading("Search results");
+                ui.strong("Search results");
                 if let Some(page) = &self.search.page
                     && page.previous_cursor.is_none()
                     && page.next_cursor.is_none()
@@ -1556,7 +1761,12 @@ impl RegistryView {
             });
             self.show_search(ui, actions);
         } else {
-            ui.heading("Registry keys");
+            ui.horizontal(|ui| {
+                ui.strong("Keys");
+                if let Some(root) = self.opened.as_ref().map(|o| &o.root) {
+                    ui.weak(format!("({})", crate::count_label(root.subkey_count.0, "top-level")));
+                }
+            });
             self.show_tree(ui, actions);
         }
     }
@@ -1576,10 +1786,11 @@ impl RegistryView {
         let mut pending_actions: Vec<TreeAction> = Vec::new();
         egui::ScrollArea::vertical()
             .id_salt("registry-key-tree")
-            .min_scrolled_height(165.0)
-            .max_height(ui.available_height().max(175.))
-            .show_rows(ui, 30.0, self.flattened_tree.len(), |ui, range| {
-                ui.spacing_mut().interact_size.y = 30.0;
+            .auto_shrink([false, false])
+            .min_scrolled_height(120.0)
+            .max_height(ui.available_height().max(120.0))
+            .show_rows(ui, 26.0, self.flattened_tree.len(), |ui, range| {
+                ui.spacing_mut().interact_size.y = 26.0;
                 let indent_limit = ui.available_width() * 0.3;
                 for row in &self.flattened_tree[range] {
                     match row {
@@ -1643,15 +1854,23 @@ impl RegistryView {
                                     (1., tint),
                                     egui::StrokeKind::Inside,
                                 );
+                                let label_text = if key.subkey_count.0 > 0 {
+                                    format!("{} ({})", key.name, key.subkey_count.0)
+                                } else {
+                                    key.name.clone()
+                                };
                                 let response = ui
                                     .add(
-                                        egui::Button::selectable(selected, &key.name)
-                                            .min_size(egui::vec2(ui.available_width(), 26.))
+                                        egui::Button::selectable(selected, label_text)
+                                            .min_size(egui::vec2(ui.available_width(), 24.))
                                             .truncate(),
                                     )
                                     .on_hover_text(format!("{}\n{keys} · {values}", key.path));
                                 if response.clicked() {
                                     pending_actions.push(TreeAction::Select(key.path.clone()));
+                                    if !expanded && key.subkey_count.0 > 0 && *depth == 0 {
+                                        pending_actions.push(TreeAction::Toggle(key.path.clone()));
+                                    }
                                 }
                                 if response.double_clicked() && key.subkey_count.0 > 0 {
                                     pending_actions.push(TreeAction::Toggle(key.path.clone()));
@@ -1868,6 +2087,77 @@ fn hive_path(raw: &str) -> String {
     format!("/{}", path.trim_matches('/'))
 }
 
+fn hive_card(ui: &mut egui::Ui, hive: &RegistryHiveReference, selected: bool) -> egui::Response {
+    let size = egui::vec2(ui.available_width(), 40.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let path = hive_path(&hive.source_path);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &path)
+    });
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact_selectable(&response, selected);
+        if selected || response.hovered() || response.has_focus() {
+            ui.painter().rect(
+                rect.shrink2(egui::vec2(1.0, 1.5)),
+                4.0,
+                visuals.weak_bg_fill,
+                visuals.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        if selected {
+            let accent_bar = egui::Rect::from_min_max(
+                rect.min + egui::vec2(1.0, 4.0),
+                egui::pos2(rect.min.x + 3.5, rect.max.y - 4.0),
+            );
+            ui.painter()
+                .rect_filled(accent_bar, 1.5, crate::theme::ACCENT);
+        }
+        let icon_center = egui::pos2(rect.left() + 16.0, rect.top() + 14.0);
+        let icon = egui::Rect::from_center_size(icon_center, egui::Vec2::splat(14.0));
+        crate::theme::paint_hive(ui, icon, if selected { crate::theme::ACCENT } else { visuals.text_color() });
+
+        let name = hive.display_name.replace(['\n', '\r'], " ");
+        let folder = path.rsplit_once('/').map_or("/", |(dir, _)| if dir.is_empty() { "/" } else { dir });
+        let kind_label = hive_kind_label(hive.hive_kind);
+
+        let text_left = rect.left() + 28.0;
+        let text_right = rect.right() - 8.0;
+        let max_w = (text_right - text_left).max(16.0);
+
+        let mut name_job = egui::text::LayoutJob::simple_singleline(
+            name,
+            egui::TextStyle::Body.resolve(ui.style()),
+            visuals.text_color(),
+        );
+        name_job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
+        let name_galley = ui.painter().layout_job(name_job);
+        ui.painter()
+            .galley(egui::pos2(text_left, rect.top() + 5.0), name_galley, visuals.text_color());
+
+        let subtitle = format!("{kind_label} · {folder}");
+        let weak = ui.visuals().weak_text_color();
+        let mut sub_job = egui::text::LayoutJob::simple_singleline(
+            subtitle,
+            egui::TextStyle::Small.resolve(ui.style()),
+            weak,
+        );
+        sub_job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
+        let sub_galley = ui.painter().layout_job(sub_job);
+        ui.painter()
+            .galley(egui::pos2(text_left, rect.top() + 22.0), sub_galley, weak);
+    }
+    response.on_hover_text(format!(
+        "{} · {}\n{}\nSource: {}\nFile: {}",
+        hive.display_name,
+        hive_kind_label(hive.hive_kind),
+        hive.source_path,
+        hive.locator.data_source_id,
+        hive.locator.file_id
+    ))
+}
+
+#[allow(dead_code)]
 fn hive_columns(ui: &egui::Ui, rect: egui::Rect, name: &str, folder: &str, color: egui::Color32) {
     let split = rect.left() + (rect.width() * 0.38).min(300.);
     for (text, left, right) in [
@@ -1883,6 +2173,7 @@ fn hive_columns(ui: &egui::Ui, rect: egui::Rect, name: &str, folder: &str, color
     }
 }
 
+#[allow(dead_code)]
 fn hive_row(ui: &mut egui::Ui, hive: &RegistryHiveReference, selected: bool) -> egui::Response {
     let size = egui::vec2(ui.available_width(), 26.);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());

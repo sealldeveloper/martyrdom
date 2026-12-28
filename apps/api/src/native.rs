@@ -504,6 +504,113 @@ impl NativeCore {
         crate::commands::open_nested_source_command(&self.state, case_id, file_id)
     }
 
+    fn materialize_indexed_file_to_path(
+        &self,
+        case_id: &str,
+        file_id: &str,
+        expected_size: Option<u64>,
+        dest: &std::path::Path,
+    ) -> AppResult<()> {
+        use std::io::Write;
+        const CHUNK: u64 = 4 * 1024 * 1024;
+        const MAX_INLINE_BYTES: u64 = 512 * 1024 * 1024;
+        if let Some(sz) = expected_size
+            && sz > MAX_INLINE_BYTES
+        {
+            return Err(AppError::PayloadTooLarge(
+                "archive/container exceeds 512 MiB inline browsing limit; use 'Add as separate data source' instead".into(),
+            ));
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = dest.with_extension("part");
+        let mut out = std::fs::File::create(&tmp)?;
+        let mut offset = 0u64;
+        loop {
+            let slice = self.read_file_range(case_id, file_id, offset, CHUNK)?;
+            if slice.bytes.is_empty() {
+                break;
+            }
+            out.write_all(&slice.bytes)?;
+            offset = offset.saturating_add(slice.bytes.len() as u64);
+            if offset > MAX_INLINE_BYTES {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(AppError::PayloadTooLarge(
+                    "archive/container exceeds 512 MiB inline browsing limit".into(),
+                ));
+            }
+            if offset >= slice.total {
+                break;
+            }
+        }
+        out.flush()?;
+        drop(out);
+        if dest.exists() {
+            let _ = std::fs::remove_file(&tmp);
+        } else {
+            std::fs::rename(&tmp, dest)?;
+        }
+        Ok(())
+    }
+
+    /// Read-only inline directory listing inside an indexed archive or disk image
+    /// (including nested ZIP -> ZIP -> DMG -> APFS) without creating any data source.
+    pub fn inline_container_list(
+        &self,
+        case_id: &str,
+        root_file_id: &str,
+        chain: &[String],
+        dir_path: &str,
+    ) -> AppResult<Vec<crate::inline_container::InlineContainerEntry>> {
+        let _lease = self.index_read_lease(case_id, None)?;
+        let root_file = self
+            .state
+            .analytics
+            .get_file(case_id, root_file_id)?
+            .ok_or_else(|| AppError::NotFound("container file".into()))?;
+        let key_prefix = format!(
+            "{case_id}:{root_file_id}:{}",
+            root_file.size.unwrap_or(0)
+        );
+        self.state.inline_containers.list_dir(
+            &key_prefix,
+            &root_file.name,
+            |dest| self.materialize_indexed_file_to_path(case_id, root_file_id, root_file.size, dest),
+            chain,
+            dir_path,
+        )
+    }
+
+    /// Read-only bounded byte read of a member inside an indexed archive or disk image.
+    pub fn inline_container_read(
+        &self,
+        case_id: &str,
+        root_file_id: &str,
+        chain: &[String],
+        entry_path: &str,
+        max_bytes: usize,
+    ) -> AppResult<(Vec<u8>, u64)> {
+        let _lease = self.index_read_lease(case_id, None)?;
+        let root_file = self
+            .state
+            .analytics
+            .get_file(case_id, root_file_id)?
+            .ok_or_else(|| AppError::NotFound("container file".into()))?;
+        let key_prefix = format!(
+            "{case_id}:{root_file_id}:{}",
+            root_file.size.unwrap_or(0)
+        );
+        self.state.inline_containers.read_entry(
+            &key_prefix,
+            &root_file.name,
+            |dest| self.materialize_indexed_file_to_path(case_id, root_file_id, root_file.size, dest),
+            chain,
+            entry_path,
+            max_bytes,
+        )
+    }
+
     /// Point-in-time verification only. Recheck after any external snapshot operation.
     pub fn verified_memory_path(
         &self,
@@ -870,7 +977,7 @@ impl NativeCore {
                     continue;
                 };
                 if row.file_id.as_deref() == Some(file.id.as_str()) {
-                    score -= 200;
+                    score -= 2000;
                 }
                 if file.allocation == "allocated" {
                     score += 10;
@@ -881,7 +988,10 @@ impl NativeCore {
             }
         }
 
-        best.map(|(_, file)| file)
+        // Only return a match that actually beat the artifact's own container file
+        // (e.g., never jump to `$MFT` when the user asked to go to `flag.zip`).
+        best.filter(|(score, file)| *score > 0 || row.file_id.as_deref() != Some(file.id.as_str()))
+            .map(|(_, file)| file)
             .ok_or_else(|| AppError::NotFound("mentioned file in this source".into()))
     }
 
@@ -1688,6 +1798,29 @@ fn extract_mentioned_paths(row: &ArtifactRecord) -> Vec<String> {
         .flatten()
     {
         if let Some(obj) = container.as_object() {
+            // Prefer reconstructed full path and Win32/POSIX names on NTFS $MFT records.
+            if let Some(full) = obj.get("fullPath").and_then(|v| v.as_str()) {
+                push(full);
+            }
+            if let Some(names) = obj.get("fileNames").and_then(|v| v.as_array()) {
+                for pref_non_dos in [true, false] {
+                    for entry in names {
+                        let is_dos = entry
+                            .get("namespace")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|ns| ns.eq_ignore_ascii_case("dos"));
+                        if pref_non_dos && is_dos {
+                            continue;
+                        }
+                        if let Some(fp) = entry.get("fullPath").and_then(|v| v.as_str()) {
+                            push(fp);
+                        }
+                        if let Some(fnm) = entry.get("filename").and_then(|v| v.as_str()) {
+                            push(fnm);
+                        }
+                    }
+                }
+            }
             for &key in PATH_KEYS {
                 if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
                     push(s);
@@ -1701,7 +1834,9 @@ fn extract_mentioned_paths(row: &ArtifactRecord) -> Vec<String> {
     if row.value.contains('/') || row.value.contains('\\') || row.value.starts_with("file://") {
         push(&row.value);
     }
-    if !row.source.is_empty() {
+    if !matches!(row.artifact_type.as_str(), "fs.mft_record" | "fs.usn_record")
+        && !row.source.is_empty()
+    {
         push(&row.source);
     }
     out

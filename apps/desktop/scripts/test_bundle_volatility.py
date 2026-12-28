@@ -12,7 +12,7 @@ class InventoryArguments(unittest.TestCase):
 
     def test_supported(self):
         self.assertTrue(bundle.allowed(['-h']))
-        self.assertEqual(len(bundle.PLUGINS), 9)
+        self.assertEqual(len(bundle.PLUGINS), 23)
         for name in bundle.PLUGINS:
             self.assertTrue(bundle.allowed(self.request + [name]))
             self.assertTrue(bundle.allowed(self.request + ['-s', self.path, name]))

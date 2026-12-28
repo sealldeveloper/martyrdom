@@ -16,6 +16,7 @@ pub enum PluginCategory {
     Network,
     Service,
     Hive,
+    Indicator,
 }
 impl PluginCategory {
     pub fn artifact_type(self) -> &'static str {
@@ -25,6 +26,7 @@ impl PluginCategory {
             Self::Network => "memory.network",
             Self::Service => "memory.service",
             Self::Hive => "memory.hive",
+            Self::Indicator => "memory.process_indicator",
         }
     }
 }
@@ -34,8 +36,8 @@ pub struct PluginSpec {
     pub category: PluginCategory,
 }
 use PluginCategory::*;
-// The first three entries remain the default Windows inventory.
-const V3: [PluginSpec; 9] = [
+// The first three entries remain the default Windows inventory when plugins are omitted.
+const V3: [PluginSpec; 23] = [
     PluginSpec {
         name: "windows.pslist.PsList",
         category: Process,
@@ -49,6 +51,26 @@ const V3: [PluginSpec; 9] = [
         category: Network,
     },
     PluginSpec {
+        name: "windows.psscan.PsScan",
+        category: Process,
+    },
+    PluginSpec {
+        name: "windows.pstree.PsTree",
+        category: Process,
+    },
+    PluginSpec {
+        name: "windows.cmdline.CmdLine",
+        category: Process,
+    },
+    PluginSpec {
+        name: "windows.dlllist.DllList",
+        category: Module,
+    },
+    PluginSpec {
+        name: "windows.netstat.NetStat",
+        category: Network,
+    },
+    PluginSpec {
         name: "windows.svcscan.SvcScan",
         category: Service,
     },
@@ -57,7 +79,19 @@ const V3: [PluginSpec; 9] = [
         category: Hive,
     },
     PluginSpec {
+        name: "windows.malfind.Malfind",
+        category: Indicator,
+    },
+    PluginSpec {
         name: "linux.pslist.PsList",
+        category: Process,
+    },
+    PluginSpec {
+        name: "linux.pstree.PsTree",
+        category: Process,
+    },
+    PluginSpec {
+        name: "linux.psaux.PsAux",
         category: Process,
     },
     PluginSpec {
@@ -65,15 +99,39 @@ const V3: [PluginSpec; 9] = [
         category: Module,
     },
     PluginSpec {
+        name: "linux.sockstat.Sockstat",
+        category: Network,
+    },
+    PluginSpec {
+        name: "linux.bash.Bash",
+        category: Indicator,
+    },
+    PluginSpec {
+        name: "linux.malfind.Malfind",
+        category: Indicator,
+    },
+    PluginSpec {
         name: "mac.pslist.PsList",
+        category: Process,
+    },
+    PluginSpec {
+        name: "mac.pstree.PsTree",
         category: Process,
     },
     PluginSpec {
         name: "mac.lsmod.Lsmod",
         category: Module,
     },
+    PluginSpec {
+        name: "mac.netstat.Netstat",
+        category: Network,
+    },
+    PluginSpec {
+        name: "mac.bash.Bash",
+        category: Indicator,
+    },
 ];
-const V2: [PluginSpec; 3] = [
+const V2: [PluginSpec; 10] = [
     PluginSpec {
         name: "pslist",
         category: Process,
@@ -85,6 +143,34 @@ const V2: [PluginSpec; 3] = [
     PluginSpec {
         name: "netscan",
         category: Network,
+    },
+    PluginSpec {
+        name: "psscan",
+        category: Process,
+    },
+    PluginSpec {
+        name: "pstree",
+        category: Process,
+    },
+    PluginSpec {
+        name: "psxview",
+        category: Process,
+    },
+    PluginSpec {
+        name: "cmdline",
+        category: Process,
+    },
+    PluginSpec {
+        name: "svcscan",
+        category: Service,
+    },
+    PluginSpec {
+        name: "hivelist",
+        category: Hive,
+    },
+    PluginSpec {
+        name: "malfind",
+        category: Indicator,
     },
 ];
 
@@ -161,7 +247,20 @@ impl VolatilityConfig {
             }
             let names: Vec<_> = V2
                 .iter()
-                .filter(|p| config.plugins.iter().any(|q| q.category == p.category))
+                .filter(|p| {
+                    // Match each selected Vol3 plugin to its Vol2 counterpart.
+                    config.plugins.iter().any(|q| match (p.name, q.name) {
+                        ("pslist", "windows.pslist.PsList")
+                        | ("psscan", "windows.psscan.PsScan")
+                        | ("pstree", "windows.pstree.PsTree")
+                        | ("psxview", "windows.psscan.PsScan")
+                        | ("cmdline", "windows.cmdline.CmdLine")
+                        | ("modules", "windows.modules.Modules")
+                        | ("netscan", "windows.netscan.NetScan")
+                        | ("malfind", "windows.malfind.Malfind") => true,
+                        _ => false,
+                    })
+                })
                 .map(|p| p.name)
                 .collect();
             if names.is_empty() {

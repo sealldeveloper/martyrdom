@@ -517,7 +517,15 @@ pub fn coverage_report(
     let names: &[&str] = if snapshot {
         &["memprocfs"]
     } else {
-        &["memory-overview", "memory-process", "memory-map", "volatility"]
+        &[
+            "memory-overview",
+            "memory-psscan",
+            "memory-modules",
+            "memory-media",
+            "memory-netstrings",
+            "memory-map",
+            "volatility",
+        ]
     };
     let technique_runs = names
         .iter()

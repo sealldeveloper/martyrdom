@@ -305,18 +305,15 @@ impl Output {
         if canceled.is_some_and(|check| check()) {
             return Err(canceled_error());
         }
-        if !safe_name(&entry.name) {
-            return Err(WorkbenchError::invalid_arg(format!(
-                "Unsafe extraction name: {:?}",
-                entry.name
-            )));
-        }
+        let export_name = sanitize_export_name(&entry.name).ok_or_else(|| {
+            WorkbenchError::invalid_arg(format!("Unsafe extraction name: {:?}", entry.name))
+        })?;
         if entry.id.is_empty() || !self.seen.insert(entry.id.clone()) {
             return Err(WorkbenchError::conflict(
                 "Invalid or repeated hierarchy entry",
             ));
         }
-        let path = parent.join(&entry.name);
+        let path = parent.join(&export_name);
         let create_error = |e: std::io::Error| {
             map_io_error(
                 &format!("Cannot create {} (no overwrite)", path.display()),
@@ -535,6 +532,71 @@ fn export(
     })
 }
 
+fn sanitize_export_name(raw: &str) -> Option<String> {
+    if safe_name(raw) {
+        return Some(raw.to_owned());
+    }
+    // Never allow empty names, dot-traversal, path separators, or NUL bytes.
+    if raw.is_empty()
+        || raw == "."
+        || raw == ".."
+        || raw.contains(['/', '\\', '\0'])
+    {
+        return None;
+    }
+    // Escape NTFS Alternate Data Stream colons (e.g. `flag.zip:lookbehind` -> `flag.zip_ADS_lookbehind`)
+    // and replace Windows-forbidden characters with `_`.
+    let mut out = String::with_capacity(raw.len() + 8);
+    for ch in raw.chars() {
+        if ch == ':' {
+            out.push_str("_ADS_");
+        } else if ch.is_control() || matches!(ch, '<' | '>' | '"' | '|' | '?' | '*') {
+            out.push('_');
+        } else {
+            out.push(ch);
+        }
+    }
+    while out.ends_with(['.', ' ']) {
+        out.pop();
+    }
+    if out.is_empty() || out == "." || out == ".." {
+        return None;
+    }
+    let stem = out.split('.').next().unwrap_or(&out);
+    if is_reserved_dos_name(stem) {
+        out.insert(0, '_');
+    }
+    safe_name(&out).then_some(out)
+}
+
+fn is_reserved_dos_name(stem: &str) -> bool {
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -745,5 +807,34 @@ mod tests {
             std::os::unix::fs::symlink(&dest, dest.join("alias")).unwrap();
             assert!(check_parent(&dest.join("alias")).is_err());
         }
+    }
+
+    #[test]
+    fn sanitizes_ads_and_reserved_extraction_names() {
+        assert_eq!(
+            sanitize_export_name("flag.zip:lookbehind").as_deref(),
+            Some("flag.zip_ADS_lookbehind")
+        );
+        assert_eq!(sanitize_export_name("nul.txt").as_deref(), Some("_nul.txt"));
+        assert_eq!(sanitize_export_name("a<b>c?.txt").as_deref(), Some("a_b_c_.txt"));
+        assert!(sanitize_export_name("../escape").is_none());
+        assert!(sanitize_export_name("a/b").is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().canonicalize().unwrap();
+        let mut ads = record("flag.zip:lookbehind", "file");
+        ads.size = Some(3);
+        export(
+            &ads,
+            &dest,
+            64,
+            &Progress::default(),
+            None,
+            None,
+            |_| Ok(false),
+            |_, _| panic!(),
+            |_, offset, _| Ok(part(offset, b"FLG")),
+        )
+        .unwrap();
+        assert_eq!(fs::read(dest.join("flag.zip_ADS_lookbehind")).unwrap(), b"FLG");
     }
 }

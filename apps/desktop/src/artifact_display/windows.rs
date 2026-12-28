@@ -23,7 +23,7 @@ pub(super) fn columns(kind: &str) -> Option<[(&'static str, &'static str); 4]> {
         "os.deleted_item" => ("Deleted item", "Original path", "Payload state"),
         "fs.mft_record" => {
             return Some([
-                ("Filename", ""),
+                ("Path / Filename", ""),
                 ("File reference", ""),
                 ("Allocation", ""),
                 ("SI modified", "timestamp"),
@@ -196,9 +196,12 @@ pub(super) fn cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
             field(&["payload_state"]),
         ),
         "fs.mft_record" => {
-            let filename = a["fileNames"]
-                .as_array()
-                .and_then(|names| names.iter().find_map(|name| safe(row, &name["filename"])));
+            let full_path = safe(row, &a["fullPath"]);
+            let filename = full_path.or_else(|| {
+                a["fileNames"]
+                    .as_array()
+                    .and_then(|names| names.iter().find_map(|name| safe(row, &name["filename"])))
+            });
             let allocation = match a["inUse"].as_bool() {
                 Some(true) => "In use",
                 Some(false) => "Not in use",

@@ -102,6 +102,13 @@ fn projection(kind: &str) -> Option<Projection> {
                 ("Create time", "create_time"),
             ],
             extra: &[
+                ("State", "state"),
+                ("Hidden (DKOM)", "hidden_dkom"),
+                ("In PsList", "in_pslist"),
+                ("In PsScan", "in_psscan"),
+                ("DTB", "dtb"),
+                ("Command line", "command_line"),
+                ("Profile", "profile"),
                 ("Threads", "threads"),
                 ("Handles", "handles"),
                 ("Session ID", "session_id"),
@@ -179,7 +186,12 @@ fn projection(kind: &str) -> Option<Projection> {
                 ("Encoding", "encoding"),
                 ("Offset", "offset"),
             ],
-            extra: &[("Offset (bytes)", "offset_bytes")],
+            extra: &[
+                ("Process", "process_name"),
+                ("PID", "pid"),
+                ("Virtual address", "virtual_address"),
+                ("Offset (bytes)", "offset_bytes"),
+            ],
         },
         _ => return None,
     })

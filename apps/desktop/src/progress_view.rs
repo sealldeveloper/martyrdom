@@ -323,12 +323,149 @@ struct LiveClock {
     backend_ms: u64,
     anchor_ms: u64,
     observed_at: Instant,
+    is_parent: bool,
 }
 
 impl LiveClock {
     fn live_ms(self, now: Instant) -> u64 {
-        self.anchor_ms
-            .saturating_add(now.saturating_duration_since(self.observed_at).as_millis() as u64)
+        let delta = now.saturating_duration_since(self.observed_at).as_millis() as u64;
+        // Parent analysis job ticks continuously; child technique clocks cap drift
+        // ahead of backend_ms at 3s so techniques waiting between scheduler batches
+        // do not artificially inflate their elapsed time or ETA while idle.
+        let capped_delta = if self.is_parent {
+            delta
+        } else {
+            delta.min(3_000)
+        };
+        self.anchor_ms.saturating_add(capped_delta)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EtaSample {
+    processed: u64,
+    elapsed_ms: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+struct JobEtaTracker {
+    samples: std::collections::VecDeque<EtaSample>,
+    last_total: u64,
+    regime_reset: bool,
+    smoothed_eta_secs: Option<f64>,
+    last_eta_at: Option<Instant>,
+    last_rate_ms_per_item: Option<f64>,
+}
+
+impl JobEtaTracker {
+    const MAX_SAMPLES: usize = 24;
+    const WINDOW_MS: u64 = 30_000;
+
+    fn observe(&mut self, processed: u64, total: u64, elapsed_ms: u64, now: Instant) {
+        if total == 0 {
+            return;
+        }
+        // If total expanded (e.g. derived-file Pass 2 added 49,881 new inputs on
+        // top of Pass 1) or processed reset, start a fresh throughput window so
+        // Pass 1's rate does not bias Pass 2's ETA.
+        let total_expanded = self.last_total > 0 && total > self.last_total;
+        let reset = self
+            .samples
+            .back()
+            .is_some_and(|last| processed < last.processed || elapsed_ms < last.elapsed_ms);
+        if total_expanded || reset {
+            self.samples.clear();
+            self.smoothed_eta_secs = None;
+            self.last_eta_at = None;
+            self.last_rate_ms_per_item = None;
+            if total_expanded {
+                self.regime_reset = true;
+            }
+        }
+        self.last_total = total;
+
+        let should_push = match self.samples.back() {
+            None => processed > 0 || elapsed_ms > 0,
+            Some(last) => processed > last.processed && elapsed_ms > last.elapsed_ms,
+        };
+        if !should_push {
+            return;
+        }
+        self.samples.push_back(EtaSample {
+            processed,
+            elapsed_ms,
+        });
+        while self.samples.len() > Self::MAX_SAMPLES {
+            self.samples.pop_front();
+        }
+        while self.samples.len() > 2
+            && self
+                .samples
+                .front()
+                .is_some_and(|first| elapsed_ms.saturating_sub(first.elapsed_ms) > Self::WINDOW_MS)
+        {
+            self.samples.pop_front();
+        }
+
+        if processed >= total {
+            self.smoothed_eta_secs = None;
+            self.last_eta_at = None;
+            return;
+        }
+        let remaining = total - processed;
+        let min_window_items = if total <= 100 { 2 } else { 8 };
+        let window_rate = self.samples.front().and_then(|first| {
+            let dp = processed.saturating_sub(first.processed);
+            let dt = elapsed_ms.saturating_sub(first.elapsed_ms);
+            if dp >= min_window_items && dt >= 2_000 {
+                Some(dt as f64 / dp as f64)
+            } else {
+                None
+            }
+        });
+        let cum_rate = if !self.regime_reset && processed >= 4 && elapsed_ms >= 2_000 {
+            Some(elapsed_ms as f64 / processed as f64)
+        } else {
+            None
+        };
+        let blended_ms_per_item = match (window_rate, cum_rate) {
+            (Some(w), Some(c)) => Some(0.75 * w + 0.25 * c),
+            (Some(w), None) => Some(w),
+            (None, Some(c)) => Some(c),
+            (None, None) => None,
+        };
+        if let Some(rate) = blended_ms_per_item {
+            self.last_rate_ms_per_item = Some(rate);
+            let raw_eta_secs = (rate * remaining as f64 / 1_000.0).max(1.0);
+            let next_eta = match self.smoothed_eta_secs {
+                Some(prev) => 0.35 * raw_eta_secs + 0.65 * prev,
+                None => raw_eta_secs,
+            };
+            self.smoothed_eta_secs = Some(next_eta);
+            self.last_eta_at = Some(now);
+        }
+    }
+
+    fn eta_seconds(&self, processed: u64, total: u64, now: Instant) -> Option<u64> {
+        if processed == 0 || processed >= total {
+            return None;
+        }
+        let base = self.smoothed_eta_secs?;
+        let since = self
+            .last_eta_at
+            .map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f64());
+        // Count down smoothly while in flight, clamping at 1s so it never shows 0s
+        // before completion; if an item takes much longer than expected (>3x the
+        // per-item rate), gently expand instead of sticking at 1s forever.
+        let expected_item_secs = self
+            .last_rate_ms_per_item
+            .map_or(5.0, |ms| (ms / 1_000.0).max(1.0));
+        let adjusted = if since <= expected_item_secs * 3.0 {
+            (base - since).max(1.0)
+        } else {
+            (base + (since - expected_item_secs * 3.0) * 0.5).max(1.0)
+        };
+        Some(adjusted.round().max(1.0) as u64)
     }
 }
 
@@ -347,6 +484,7 @@ pub(super) struct ProgressView {
     dock_cache: Option<CachedDock>,
     coverage_cache: Option<CachedCoverage>,
     live_clocks: HashMap<String, LiveClock>,
+    eta_trackers: HashMap<String, JobEtaTracker>,
 }
 
 pub(super) enum DockAction {
@@ -883,11 +1021,34 @@ fn live_elapsed_ms_for(
 impl ProgressView {
     pub(super) fn clear(&mut self) {
         let live_clocks = std::mem::take(&mut self.live_clocks);
+        let eta_trackers = std::mem::take(&mut self.eta_trackers);
         *self = Self {
             serial: self.serial,
             live_clocks,
+            eta_trackers,
             ..Self::default()
         };
+    }
+
+    fn eta_for_job(
+        &self,
+        job: &JobRecord,
+        stages: StageBreakdown,
+        live_elapsed_ms: Option<u64>,
+        now_inst: Instant,
+        now_utc: chrono::DateTime<chrono::Utc>,
+    ) -> Option<u64> {
+        if job.status != "running" || is_waiting_job(job) {
+            return None;
+        }
+        let (processed, total) = effective_job_counts(job, stages);
+        let total = total.filter(|&t| t > 0)?;
+        if let Some(tracker) = self.eta_trackers.get(&job.id)
+            && let Some(secs) = tracker.eta_seconds(processed, total, now_inst)
+        {
+            return Some(secs);
+        }
+        job_eta_seconds_with_stages(job, stages, live_elapsed_ms, now_utc)
     }
 
     fn sync_live_clocks(
@@ -947,12 +1108,24 @@ impl ProgressView {
                             backend_ms: raw_ms,
                             anchor_ms: seed_ms,
                             observed_at: now_inst,
+                            is_parent,
                         },
                     );
+                }
+                if !is_parent
+                    && let Some(total) = job.total.filter(|&t| t > 0)
+                    && raw_ms > 0
+                {
+                    self.eta_trackers
+                        .entry(job.id.clone())
+                        .or_default()
+                        .observe(job.processed, total, raw_ms, now_inst);
                 }
             }
         }
         self.live_clocks
+            .retain(|id, _| active_ids.contains(id.as_str()));
+        self.eta_trackers
             .retain(|id, _| active_ids.contains(id.as_str()));
         any_ticking
     }
@@ -1146,10 +1319,11 @@ impl ProgressView {
                             ui.ctx().request_repaint_after(Duration::from_secs(1));
                         }
                         let timer_text = if is_live {
-                            if let Some(eta) = job_eta_seconds_with_stages(
+                            if let Some(eta) = self.eta_for_job(
                                 current,
                                 current_stages,
                                 current_live_ms,
+                                now_inst,
                                 now_utc,
                             ) {
                                 format!(
@@ -1791,6 +1965,21 @@ impl ProgressView {
                                                         run,
                                                         now_inst,
                                                     );
+                                                    let child_tracked_eta = self
+                                                        .eta_trackers
+                                                        .get(&child.id)
+                                                        .and_then(|t| {
+                                                            child
+                                                                .total
+                                                                .filter(|&tot| tot > 0)
+                                                                .and_then(|tot| {
+                                                                    t.eta_seconds(
+                                                                        child.processed,
+                                                                        tot,
+                                                                        now_inst,
+                                                                    )
+                                                                })
+                                                        });
                                                     if let Some(row_action) = current_row_indexed(
                                                         ui,
                                                         case,
@@ -1802,6 +1991,7 @@ impl ProgressView {
                                                         src_map.as_ref(),
                                                         now_utc,
                                                         child_live_ms,
+                                                        child_tracked_eta,
                                                         i,
                                                         enabled,
                                                         can_retry,
@@ -2136,6 +2326,7 @@ fn current_row(
         None,
         now_utc,
         None,
+        None,
         index,
         true,
         true,
@@ -2154,6 +2345,7 @@ fn current_row_indexed(
     src_map: Option<&HashMap<&str, &str>>,
     now_utc: chrono::DateTime<chrono::Utc>,
     live_elapsed_ms: Option<u64>,
+    tracked_eta: Option<u64>,
     index: usize,
     enabled: bool,
     can_retry: bool,
@@ -2263,7 +2455,9 @@ fn current_row_indexed(
                     )
                 });
                 if width > 680. && status == "running" {
-                    let eta_text = match job_eta_seconds_with_elapsed(job, row_elapsed, now_utc) {
+                    let eta_text = match tracked_eta
+                        .or_else(|| job_eta_seconds_with_elapsed(job, row_elapsed, now_utc))
+                    {
                         Some(secs) => format!("ETA {}", format_elapsed_seconds(secs)),
                         None => "ETA ...".to_owned(),
                     };
@@ -3548,5 +3742,49 @@ mod tests {
             live_elapsed_ms_for(&view.live_clocks, &updated_jobs[0], None, t3),
             Some(15_000)
         );
+    }
+
+    #[test]
+    fn eta_tracker_resets_window_when_derived_pass_expands_total() {
+        let mut tracker = JobEtaTracker::default();
+        let t0 = Instant::now();
+        // Pass 1: fast 500 files/sec up to 161,279 files in ~322s.
+        tracker.observe(50_000, 161_279, 100_000, t0);
+        tracker.observe(161_279, 161_279, 322_558, t0 + Duration::from_secs(2));
+        // Pass 2: 49,881 derived files added -> total expands to 211,160.
+        // Derived files process at 150 files/sec (6.67ms/file, ~3x slower).
+        tracker.observe(161_279, 211_160, 322_558, t0 + Duration::from_secs(10));
+        tracker.observe(162_779, 211_160, 332_558, t0 + Duration::from_secs(20));
+        tracker.observe(164_279, 211_160, 342_558, t0 + Duration::from_secs(30));
+        // Remaining = 46,881 files at 150/s => ~313s (NOT ~94s from Pass 1's cumulative rate!).
+        let eta = tracker
+            .eta_seconds(164_279, 211_160, t0 + Duration::from_secs(30))
+            .expect("Pass 2 ETA available");
+        assert!(
+            (280..=350).contains(&eta),
+            "expected Pass 2 ETA near 313s, got {eta}s"
+        );
+    }
+
+    #[test]
+    fn eta_tracker_adapts_quickly_to_slower_disk_region_and_embedded_archives() {
+        let mut tracker = JobEtaTracker::default();
+        let t0 = Instant::now();
+        // Embedded extraction: 54 archives, ~10s per archive on average.
+        tracker.observe(2, 54, 20_000, t0);
+        tracker.observe(5, 54, 50_000, t0 + Duration::from_secs(30));
+        // Remaining 49 archives * 10s = ~490s.
+        let eta = tracker
+            .eta_seconds(5, 54, t0 + Duration::from_secs(30))
+            .expect("embedded extraction ETA available");
+        assert!(
+            (440..=540).contains(&eta),
+            "expected embedded ETA near 490s, got {eta}s"
+        );
+        // 5 seconds later while next archive is still mid-parse, ETA counts down smoothly.
+        let eta_mid = tracker
+            .eta_seconds(5, 54, t0 + Duration::from_secs(35))
+            .expect("mid-parse countdown ETA");
+        assert!(eta_mid < eta && eta_mid >= eta.saturating_sub(6));
     }
 }

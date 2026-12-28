@@ -46,7 +46,8 @@ impl DirectoryHiveContext {
                 .with_no_atime(registry_no_atime()),
         )
         .map_err(map_registry_evidence_error)?;
-        let parent_path = Path::new(&file.path)
+        let trimmed_path = file.path.trim_start_matches(['/', '\\']);
+        let parent_path = Path::new(trimmed_path)
             .parent()
             .ok_or_else(|| AppError::BadRequest("registry hive path has no parent".into()))?;
         let parent = if parent_path.as_os_str().is_empty() {

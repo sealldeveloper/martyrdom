@@ -1,0 +1,21 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.memory-netstrings",
+  "name": "Memory network & indicator scanner",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-memory-netstrings"],
+  "mode": "data-source",
+  "selectors": [
+    {"extension": "raw", "caseSensitive": false},
+    {"extension": "mem", "caseSensitive": false},
+    {"extension": "bin", "caseSensitive": false},
+    {"extension": "vmem", "caseSensitive": false},
+    {"extension": "dmp", "caseSensitive": false},
+    {"extension": "mdmp", "caseSensitive": false},
+    {"extension": "dump", "caseSensitive": false}
+  ],
+  "outputs": ["memory.network", "memory.process_indicator"],
+  "network": false,
+  "limits": {"memoryMb": 512, "timeoutSeconds": 300, "maxOutputMb": 16}
+}

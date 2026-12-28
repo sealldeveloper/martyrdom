@@ -1380,6 +1380,50 @@ impl SearchPages {
     }
 }
 
+struct InlineArchiveNav {
+    case_id: String,
+    root_file_id: String,
+    root_file_name: String,
+    chain: Vec<String>,
+    dir_path: String,
+    entries: Vec<martyrdom_api::InlineContainerEntry>,
+    list_request_id: u64,
+    loading: bool,
+    error: Option<String>,
+    selected_path: Option<String>,
+    selected_size: u64,
+    preview_request_id: u64,
+    preview_bytes: Option<Vec<u8>>,
+    preview_total: u64,
+    preview_loading: bool,
+    preview_error: Option<String>,
+    preview_hex: bool,
+    preview_image: Option<(String, egui::TextureHandle, [usize; 2])>,
+}
+
+fn sanitize_inline_filename(raw: &str) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("extracted.bin");
+    let mut out = String::with_capacity(base.len() + 8);
+    for ch in base.chars() {
+        match ch {
+            ':' => out.push_str("_ADS_"),
+            '<' | '>' | '"' | '|' | '?' | '*' | '\0' => out.push('_'),
+            c if c.is_control() => out.push('_'),
+            c => out.push(c),
+        }
+    }
+    let trimmed = out.trim_end_matches([' ', '.']);
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "extracted.bin".into()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 enum Command {
     Structured(Box<FileRecord>, u64, u64),
     Wifi(Box<FileRecord>, u64, u64, wifi_preview::Target),
@@ -1422,6 +1466,28 @@ enum Command {
     OpenNestedSource {
         case_id: String,
         file_id: String,
+    },
+    InlineContainerList {
+        request_id: u64,
+        case_id: String,
+        root_file_id: String,
+        chain: Vec<String>,
+        dir_path: String,
+    },
+    InlineContainerRead {
+        request_id: u64,
+        case_id: String,
+        root_file_id: String,
+        chain: Vec<String>,
+        entry_path: String,
+        max_bytes: usize,
+    },
+    InlineContainerExtract {
+        case_id: String,
+        root_file_id: String,
+        chain: Vec<String>,
+        entry_path: String,
+        dest_path: PathBuf,
     },
     ProbeBitlockerSource {
         path: String,
@@ -1664,6 +1730,19 @@ enum Event {
     NestedSourceOpened {
         case_id: String,
         result: Result<DataSourceRecord>,
+    },
+    InlineContainerList {
+        request_id: u64,
+        result: Result<Vec<martyrdom_api::InlineContainerEntry>>,
+    },
+    InlineContainerRead {
+        request_id: u64,
+        entry_path: String,
+        result: Result<(Vec<u8>, u64)>,
+    },
+    InlineContainerExtracted {
+        dest_path: PathBuf,
+        result: Result<u64>,
     },
     BitlockerSourceProbed {
         path: String,
@@ -3191,6 +3270,55 @@ fn run_core(
                     .open_nested_source(&case_id, &file_id)
                     .map_err(|e| e.to_string()),
             },
+            Command::InlineContainerList {
+                request_id,
+                case_id,
+                root_file_id,
+                chain,
+                dir_path,
+            } => Event::InlineContainerList {
+                request_id,
+                result: core
+                    .inline_container_list(&case_id, &root_file_id, &chain, &dir_path)
+                    .map_err(|e| e.to_string()),
+            },
+            Command::InlineContainerRead {
+                request_id,
+                case_id,
+                root_file_id,
+                chain,
+                entry_path,
+                max_bytes,
+            } => Event::InlineContainerRead {
+                request_id,
+                entry_path: entry_path.clone(),
+                result: core
+                    .inline_container_read(&case_id, &root_file_id, &chain, &entry_path, max_bytes)
+                    .map_err(|e| e.to_string()),
+            },
+            Command::InlineContainerExtract {
+                case_id,
+                root_file_id,
+                chain,
+                entry_path,
+                dest_path,
+            } => {
+                let result = core
+                    .inline_container_read(
+                        &case_id,
+                        &root_file_id,
+                        &chain,
+                        &entry_path,
+                        512 * 1024 * 1024,
+                    )
+                    .map_err(|e| e.to_string())
+                    .and_then(|(bytes, _total)| {
+                        std::fs::write(&dest_path, &bytes)
+                            .map(|_| bytes.len() as u64)
+                            .map_err(|e| format!("failed to write extracted file: {e}"))
+                    });
+                Event::InlineContainerExtracted { dest_path, result }
+            }
             Command::SourceFile(g, case, source, id) => Event::SourceFile(
                 g,
                 id.clone(),
@@ -3576,6 +3704,8 @@ struct Desktop {
     pending_source_scope: Option<SourceRef>,
     pending_explorer_source: Option<SourceRef>,
     pending_nested_source: Option<(String, String)>,
+    inline_archive: Option<InlineArchiveNav>,
+    inline_archive_seq: u64,
     pending_file: Option<Selection>,
     pending_artifact: Option<Selection>,
     explorer: SourceExplorer,
@@ -3929,6 +4059,8 @@ impl Desktop {
             pending_source_scope: None,
             pending_explorer_source: None,
             pending_nested_source: None,
+            inline_archive: None,
+            inline_archive_seq: 0,
             pending_file: None,
             pending_artifact: None,
             explorer: SourceExplorer::new(""),
@@ -5224,6 +5356,7 @@ impl Desktop {
 
     fn open_case(&mut self, id: String) {
         self.memory_explorer = Default::default();
+        self.inline_archive = None;
         self.registry_view.clear();
         self.registry_file_only = false;
         if self.deletion_pending.is_some() {
@@ -6388,6 +6521,60 @@ impl Desktop {
                         Err(error) => self.error = Some(error),
                     }
                 }
+                Event::InlineContainerList { request_id, result } => {
+                    if let Some(nav) = self.inline_archive.as_mut()
+                        && nav.list_request_id == request_id
+                    {
+                        nav.loading = false;
+                        match result {
+                            Ok(entries) => {
+                                nav.entries = entries;
+                                nav.error = None;
+                            }
+                            Err(err) => {
+                                nav.entries.clear();
+                                nav.error = Some(err);
+                            }
+                        }
+                    }
+                }
+                Event::InlineContainerRead {
+                    request_id,
+                    entry_path,
+                    result,
+                } => {
+                    if let Some(nav) = self.inline_archive.as_mut()
+                        && nav.preview_request_id == request_id
+                        && nav.selected_path.as_deref() == Some(entry_path.as_str())
+                    {
+                        nav.preview_loading = false;
+                        match result {
+                            Ok((bytes, total)) => {
+                                nav.preview_bytes = Some(bytes);
+                                nav.preview_total = total;
+                                nav.preview_error = None;
+                                nav.preview_image = None;
+                            }
+                            Err(err) => {
+                                nav.preview_bytes = None;
+                                nav.preview_error = Some(err);
+                            }
+                        }
+                    }
+                }
+                Event::InlineContainerExtracted { dest_path, result } => match result {
+                    Ok(bytes) => {
+                        self.notice = Some(format!(
+                            "Extracted {} ({} bytes)",
+                            dest_path
+                                .file_name()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| dest_path.display().to_string()),
+                            bytes
+                        ));
+                    }
+                    Err(err) => self.error = Some(err),
+                },
                 Event::SourceCreated { case_id, result }
                     if self.active_case.as_deref() == Some(&case_id) =>
                 {
@@ -12142,15 +12329,593 @@ impl Desktop {
     fn is_explorable_container(file: &FileRecord) -> bool {
         file.kind == "file"
             && file.allocation == "allocated"
-            && martyrdom_api::image::image_type_for_path(Path::new(&file.name)).is_some()
+            && (martyrdom_api::inline_container::is_inline_container_name(&file.name)
+                || martyrdom_api::image::image_type_for_path(Path::new(&file.name)).is_some())
+    }
+
+    fn enter_inline_container(&mut self, case_id: String, file: &FileRecord) {
+        self.inline_archive_seq = self.inline_archive_seq.wrapping_add(1);
+        let req_id = self.inline_archive_seq;
+        self.inline_archive = Some(InlineArchiveNav {
+            case_id: case_id.clone(),
+            root_file_id: file.id.clone(),
+            root_file_name: file.name.clone(),
+            chain: Vec::new(),
+            dir_path: String::new(),
+            entries: Vec::new(),
+            list_request_id: req_id,
+            loading: true,
+            error: None,
+            selected_path: None,
+            selected_size: 0,
+            preview_request_id: 0,
+            preview_bytes: None,
+            preview_total: 0,
+            preview_loading: false,
+            preview_error: None,
+            preview_hex: false,
+            preview_image: None,
+        });
+        self.dispatch(Command::InlineContainerList {
+            request_id: req_id,
+            case_id,
+            root_file_id: file.id.clone(),
+            chain: Vec::new(),
+            dir_path: String::new(),
+        });
+    }
+
+    fn dispatch_inline_list(&mut self) {
+        let Some(nav) = self.inline_archive.as_mut() else {
+            return;
+        };
+        self.inline_archive_seq = self.inline_archive_seq.wrapping_add(1);
+        let req_id = self.inline_archive_seq;
+        nav.list_request_id = req_id;
+        nav.loading = true;
+        nav.error = None;
+        nav.selected_path = None;
+        nav.preview_bytes = None;
+        nav.preview_error = None;
+        nav.preview_loading = false;
+        nav.preview_image = None;
+        let cmd = Command::InlineContainerList {
+            request_id: req_id,
+            case_id: nav.case_id.clone(),
+            root_file_id: nav.root_file_id.clone(),
+            chain: nav.chain.clone(),
+            dir_path: nav.dir_path.clone(),
+        };
+        self.dispatch(cmd);
+    }
+
+    fn dispatch_inline_read(&mut self, entry_path: String, size: u64) {
+        let Some(nav) = self.inline_archive.as_mut() else {
+            return;
+        };
+        self.inline_archive_seq = self.inline_archive_seq.wrapping_add(1);
+        let req_id = self.inline_archive_seq;
+        nav.selected_path = Some(entry_path.clone());
+        nav.selected_size = size;
+        nav.preview_request_id = req_id;
+        nav.preview_bytes = None;
+        nav.preview_total = size;
+        nav.preview_loading = true;
+        nav.preview_error = None;
+        nav.preview_image = None;
+        let cmd = Command::InlineContainerRead {
+            request_id: req_id,
+            case_id: nav.case_id.clone(),
+            root_file_id: nav.root_file_id.clone(),
+            chain: nav.chain.clone(),
+            entry_path,
+            max_bytes: 512 * 1024,
+        };
+        self.dispatch(cmd);
+    }
+
+    fn show_inline_container_browser(&mut self, ui: &mut egui::Ui) {
+        enum InlineAction {
+            Exit,
+            Up,
+            JumpRoot,
+            JumpChain(usize),
+            JumpDir(String),
+            EnterDir(String),
+            EnterNested(String),
+            SelectFile(String, u64),
+            ExtractFile(String, String),
+            AddAsSource(String, String),
+            Retry,
+        }
+
+        let Some(nav) = self.inline_archive.as_mut() else {
+            return;
+        };
+        let mut action: Option<InlineAction> = None;
+
+        ui.horizontal(|ui| {
+            if ui
+                .button("← Back")
+                .on_hover_text("Exit inline archive browser and return to file list")
+                .clicked()
+            {
+                action = Some(InlineAction::Exit);
+            }
+            if ui
+                .button("↑ Up")
+                .on_hover_text("Go up one folder or container level")
+                .clicked()
+            {
+                action = Some(InlineAction::Up);
+            }
+            ui.separator();
+            egui::ScrollArea::horizontal()
+                .id_salt("inline-archive-crumbs")
+                .max_width((ui.available_width() - 180.0).max(120.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let at_root = nav.chain.is_empty() && nav.dir_path.is_empty();
+                        if at_root {
+                            ui.strong(display_file_name(&nav.root_file_name));
+                        } else if ui
+                            .add(
+                                egui::Button::new(display_file_name(&nav.root_file_name))
+                                    .frame_when_inactive(false),
+                            )
+                            .clicked()
+                        {
+                            action = Some(InlineAction::JumpRoot);
+                        }
+                        for (idx, step) in nav.chain.iter().enumerate() {
+                            ui.weak("›");
+                            let leaf = step.rsplit('/').next().unwrap_or(step);
+                            let is_last = idx + 1 == nav.chain.len() && nav.dir_path.is_empty();
+                            if is_last {
+                                ui.strong(leaf);
+                            } else if ui
+                                .add(egui::Button::new(leaf).frame_when_inactive(false))
+                                .clicked()
+                            {
+                                action = Some(InlineAction::JumpChain(idx + 1));
+                            }
+                        }
+                        if !nav.dir_path.is_empty() {
+                            let mut acc = String::new();
+                            let parts: Vec<&str> =
+                                nav.dir_path.split('/').filter(|s| !s.is_empty()).collect();
+                            for (i, part) in parts.iter().enumerate() {
+                                ui.weak("/");
+                                if !acc.is_empty() {
+                                    acc.push('/');
+                                }
+                                acc.push_str(part);
+                                if i + 1 == parts.len() {
+                                    ui.strong(*part);
+                                } else if ui
+                                    .add(egui::Button::new(*part).frame_when_inactive(false))
+                                    .clicked()
+                                {
+                                    action = Some(InlineAction::JumpDir(acc.clone()));
+                                }
+                            }
+                        }
+                    });
+                });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("Add as data source")
+                    .on_hover_text(
+                        "Import the root archive as a separate data source to run full forensic analysis techniques on it",
+                    )
+                    .clicked()
+                {
+                    action = Some(InlineAction::AddAsSource(
+                        nav.case_id.clone(),
+                        nav.root_file_id.clone(),
+                    ));
+                }
+                ui.weak(format!("{} items", nav.entries.len()));
+            });
+        });
+        ui.separator();
+
+        if nav.loading {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Reading archive contents...");
+            });
+        } else if let Some(err) = nav.error.clone() {
+            ui.colored_label(Color32::LIGHT_RED, err);
+            if ui.button("Retry").clicked() {
+                action = Some(InlineAction::Retry);
+            }
+        } else {
+            let has_preview = nav.selected_path.is_some();
+            let total_h = ui.available_height().max(160.0);
+            let table_h = if has_preview {
+                (total_h * 0.52).clamp(110.0, total_h - 110.0)
+            } else {
+                total_h
+            };
+            let width = (ui.available_width() - 32.0).max(240.0);
+            TableBuilder::new(ui)
+                .id_salt((
+                    "inline-archive-table",
+                    &nav.root_file_id,
+                    nav.chain.len(),
+                    &nav.dir_path,
+                ))
+                .striped(true)
+                .resizable(true)
+                .sense(egui::Sense::click())
+                .max_scroll_height((table_h - 28.0).max(60.0))
+                .min_scrolled_height(60.0)
+                .column(Column::initial(width * 0.56).clip(true))
+                .column(Column::initial(width * 0.24).clip(true))
+                .column(Column::remainder().clip(true))
+                .header(24.0, |mut row| {
+                    for label in ["Name", "Type", "Size"] {
+                        row.col(|ui| {
+                            ui.strong(label);
+                        });
+                    }
+                })
+                .body(|body| {
+                    body.rows(25.0, nav.entries.len(), |mut row| {
+                        let entry = &nav.entries[row.index()];
+                        let is_selected =
+                            nav.selected_path.as_deref() == Some(entry.full_path.as_str());
+                        row.set_selected(is_selected);
+                        row.col(|ui| {
+                            if entry.is_dir {
+                                ui.horizontal_centered(|ui| {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(14.0, 12.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let p = rect.min;
+                                    ui.painter().rect_filled(
+                                        egui::Rect::from_min_size(p, egui::vec2(6.0, 4.0)),
+                                        1.5,
+                                        theme::ACCENT,
+                                    );
+                                    ui.painter().rect_filled(
+                                        egui::Rect::from_min_max(p + egui::vec2(0.0, 2.0), rect.max),
+                                        2.0,
+                                        theme::ACCENT,
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&entry.name).color(theme::ACCENT),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&entry.full_path);
+                                });
+                            } else if entry.is_container {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("{} [container]", entry.name))
+                                            .color(Color32::from_rgb(138, 198, 255)),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(format!(
+                                    "{}\nDouble-click to browse inside",
+                                    entry.full_path
+                                ));
+                            } else {
+                                ui.add(egui::Label::new(&entry.name).truncate())
+                                    .on_hover_text(&entry.full_path);
+                            }
+                        });
+                        row.col(|ui| {
+                            let kind = if entry.is_dir {
+                                "Folder"
+                            } else if entry.is_container {
+                                "Archive / Disk Image"
+                            } else {
+                                "File"
+                            };
+                            ui.label(kind);
+                        });
+                        row.col(|ui| {
+                            if entry.is_dir {
+                                ui.weak("");
+                            } else {
+                                let mut buf = [0u8; 32];
+                                ui.label(grouped_digits_suffix(entry.size, b" B", &mut buf));
+                            }
+                        });
+                        let resp = row.response();
+                        resp.context_menu(|ui| {
+                            if entry.is_dir {
+                                if ui.button("Open folder").clicked() {
+                                    action = Some(InlineAction::EnterDir(entry.full_path.clone()));
+                                    ui.close();
+                                }
+                            } else if entry.is_container {
+                                if ui.button("Explore inside").clicked() {
+                                    action =
+                                        Some(InlineAction::EnterNested(entry.full_path.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Extract file...").clicked() {
+                                    action = Some(InlineAction::ExtractFile(
+                                        entry.full_path.clone(),
+                                        entry.name.clone(),
+                                    ));
+                                    ui.close();
+                                }
+                            } else if ui.button("Extract file...").clicked() {
+                                action = Some(InlineAction::ExtractFile(
+                                    entry.full_path.clone(),
+                                    entry.name.clone(),
+                                ));
+                                ui.close();
+                            }
+                            if ui.button("Copy path").clicked() {
+                                ui.ctx().copy_text(entry.full_path.clone());
+                                ui.close();
+                            }
+                        });
+                        if resp.double_clicked() {
+                            if entry.is_dir {
+                                action = Some(InlineAction::EnterDir(entry.full_path.clone()));
+                            } else if entry.is_container {
+                                action = Some(InlineAction::EnterNested(entry.full_path.clone()));
+                            } else {
+                                action = Some(InlineAction::SelectFile(
+                                    entry.full_path.clone(),
+                                    entry.size,
+                                ));
+                            }
+                        } else if resp.clicked() {
+                            if entry.is_dir {
+                                action = Some(InlineAction::EnterDir(entry.full_path.clone()));
+                            } else {
+                                action = Some(InlineAction::SelectFile(
+                                    entry.full_path.clone(),
+                                    entry.size,
+                                ));
+                            }
+                        }
+                    });
+                });
+
+            if let Some(sel_path) = nav.selected_path.clone() {
+                ui.separator();
+                let leaf = sel_path.rsplit('/').next().unwrap_or(&sel_path).to_owned();
+                ui.horizontal(|ui| {
+                    ui.strong(&leaf);
+                    let mut buf = [0u8; 32];
+                    ui.weak(grouped_digits_suffix(nav.preview_total, b" B", &mut buf));
+                    ui.separator();
+                    ui.selectable_value(&mut nav.preview_hex, false, "Preview");
+                    ui.selectable_value(&mut nav.preview_hex, true, "Hex");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Extract file...").clicked() {
+                            action = Some(InlineAction::ExtractFile(sel_path.clone(), leaf.clone()));
+                        }
+                    });
+                });
+                if nav.preview_loading {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Loading file preview...");
+                    });
+                } else if let Some(err) = &nav.preview_error {
+                    ui.colored_label(Color32::LIGHT_RED, err);
+                } else if let Some(bytes) = &nav.preview_bytes {
+                    let preview_h = ui.available_height().max(70.0);
+                    egui::ScrollArea::both()
+                        .id_salt(("inline-preview", &sel_path, nav.preview_hex))
+                        .max_height(preview_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if !nav.preview_hex {
+                                let looks_img = leaf.to_ascii_lowercase().ends_with(".png")
+                                    || leaf.to_ascii_lowercase().ends_with(".jpg")
+                                    || leaf.to_ascii_lowercase().ends_with(".jpeg")
+                                    || leaf.to_ascii_lowercase().ends_with(".bmp")
+                                    || leaf.to_ascii_lowercase().ends_with(".gif")
+                                    || leaf.to_ascii_lowercase().ends_with(".webp");
+                                if looks_img
+                                    && nav.preview_image.is_none()
+                                    && let Ok(img) = image::load_from_memory(bytes)
+                                {
+                                    let rgba = img.to_rgba8();
+                                    let sz = [rgba.width() as usize, rgba.height() as usize];
+                                    let tex = ui.ctx().load_texture(
+                                        format!("inline-img:{sel_path}"),
+                                        egui::ColorImage::from_rgba_unmultiplied(
+                                            sz,
+                                            rgba.as_raw(),
+                                        ),
+                                        egui::TextureOptions::LINEAR,
+                                    );
+                                    nav.preview_image = Some((sel_path.clone(), tex, sz));
+                                }
+                                if let Some((p, tex, sz)) = &nav.preview_image
+                                    && p == &sel_path
+                                {
+                                    let max_w = ui.available_width().max(120.0);
+                                    let scale = (max_w / sz[0].max(1) as f32).min(1.0);
+                                    ui.image((
+                                        tex.id(),
+                                        egui::vec2(sz[0] as f32 * scale, sz[1] as f32 * scale),
+                                    ));
+                                    return;
+                                }
+                                let is_text = !bytes.is_empty()
+                                    && std::str::from_utf8(bytes).is_ok_and(|s| {
+                                        s.chars()
+                                            .take(2048)
+                                            .filter(|c| {
+                                                c.is_control()
+                                                    && !matches!(c, '\n' | '\r' | '\t')
+                                            })
+                                            .count()
+                                            * 20
+                                            <= s.chars().take(2048).count()
+                                    });
+                                if is_text {
+                                    let text = String::from_utf8_lossy(bytes);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(text.as_ref()).monospace(),
+                                        )
+                                        .wrap(),
+                                    );
+                                    return;
+                                }
+                            }
+                            let mut dump = String::new();
+                            for (row_idx, chunk) in bytes
+                                .iter()
+                                .take(16 * 1024)
+                                .collect::<Vec<_>>()
+                                .chunks(16)
+                                .enumerate()
+                            {
+                                let off = row_idx * 16;
+                                let _ = std::fmt::Write::write_fmt(
+                                    &mut dump,
+                                    format_args!("{off:08x}  "),
+                                );
+                                for i in 0..16 {
+                                    if let Some(&&b) = chunk.get(i) {
+                                        let _ = std::fmt::Write::write_fmt(
+                                            &mut dump,
+                                            format_args!("{b:02x} "),
+                                        );
+                                    } else {
+                                        dump.push_str("   ");
+                                    }
+                                    if i == 7 {
+                                        dump.push(' ');
+                                    }
+                                }
+                                dump.push_str(" |");
+                                for &&b in chunk {
+                                    dump.push(if (0x20..=0x7e).contains(&b) {
+                                        b as char
+                                    } else {
+                                        '.'
+                                    });
+                                }
+                                dump.push_str("|\n");
+                            }
+                            if bytes.len() > 16 * 1024 {
+                                dump.push_str("... (hex view capped at 16 KiB; use Extract file for full contents)\n");
+                            }
+                            ui.monospace(dump);
+                        });
+                }
+            }
+        }
+
+        match action {
+            Some(InlineAction::Exit) => {
+                self.inline_archive = None;
+            }
+            Some(InlineAction::Up) => {
+                if let Some(nav) = self.inline_archive.as_mut() {
+                    if !nav.dir_path.is_empty() {
+                        nav.dir_path = match nav.dir_path.rsplit_once('/') {
+                            Some((parent, _)) => parent.to_owned(),
+                            None => String::new(),
+                        };
+                        self.dispatch_inline_list();
+                    } else if let Some(popped) = nav.chain.pop() {
+                        nav.dir_path = match popped.rsplit_once('/') {
+                            Some((parent, _)) => parent.to_owned(),
+                            None => String::new(),
+                        };
+                        self.dispatch_inline_list();
+                    } else {
+                        self.inline_archive = None;
+                    }
+                }
+            }
+            Some(InlineAction::JumpRoot) => {
+                if let Some(nav) = self.inline_archive.as_mut() {
+                    nav.chain.clear();
+                    nav.dir_path.clear();
+                    self.dispatch_inline_list();
+                }
+            }
+            Some(InlineAction::JumpChain(len)) => {
+                if let Some(nav) = self.inline_archive.as_mut() {
+                    nav.chain.truncate(len);
+                    nav.dir_path.clear();
+                    self.dispatch_inline_list();
+                }
+            }
+            Some(InlineAction::JumpDir(dir)) => {
+                if let Some(nav) = self.inline_archive.as_mut() {
+                    nav.dir_path = dir;
+                    self.dispatch_inline_list();
+                }
+            }
+            Some(InlineAction::EnterDir(dir)) => {
+                if let Some(nav) = self.inline_archive.as_mut() {
+                    nav.dir_path = dir;
+                    self.dispatch_inline_list();
+                }
+            }
+            Some(InlineAction::EnterNested(path)) => {
+                if let Some(nav) = self.inline_archive.as_mut() {
+                    nav.chain.push(path);
+                    nav.dir_path.clear();
+                    self.dispatch_inline_list();
+                }
+            }
+            Some(InlineAction::SelectFile(path, size)) => {
+                self.dispatch_inline_read(path, size);
+            }
+            Some(InlineAction::ExtractFile(entry_path, leaf_name)) => {
+                let safe_name = sanitize_inline_filename(&leaf_name);
+                if let Some(dest_path) = rfd::FileDialog::new()
+                    .set_file_name(&safe_name)
+                    .save_file()
+                    && let Some(nav) = self.inline_archive.as_ref()
+                {
+                    let cmd = Command::InlineContainerExtract {
+                        case_id: nav.case_id.clone(),
+                        root_file_id: nav.root_file_id.clone(),
+                        chain: nav.chain.clone(),
+                        entry_path,
+                        dest_path,
+                    };
+                    self.dispatch(cmd);
+                }
+            }
+            Some(InlineAction::AddAsSource(case_id, file_id)) => {
+                self.inline_archive = None;
+                self.dispatch(Command::OpenNestedSource { case_id, file_id });
+            }
+            Some(InlineAction::Retry) => {
+                self.dispatch_inline_list();
+            }
+            None => {}
+        }
     }
 
     fn entry_menu(&mut self, response: &egui::Response, entry: &FileRecord) {
+        let mut explore_inline = None;
         let mut open_nested = None;
         response.context_menu(|ui| {
-            if Self::is_explorable_container(entry) && ui.button("Explore contents").clicked() {
-                open_nested = Some(entry.clone());
-                ui.close();
+            if Self::is_explorable_container(entry) {
+                if ui.button("Explore contents").clicked() {
+                    explore_inline = Some(entry.clone());
+                    ui.close();
+                }
+                if ui.button("Add as separate data source").clicked() {
+                    open_nested = Some(entry.clone());
+                    ui.close();
+                }
             }
             if self.extract_button(ui, entry) {
                 self.extraction.pending = Some(entry.clone());
@@ -12209,7 +12974,11 @@ impl Desktop {
                 });
             }
         });
-        if let Some(file) = open_nested
+        if let Some(file) = explore_inline
+            && let Some(case_id) = self.active_id()
+        {
+            self.enter_inline_container(case_id, &file);
+        } else if let Some(file) = open_nested
             && let Some(case_id) = self.active_id()
         {
             self.dispatch(Command::OpenNestedSource {
@@ -12374,10 +13143,19 @@ impl Desktop {
         if self.explorer.source_id() != Some(&id)
             && let Some(request) = self.explorer.select_source(id)
         {
+            self.inline_archive = None;
             self.invalidate_hex_search();
             self.invalidate_content();
             self.selected_file = None;
             self.dispatch_explorer(request);
+        }
+        if self
+            .inline_archive
+            .as_ref()
+            .is_some_and(|nav| self.active_case.as_deref() == Some(nav.case_id.as_str()))
+        {
+            self.show_inline_container_browser(ui);
+            return;
         }
         let depth_before_navigation = self.explorer.breadcrumbs().len();
         let mut navigate = None;
@@ -12619,10 +13397,7 @@ impl Desktop {
         if let Some(file) = explore_nested
             && let Some(case_id) = self.active_id()
         {
-            self.dispatch(Command::OpenNestedSource {
-                case_id,
-                file_id: file.id,
-            });
+            self.enter_inline_container(case_id, &file);
         }
         if let Some(directory) = enter {
             match self.explorer.enter_directory(&directory) {
@@ -12747,11 +13522,20 @@ impl Desktop {
     }
 
     fn files_table(&mut self, ui: &mut egui::Ui) {
+        if self
+            .inline_archive
+            .as_ref()
+            .is_some_and(|nav| self.active_case.as_deref() == Some(nav.case_id.as_str()))
+        {
+            self.show_inline_container_browser(ui);
+            return;
+        }
         let mut extraction = None;
         let mut batch_extract: Vec<extract_view::BatchExtractTarget> = Vec::new();
         let mut stego_targets: Vec<stego_view::StegoTarget> = Vec::new();
         let mut history = None;
         let mut explore_nested = None;
+        let mut add_nested_source = None;
         let mut clicked_row: Option<(usize, egui::Modifiers, bool)> = None;
         let mut requested_sort = None;
         let table_height = (ui.available_height() - 66.0).max(36.0);
@@ -12919,11 +13703,15 @@ impl Desktop {
                         })
                         .collect();
                     response.context_menu(|ui| {
-                        if Self::is_explorable_container(file)
-                            && ui.button("Explore contents").clicked()
-                        {
-                            explore_nested = Some(file.clone());
-                            ui.close();
+                        if Self::is_explorable_container(file) {
+                            if ui.button("Explore contents").clicked() {
+                                explore_nested = Some(file.clone());
+                                ui.close();
+                            }
+                            if ui.button("Add as separate data source").clicked() {
+                                add_nested_source = Some(file.clone());
+                                ui.close();
+                            }
                         }
                         if multi_extractable.len() > 1 {
                             let ready = self.sources_verified
@@ -12981,6 +13769,10 @@ impl Desktop {
                 });
             });
         if let Some(file) = explore_nested
+            && let Some(case_id) = self.active_id()
+        {
+            self.enter_inline_container(case_id, &file);
+        } else if let Some(file) = add_nested_source
             && let Some(case_id) = self.active_id()
         {
             self.dispatch(Command::OpenNestedSource {
@@ -13650,6 +14442,12 @@ impl Desktop {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("ntfs"))
     }
 
+    fn is_dmg(path: &str) -> bool {
+        Path::new(path.trim())
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("dmg"))
+    }
+
     // Only route paths here. The coordinator validates file type, layout and conversion limits.
     fn dropped_vmdk<'a>(mut paths: impl Iterator<Item = &'a Path>) -> Result<String> {
         let Some(path) = paths.next().filter(|_| paths.next().is_none()) else {
@@ -13911,6 +14709,8 @@ impl Desktop {
                                             Some("Firmware")
                                         } else if Self::is_ntfs(&this.source_path) {
                                             Some("NTFS image")
+                                        } else if Self::is_dmg(&this.source_path) {
+                                            Some("Apple DMG image")
                                         } else if this
                                             .source_path
                                             .trim()
@@ -13997,6 +14797,7 @@ impl Desktop {
                                                         "Disk images & archives",
                                                         &[
                                                             "raw", "img", "dd", "ntfs", "NTFS",
+                                                            "dmg", "DMG",
                                                             "001", "e01", "E01", "ex01", "Ex01",
                                                             "iso", "aff", "afd", "afm", "vhd",
                                                             "VHD", "vmdk", "VMDK", "ad1", "AD1",
@@ -14105,6 +14906,7 @@ impl Desktop {
                                                         "Disk images & archives",
                                                         &[
                                                             "raw", "img", "dd", "ntfs", "NTFS",
+                                                            "dmg", "DMG",
                                                             "001", "e01", "E01", "ex01", "Ex01",
                                                             "iso", "aff", "afd", "afm", "vhd",
                                                             "VHD", "vmdk", "VMDK", "ad1", "AD1",
@@ -14179,7 +14981,8 @@ impl Desktop {
                                     let zip = Self::is_zip(&this.source_path);
                                     let archive = Self::is_archive_hint(&this.source_path);
                                     let ntfs = Self::is_ntfs(&this.source_path);
-                                    if (vmdk || ad1 || archive || ntfs)
+                                    let dmg = Self::is_dmg(&this.source_path);
+                                    if (vmdk || ad1 || archive || ntfs || dmg)
                                         && this.source_kind == "directory"
                                     {
                                         this.source_kind = "disk-image".into();

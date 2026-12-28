@@ -1,0 +1,21 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.memory-media",
+  "name": "Memory image & framebuffer carver",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-memory-media"],
+  "mode": "data-source",
+  "selectors": [
+    {"extension": "raw", "caseSensitive": false},
+    {"extension": "mem", "caseSensitive": false},
+    {"extension": "bin", "caseSensitive": false},
+    {"extension": "vmem", "caseSensitive": false},
+    {"extension": "dmp", "caseSensitive": false},
+    {"extension": "mdmp", "caseSensitive": false},
+    {"extension": "dump", "caseSensitive": false}
+  ],
+  "outputs": ["memory.carved_image", "memory.framebuffer"],
+  "network": false,
+  "limits": {"memoryMb": 512, "timeoutSeconds": 300, "maxOutputMb": 16}
+}

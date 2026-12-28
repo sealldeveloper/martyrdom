@@ -276,7 +276,8 @@ impl RegistryView {
         ui.horizontal_wrapped(|ui| {
             let tab = &nav.tabs[nav.active];
             if ui
-                .add_enabled(tab.position > 0, egui::Button::new("Back"))
+                .add_enabled(tab.position > 0, egui::Button::new("←"))
+                .on_hover_text("Back")
                 .clicked()
             {
                 go = Some(Destination::History(tab.position - 1));
@@ -284,20 +285,22 @@ impl RegistryView {
             if ui
                 .add_enabled(
                     tab.position + 1 < tab.history.len(),
-                    egui::Button::new("Forward"),
+                    egui::Button::new("→"),
                 )
+                .on_hover_text("Forward")
                 .clicked()
             {
                 go = Some(Destination::History(tab.position + 1));
             }
             if ui
-                .add_enabled(key.path != opened.root.path, egui::Button::new("Up"))
+                .add_enabled(key.path != opened.root.path, egui::Button::new("↑"))
+                .on_hover_text("Parent key")
                 .clicked()
                 && let Some((parent, _)) = key.path.rsplit_once('\\')
             {
                 go = Some(Destination::Visit(parent.into()));
             }
-            let width = (ui.available_width() - 155.0).max(120.0);
+            let width = (ui.available_width() - 185.0).max(110.0);
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut nav.address)
                     .desired_width(width)
@@ -312,8 +315,21 @@ impl RegistryView {
             {
                 go = Some(Destination::Visit(nav.address.clone()));
             }
-            ui.menu_button("Favorites", |ui| {
-                ui.label("Session only · current hive");
+            if ui
+                .add_enabled(nav.tabs.len() < MAX_TABS, egui::Button::new("+"))
+                .on_hover_text("Open current key in a new tab")
+                .clicked()
+            {
+                nav.pending = None;
+                nav.error = None;
+                nav.active = nav.tabs.len();
+                let mut tab = Tab::default();
+                tab.record(&key.path);
+                nav.tabs.push(tab);
+                nav.address.clone_from(&key.path);
+            }
+            ui.menu_button("★", |ui| {
+                ui.label("Favorites (session · current hive)");
                 let saved = nav
                     .favorites
                     .iter()
@@ -365,52 +381,40 @@ impl RegistryView {
                 }
             });
         });
-        ui.horizontal_wrapped(|ui| {
-            for (index, tab) in nav.tabs.iter().enumerate() {
-                let path = &tab.history[tab.position];
-                let name = path.rsplit('\\').next().unwrap_or(path);
-                if ui
-                    .add(egui::Button::selectable(index == nav.active, name).truncate())
-                    .on_hover_text(path)
-                    .clicked()
-                {
-                    go = Some(Destination::Tab {
-                        index,
-                        close_current: false,
-                    });
+        if nav.tabs.len() > 1 || nav.pending.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                if nav.tabs.len() > 1 {
+                    for (index, tab) in nav.tabs.iter().enumerate() {
+                        let path = &tab.history[tab.position];
+                        let name = path.rsplit('\\').next().unwrap_or(path);
+                        if ui
+                            .add(egui::Button::selectable(index == nav.active, name).truncate())
+                            .on_hover_text(path)
+                            .clicked()
+                        {
+                            go = Some(Destination::Tab {
+                                index,
+                                close_current: false,
+                            });
+                        }
+                    }
+                    if ui.small_button("Close tab").clicked() {
+                        let index = if nav.active == 0 { 1 } else { nav.active - 1 };
+                        go = Some(Destination::Tab {
+                            index,
+                            close_current: true,
+                        });
+                    }
                 }
-            }
-            if ui
-                .add_enabled(nav.tabs.len() < MAX_TABS, egui::Button::new("+ Tab"))
-                .on_hover_text("Open current key in a new tab")
-                .clicked()
-            {
-                nav.pending = None;
-                nav.error = None;
-                nav.active = nav.tabs.len();
-                let mut tab = Tab::default();
-                tab.record(&key.path);
-                nav.tabs.push(tab);
-                nav.address.clone_from(&key.path);
-            }
-            if ui
-                .add_enabled(nav.tabs.len() > 1, egui::Button::new("Close tab"))
-                .clicked()
-            {
-                let index = if nav.active == 0 { 1 } else { nav.active - 1 };
-                go = Some(Destination::Tab {
-                    index,
-                    close_current: true,
-                });
-            }
-            if nav.pending.is_some() {
-                ui.spinner();
-                if ui.button("Cancel").clicked() {
-                    nav.pending = None;
-                    nav.address.clone_from(&key.path);
+                if nav.pending.is_some() {
+                    ui.spinner();
+                    if ui.small_button("Cancel").clicked() {
+                        nav.pending = None;
+                        nav.address.clone_from(&key.path);
+                    }
                 }
-            }
-        });
+            });
+        }
         if let Some(message) = &nav.error {
             ui.colored_label(ERROR, message);
         }

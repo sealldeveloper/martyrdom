@@ -29,26 +29,33 @@ pub(super) struct MemoryOptions {
     remote: bool,
     profile: String,
     platform: Platform,
-    enabled: [bool; 5],
+    enabled: [bool; 6],
 }
 
 impl Default for MemoryOptions {
     fn default() -> Self {
         Self {
-            engine: Engine::V3,
+            engine: Engine::Both,
             auto: true,
             remote: true,
             profile: String::new(),
             platform: Platform::Windows,
-            enabled: [true, true, true, false, false],
+            enabled: [true, true, true, true, true, true],
         }
     }
 }
 
 impl MemoryOptions {
-    fn plugins(&self) -> &'static [&'static str] {
+    fn plugin_groups(&self) -> &'static [(&'static str, &'static [&'static str])] {
         if self.engine == Engine::V2 {
-            return &["pslist", "modules", "netscan"];
+            return &[
+                ("Processes & cmdline", &["pslist", "psscan", "pstree", "psxview", "cmdline"]),
+                ("Kernel modules", &["modules"]),
+                ("Network connections", &["netscan"]),
+                ("Services", &["svcscan"]),
+                ("Registry hives", &["hivelist"]),
+                ("Malfind", &["malfind"]),
+            ];
         }
         match if self.auto || self.engine == Engine::Both {
             Platform::Windows
@@ -56,14 +63,49 @@ impl MemoryOptions {
             self.platform
         } {
             Platform::Windows => &[
-                "windows.pslist.PsList",
-                "windows.modules.Modules",
-                "windows.netscan.NetScan",
-                "windows.svcscan.SvcScan",
-                "windows.registry.hivelist.HiveList",
+                (
+                    "Processes & cmdline",
+                    &[
+                        "windows.pslist.PsList",
+                        "windows.psscan.PsScan",
+                        "windows.pstree.PsTree",
+                        "windows.cmdline.CmdLine",
+                    ],
+                ),
+                (
+                    "Kernel modules & DLLs",
+                    &["windows.modules.Modules", "windows.dlllist.DllList"],
+                ),
+                (
+                    "Network connections",
+                    &["windows.netscan.NetScan", "windows.netstat.NetStat"],
+                ),
+                ("Services", &["windows.svcscan.SvcScan"]),
+                ("Registry hives", &["windows.registry.hivelist.HiveList"]),
+                ("Malfind", &["windows.malfind.Malfind"]),
             ],
-            Platform::Linux => &["linux.pslist.PsList", "linux.lsmod.Lsmod"],
-            Platform::Mac => &["mac.pslist.PsList", "mac.lsmod.Lsmod"],
+            Platform::Linux => &[
+                (
+                    "Processes & cmdline",
+                    &[
+                        "linux.pslist.PsList",
+                        "linux.pstree.PsTree",
+                        "linux.psaux.PsAux",
+                    ],
+                ),
+                ("Kernel modules", &["linux.lsmod.Lsmod"]),
+                ("Network connections", &["linux.sockstat.Sockstat"]),
+                ("Bash & Malfind", &["linux.bash.Bash", "linux.malfind.Malfind"]),
+            ],
+            Platform::Mac => &[
+                (
+                    "Processes",
+                    &["mac.pslist.PsList", "mac.pstree.PsTree"],
+                ),
+                ("Kernel modules", &["mac.lsmod.Lsmod"]),
+                ("Network connections", &["mac.netstat.Netstat"]),
+                ("Bash history", &["mac.bash.Bash"]),
+            ],
         }
     }
 
@@ -75,14 +117,14 @@ impl MemoryOptions {
         {
             return None;
         }
-        let plugins: Vec<_> = self
-            .plugins()
-            .iter()
-            .zip(self.enabled)
-            .filter_map(|(name, on)| on.then_some(name))
-            .collect();
+        let mut plugins: Vec<&'static str> = Vec::new();
+        for ((_, group), on) in self.plugin_groups().iter().zip(self.enabled) {
+            if on {
+                plugins.extend_from_slice(group);
+            }
+        }
         let mut config = json!({"plugins":plugins, "volatilityVersion": if self.engine == Engine::V2 { 2 } else { 3 }});
-        if self.engine != Engine::V3 {
+        if self.engine != Engine::V3 && !self.profile.trim().is_empty() {
             config["profile"] = json!(self.profile.trim());
         }
         if self.engine == Engine::Both {
@@ -102,33 +144,36 @@ impl MemoryOptions {
 
     pub fn valid(&self) -> bool {
         let p = self.profile.trim();
-        let count = if self.engine == Engine::Both {
-            3
+        let count = self.plugin_groups().len();
+        let profile_ok = if p.is_empty() {
+            self.engine == Engine::V3 || self.auto
         } else {
-            self.plugins().len()
+            p.starts_with("Win")
+                && (4..=64).contains(&p.len())
+                && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         };
-        self.enabled[..count].contains(&true)
-            && (self.engine == Engine::V3
-                || (p.starts_with("Win")
-                    && (4..=64).contains(&p.len())
-                    && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')))
+        self.enabled[..count].contains(&true) && profile_ok
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.strong("Memory inventory");
+        ui.strong("Volatility inventory");
         ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.engine, Engine::Both, "Both (Vol3 + Vol2)");
             ui.selectable_value(&mut self.engine, Engine::V3, "Volatility 3");
             ui.selectable_value(&mut self.engine, Engine::V2, "Volatility 2");
-            ui.selectable_value(&mut self.engine, Engine::Both, "Both");
-            ui.checkbox(&mut self.auto, "Auto detect OS");
+            ui.checkbox(&mut self.auto, "Auto detect OS & profile");
         });
         ui.horizontal_wrapped(|ui| {
             if self.engine != Engine::V3 {
                 ui.label("Windows profile");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.profile)
-                        .desired_width(150.)
-                        .hint_text("Win7SP1x64")
+                        .desired_width(180.)
+                        .hint_text(if self.auto {
+                            "Auto (or e.g. Win7SP1x86)"
+                        } else {
+                            "Win7SP1x64"
+                        })
                         .char_limit(64),
                 );
             } else if !self.auto {
@@ -138,29 +183,22 @@ impl MemoryOptions {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            let labels = [
-                "Processes",
-                "Kernel modules",
-                "Network connections",
-                "Services",
-                "Registry hives",
-            ];
-            let visible = self.plugins().len();
-            for (on, label) in self.enabled[..visible].iter_mut().zip(labels) {
-                ui.checkbox(on, label);
+            let groups = self.plugin_groups();
+            for (on, (label, _)) in self.enabled[..groups.len()].iter_mut().zip(groups) {
+                ui.checkbox(on, *label);
             }
         });
         if !self.valid() {
-            let message = if self.engine != Engine::V3 {
-                "Select a shared inventory and supply a Windows profile for Volatility 2."
+            let message = if self.engine != Engine::V3 && !self.auto {
+                "Select an inventory and supply a Windows profile (or enable Auto detect OS & profile)."
             } else {
                 "Select at least one inventory."
             };
             ui.colored_label(ui.visuals().warn_fg_color, message);
         }
-        ui.weak("Desktop packages include Volatility 3. Volatility 2 requires a separate installation on Linux.");
+        ui.weak("Runs Volatility 3 automatically and also passes the detected Windows profile to Volatility 2 when available.");
         if self.auto {
-            ui.weak("Detection runs locally during analysis. Linux and macOS use Volatility 3 processes and modules only. Unknown OS: select manually and rerun.");
+            ui.weak("OS detection maps selected inventories automatically for Windows, Linux, and macOS.");
         }
         if self.engine != Engine::V2 {
             let url = crate::NativeCore::REMOTE_ISF_URL;
@@ -413,6 +451,7 @@ pub fn symbols(ui: &mut egui::Ui) {
 #[test]
 fn memory_selection() {
     let mut options = MemoryOptions::default();
+    assert!(options.valid());
     assert!(options.config("directory", &None).is_none());
     assert!(
         options
@@ -422,27 +461,33 @@ fn memory_selection() {
             )
             .is_none()
     );
-    assert_eq!(
-        options.config("memory-dump", &None).unwrap()["volatilityVersion"],
-        3
-    );
-    assert_eq!(
-        options.config("memory-dump", &None).unwrap()["autoDetectOs"],
-        true
-    );
+    let default_cfg = options.config("memory-dump", &None).unwrap();
+    assert_eq!(default_cfg["volatilityVersion"], 3);
+    assert_eq!(default_cfg["includeVolatility2"], true);
+    assert_eq!(default_cfg["autoDetectOs"], true);
+    assert_eq!(default_cfg["remoteIsf"], true);
+    assert_eq!(default_cfg["remoteIsfUrl"], crate::NativeCore::REMOTE_ISF_URL);
+
+    options.engine = Engine::V3;
     options.auto = false;
     options.platform = Platform::Linux;
+    options.enabled = [true, true, false, false, false, false];
     assert_eq!(
         options.config("memory-dump", &None).unwrap()["plugins"],
-        json!(["linux.pslist.PsList", "linux.lsmod.Lsmod"])
+        json!([
+            "linux.pslist.PsList",
+            "linux.pstree.PsTree",
+            "linux.psaux.PsAux",
+            "linux.lsmod.Lsmod"
+        ])
     );
     options.platform = Platform::Mac;
-    options.enabled = [false, false, true, true, true];
+    options.enabled = [false, false, false, false, true, true];
     assert!(!options.valid());
     options.engine = Engine::V2;
     assert!(!options.valid());
     options.profile = "Win7SP1x64".into();
-    options.enabled = [false, true, false, true, true];
+    options.enabled = [false, true, false, false, false, false];
     assert!(options.valid());
     let legacy = options.config("memory-dump", &None).unwrap();
     assert_eq!(legacy["plugins"], json!(["modules"]));
@@ -450,11 +495,6 @@ fn memory_selection() {
     assert!(legacy.get("remoteIsfUrl").is_none());
     options.engine = Engine::Both;
     options.auto = true;
-    let both = options.config("memory-dump", &None).unwrap();
-    assert_eq!(both["includeVolatility2"], true);
-    assert_eq!(both["autoDetectOs"], true);
-    assert_eq!(both["remoteIsf"], true);
-    assert_eq!(both["remoteIsfUrl"], crate::NativeCore::REMOTE_ISF_URL);
     options.remote = false;
     let offline = options.config("memory-dump", &None).unwrap();
     assert_eq!(offline["remoteIsf"], false);

@@ -125,7 +125,7 @@ pub fn image_type_for_path(path: &Path) -> Option<&'static str> {
 }
 
 pub fn supported_image_extensions() -> &'static str {
-    ".img, .dd, .raw, .ntfs, split .001, .iso, .ad1, .zip, .7z, .ova, .tar, .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz, .tar.zst/.tzst, .rar, .gz/.bz2/.xz/.zst, .E01/.Ex01, .aff/.afd/.afm, standalone supported streamOptimized/flat .vmdk, or fixed/dynamic .vhd"
+    ".img, .dd, .raw, .ntfs, split .001, .iso, .dmg, .ad1, .zip, .7z, .ova, .tar, .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz, .tar.zst/.tzst, .rar, .gz/.bz2/.xz/.zst, .E01/.Ex01, .aff/.afd/.afm, standalone supported streamOptimized/flat .vmdk, or fixed/dynamic .vhd"
 }
 
 /// Resolve a Sleuth Kit CLI executable (`tsk_loaddb`, `icat`, `fls`, `istat`,
@@ -367,6 +367,7 @@ fn classify_extension(extension: &str) -> Option<(&'static str, bool)> {
         "img" | "dd" | "raw" => Some(("Raw image", false)),
         "ntfs" => Some(("NTFS image", false)),
         "iso" => Some(("ISO image", false)),
+        "dmg" => Some(("Apple DMG image", false)),
         "ad1" => Some(("AD1 logical image", false)),
         "zip" => Some(("ZIP logical image", false)),
         "7z" => Some(("7-Zip archive", false)),
@@ -488,6 +489,7 @@ fn validate_container_compatibility(
             }
             Ok(Some("raw"))
         }
+        "dmg" => Ok(Some("dmg")),
         _ => Ok(None),
     }
 }

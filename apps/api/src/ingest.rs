@@ -518,6 +518,26 @@ fn partition_candidates_by_size(
     (batches, oversized)
 }
 
+fn interleave_candidates_by_size(candidates: &mut Vec<TechniqueCandidate>) {
+    candidates.sort_by_key(|c| c.size);
+    let n = candidates.len();
+    let mut out = Vec::with_capacity(n);
+    let mut lo = 0usize;
+    let mut hi = n;
+    let mut take_hi = false;
+    while lo < hi {
+        if take_hi {
+            hi -= 1;
+            out.push(candidates[hi].clone());
+        } else {
+            out.push(candidates[lo].clone());
+            lo += 1;
+        }
+        take_hi = !take_hi;
+    }
+    *candidates = out;
+}
+
 fn execution_batch_input_cap(id: &str) -> usize {
     match id {
         "org.martyrdom.hash.lookup"
@@ -4226,6 +4246,12 @@ impl IngestService {
             self.config.max_technique_inputs,
             stage_limit,
         );
+        // Distribute heterogeneous archive sizes evenly across batches for
+        // embedded extraction so huge archives and tiny Office/gzip files are
+        // not clumped at the start or end (which otherwise skews ETAs wildly).
+        if technique_id == "org.martyrdom.embedded.extraction" && matched.len() > 2 {
+            interleave_candidates_by_size(&mut matched);
+        }
         let (initial_batches, oversized) =
             partition_candidates_by_size(matched, max_inputs, stage_limit, input_bytes);
         let mut batches = VecDeque::from(initial_batches);
@@ -16017,6 +16043,8 @@ impl IngestService {
         let staged_count = std::sync::atomic::AtomicUsize::new(0);
         let staged_bytes_live = std::sync::atomic::AtomicU64::new(0);
         let cancelled = AtomicBool::new(false);
+        let stage_base_elapsed_ms = technique.run.elapsed_ms.max(technique.job.elapsed_ms);
+        let stage_started = Instant::now();
         let results: Mutex<Vec<Option<SlotOutcome>>> =
             Mutex::new((0..planned.len()).map(|_| None).collect());
         let progress = Mutex::new((technique, Instant::now()));
@@ -16060,6 +16088,10 @@ impl IngestService {
                             let examined = examined_count.load(Ordering::Relaxed);
                             let staged_now = staged_count.load(Ordering::Relaxed);
                             let bytes_now = staged_bytes_live.load(Ordering::Relaxed);
+                            let live_ms = stage_base_elapsed_ms
+                                .saturating_add(stage_started.elapsed().as_millis() as u64);
+                            guard.0.job.elapsed_ms = guard.0.job.elapsed_ms.max(live_ms);
+                            guard.0.run.elapsed_ms = guard.0.run.elapsed_ms.max(live_ms);
                             guard.0.job.message = format!(
                                 "Staging image batch {}: examined {} of {} inputs; staged {} inputs ({} bytes), not yet parsed",
                                 batch_index + 1,
@@ -16537,7 +16569,7 @@ impl IngestService {
             command.env("MARTYRDOM_WHISPER_MODEL", model);
         }
         #[cfg(windows)]
-        for name in ["SystemRoot", "WINDIR"] {
+        for name in ["SystemRoot", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA"] {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
             }
@@ -16608,6 +16640,9 @@ impl IngestService {
         let mut completed_inputs = HashSet::new();
         let mut derived_claims = DerivedClaims::default();
         let mut fatal_error = None;
+        let exec_base_elapsed_ms = technique.run.elapsed_ms.max(technique.job.elapsed_ms);
+        let mut last_progress_persist = Instant::now();
+        let mut last_persisted_processed = outcome.processed;
 
         while !stdout_done {
             if self.technique_cancelled(technique) {
@@ -16657,6 +16692,24 @@ impl IngestService {
                         let _ = child.kill();
                         break;
                     }
+                    if outcome.processed != last_persisted_processed
+                        && (last_progress_persist.elapsed() >= Duration::from_secs(1)
+                            || outcome.processed == input_map.len() as u64)
+                    {
+                        let live_ms = exec_base_elapsed_ms
+                            .saturating_add(started.elapsed().as_millis() as u64);
+                        technique.job.elapsed_ms = technique.job.elapsed_ms.max(live_ms);
+                        technique.run.elapsed_ms = technique.run.elapsed_ms.max(live_ms);
+                        technique.job.message = format!(
+                            "Processed {} of {} technique inputs",
+                            outcome.processed,
+                            input_map.len()
+                        );
+                        technique.run.message = technique.job.message.clone();
+                        self.persist_technique(technique);
+                        last_persisted_processed = outcome.processed;
+                        last_progress_persist = Instant::now();
+                    }
                     if !was_ready && ready && !spawn_recorded {
                         perf_metrics::add_spawn(started.elapsed().as_nanos() as u64);
                         spawn_recorded = true;
@@ -16668,7 +16721,16 @@ impl IngestService {
                     break;
                 }
                 Ok(ProtocolRead::End) => stdout_done = true,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if last_progress_persist.elapsed() >= Duration::from_secs(2) {
+                        let live_ms = exec_base_elapsed_ms
+                            .saturating_add(started.elapsed().as_millis() as u64);
+                        technique.job.elapsed_ms = technique.job.elapsed_ms.max(live_ms);
+                        technique.run.elapsed_ms = technique.run.elapsed_ms.max(live_ms);
+                        self.persist_technique(technique);
+                        last_progress_persist = Instant::now();
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => stdout_done = true,
             }
         }
@@ -16892,15 +16954,6 @@ impl IngestService {
                 outcome.processed += 1;
                 technique.job.processed = technique.job.processed.saturating_add(1);
                 technique.run.processed = technique.job.processed;
-                if outcome.processed % 100 == 0 || outcome.processed == inputs.len() as u64 {
-                    technique.job.message = format!(
-                        "Processed {} of {} technique inputs",
-                        outcome.processed,
-                        inputs.len()
-                    );
-                    technique.run.message = technique.job.message.clone();
-                    self.persist_technique(technique);
-                }
             }
             "derived_file" => {
                 if !*ready {
@@ -21806,13 +21859,16 @@ fn windows_artifact_display(
             (title.clone(), if value.is_empty() { title } else { value })
         }
         "fs.mft_record" => {
+            let full_path = first_string(attributes, &["fullPath"]);
             let names = attributes.get("fileNames").and_then(|v| v.as_array());
-            let title = names
-                .into_iter()
-                .flatten()
-                .filter_map(|n| n["filename"].as_str())
-                .collect::<Vec<_>>()
-                .join(" · ");
+            let title = full_path.unwrap_or_else(|| {
+                names
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|n| n["filename"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            });
             let index = first_scalar(attributes, &["recordIndex"]).unwrap_or_default();
             let state = match attributes.get("inUse").and_then(|v| v.as_bool()) {
                 Some(true) => "Allocated",

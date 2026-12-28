@@ -1,4 +1,4 @@
-mod analyzer;
+mod scanner;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -75,11 +75,7 @@ fn main() -> io::Result<()> {
                 send(json!({
                     "type": "ready",
                     "plugin_version": env!("CARGO_PKG_VERSION"),
-                    "capability": {
-                        "backend": "native",
-                        "available": true,
-                        "offline_enforced": true
-                    }
+                    "capability": {"backend": "native", "available": true, "offline_enforced": true}
                 }))?;
             }
             Some(Command::Input {
@@ -91,12 +87,9 @@ fn main() -> io::Result<()> {
                     .get("source_kind")
                     .is_some_and(|kind| kind != "memory-dump");
                 let result = if wrong_source || cancelled.load(Ordering::Relaxed) {
-                    Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "invalid source or cancelled",
-                    ))
+                    Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid source"))
                 } else {
-                    analyzer::analyze(&staged_path, &cancelled)
+                    scanner::scan(&staged_path, &cancelled)
                 };
                 let stopped = cancelled.load(Ordering::Relaxed);
                 let mut count = 0u64;
@@ -112,7 +105,7 @@ fn main() -> io::Result<()> {
                                     "sensitivity": "private",
                                     "attributes": item.attributes,
                                     "provenance": {
-                                        "technique": "org.martyrdom.memory-process",
+                                        "technique": "org.martyrdom.memory-psscan",
                                         "source_kind": "memory-dump"
                                     }
                                 }
