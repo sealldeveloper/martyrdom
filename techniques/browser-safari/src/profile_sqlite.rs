@@ -1,12 +1,17 @@
-use std::{collections::HashSet, path::Path, sync::atomic::AtomicBool};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::atomic::AtomicBool,
+};
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, types::Value as SqlValue};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    Artifact, ParseLimits, ParseResult, Provenance, check_cancel, output_full,
-    timestamp::add_sqlite_safari_timestamp, validate_input, warning,
+    Artifact, ParseLimits, ParseResult, Provenance, check_cancel, insert_option, output_full,
+    timestamp::{add_sqlite_safari_timestamp, add_sqlite_unix_timestamp},
+    validate_input, warning,
 };
 
 const MAX_TABLES: usize = 128;
@@ -879,6 +884,319 @@ fn identity_spec(
     }
 }
 
+pub(crate) fn parse_observations_database(
+    path: &Path,
+    limits: &ParseLimits,
+    cancelled: &AtomicBool,
+    mut progress: impl FnMut(u64, Option<u64>, &str),
+) -> Result<ParseResult> {
+    let connection = open_sqlite(path, limits, cancelled)?;
+    let schema_version = schema_version(&connection);
+    let tables = user_tables(&connection)?;
+    let mut result = ParseResult::default();
+    let Some(table) = find_table(&tables, "ObservedDomains") else {
+        result.warnings.push(warning(
+            "PARTIAL_SCHEMA",
+            "observations.db did not contain ObservedDomains; WebKit ResourceLoadStatistics was skipped",
+        ));
+        return Ok(result);
+    };
+    let columns = column_info(&connection, table)?;
+    let Some(domain_col) = find_column_exact(&columns, "registrableDomain") else {
+        result.warnings.push(warning(
+            "PARTIAL_SCHEMA",
+            "ObservedDomains lacked registrableDomain; WebKit ResourceLoadStatistics was skipped",
+        ));
+        return Ok(result);
+    };
+    let domain_id_col = find_column_exact(&columns, "domainID");
+
+    let third_party_scripts_loaded = count_by_domain_id(
+        &connection,
+        &tables,
+        "TopFrameLoadedThirdPartyScripts",
+        "topFrameDomainID",
+    );
+    let loaded_as_third_party_script = count_by_domain_id(
+        &connection,
+        &tables,
+        "TopFrameLoadedThirdPartyScripts",
+        "subresourceDomainID",
+    );
+    let subframes_loaded = count_by_domain_id(
+        &connection,
+        &tables,
+        "SubframeUnderTopFrameDomains",
+        "topFrameDomainID",
+    );
+    let subframe_under_top_frames = count_by_domain_id(
+        &connection,
+        &tables,
+        "SubframeUnderTopFrameDomains",
+        "subFrameDomainID",
+    );
+    let redirects_to = count_by_domain_id(
+        &connection,
+        &tables,
+        "TopFrameUniqueRedirectsTo",
+        "sourceDomainID",
+    );
+    let redirects_from = count_by_domain_id(
+        &connection,
+        &tables,
+        "TopFrameUniqueRedirectsTo",
+        "toDomainID",
+    );
+    let subresources_under = count_by_domain_id(
+        &connection,
+        &tables,
+        "SubresourceUnderTopFrameDomains",
+        "topFrameDomainID",
+    );
+
+    let optional_names = [
+        "lastSeen",
+        "hadUserInteraction",
+        "mostRecentUserInteractionTime",
+        "grandfathered",
+        "isPrevalent",
+        "isVeryPrevalent",
+        "dataRecordsRemoved",
+        "timesAccessedAsFirstPartyDueToUserInteraction",
+        "timesAccessedAsFirstPartyDueToStorageAccessAPI",
+        "isScheduledForAllButCookieDataRemoval",
+        "mostRecentWebPushInteractionTime",
+    ];
+    let mut select = Vec::with_capacity(optional_names.len() + 2);
+    select.push(
+        domain_id_col
+            .as_deref()
+            .map(quote_identifier)
+            .unwrap_or_else(|| "rowid".into()),
+    );
+    select.push(quote_identifier(&domain_col));
+    let mut provenance_columns = Vec::new();
+    if let Some(id_col) = &domain_id_col {
+        provenance_columns.push(id_col.clone());
+    }
+    provenance_columns.push(domain_col.clone());
+    for name in optional_names {
+        if let Some(actual) = find_column_exact(&columns, name) {
+            select.push(quote_identifier(&actual));
+            provenance_columns.push(actual);
+        } else {
+            select.push("NULL".into());
+        }
+    }
+
+    let order_by = domain_id_col
+        .as_deref()
+        .map(quote_identifier)
+        .unwrap_or_else(|| "rowid".into());
+    let sql = format!(
+        "SELECT {} FROM {} ORDER BY {}",
+        select.join(", "),
+        quote_identifier(table),
+        order_by,
+    );
+    let total = connection
+        .query_row(
+            &format!("SELECT count(*) FROM {}", quote_identifier(table)),
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or_default()
+        .max(0) as u64;
+    progress(0, Some(total), "Parsing WebKit ResourceLoadStatistics");
+
+    let mut statement = connection.prepare(&sql)?;
+    let mut rows = statement.query([])?;
+    let mut completed = 0_u64;
+    while let Some(row) = rows.next()? {
+        check_cancel(cancelled)?;
+        if output_full(&mut result, limits) {
+            break;
+        }
+        let domain_id: i64 = row.get(0)?;
+        let domain: Option<String> = row.get(1)?;
+        let Some(domain) = domain.filter(|value| !value.trim().is_empty()) else {
+            continue;
+        };
+        let raw_last_seen: SqlValue = row.get(2)?;
+        let had_user_interaction: Option<i64> = row.get(3)?;
+        let raw_interaction_time: SqlValue = row.get(4)?;
+        let grandfathered: Option<i64> = row.get(5)?;
+        let is_prevalent: Option<i64> = row.get(6)?;
+        let is_very_prevalent: Option<i64> = row.get(7)?;
+        let data_records_removed: Option<i64> = row.get(8)?;
+        let times_first_party_ui: Option<i64> = row.get(9)?;
+        let times_first_party_storage_api: Option<i64> = row.get(10)?;
+        let scheduled_removal: Option<i64> = row.get(11)?;
+        let raw_web_push_time: SqlValue = row.get(12)?;
+
+        let mut attributes = Map::new();
+        attributes.insert(
+            "record_kind".into(),
+            Value::String("webkit_resource_load_statistics".into()),
+        );
+        attributes.insert("registrable_domain".into(), Value::String(domain.clone()));
+        attributes.insert("domain".into(), Value::String(domain.clone()));
+        attributes.insert("url".into(), Value::String(format!("https://{domain}/")));
+        attributes.insert("domain_id".into(), json!(domain_id));
+
+        let last_seen = add_sqlite_unix_timestamp(
+            &mut attributes,
+            "last_seen",
+            Some(&raw_last_seen),
+            "ObservedDomains.lastSeen",
+            Some("raw_last_seen"),
+        );
+        if let Some(value) = &last_seen {
+            attributes.insert("last_seen".into(), Value::String(value.clone()));
+        }
+        let interaction_time = add_sqlite_unix_timestamp(
+            &mut attributes,
+            "most_recent_user_interaction",
+            Some(&raw_interaction_time),
+            "ObservedDomains.mostRecentUserInteractionTime",
+            None,
+        );
+        if let Some(value) = &interaction_time {
+            attributes.insert(
+                "most_recent_user_interaction_time".into(),
+                Value::String(value.clone()),
+            );
+        }
+        let web_push_time = add_sqlite_unix_timestamp(
+            &mut attributes,
+            "most_recent_web_push_interaction",
+            Some(&raw_web_push_time),
+            "ObservedDomains.mostRecentWebPushInteractionTime",
+            None,
+        );
+        if let Some(value) = &web_push_time {
+            attributes.insert(
+                "most_recent_web_push_interaction_time".into(),
+                Value::String(value.clone()),
+            );
+        }
+        insert_option(
+            &mut attributes,
+            "had_user_interaction",
+            had_user_interaction.map(|value| value != 0),
+        );
+        insert_option(
+            &mut attributes,
+            "grandfathered",
+            grandfathered.map(|value| value != 0),
+        );
+        insert_option(
+            &mut attributes,
+            "is_prevalent",
+            is_prevalent.map(|value| value != 0),
+        );
+        insert_option(
+            &mut attributes,
+            "is_very_prevalent",
+            is_very_prevalent.map(|value| value != 0),
+        );
+        insert_option(&mut attributes, "data_records_removed", data_records_removed);
+        insert_option(
+            &mut attributes,
+            "times_accessed_as_first_party_due_to_user_interaction",
+            times_first_party_ui,
+        );
+        insert_option(
+            &mut attributes,
+            "times_accessed_as_first_party_due_to_storage_access_api",
+            times_first_party_storage_api,
+        );
+        insert_option(
+            &mut attributes,
+            "is_scheduled_for_all_but_cookie_data_removal",
+            scheduled_removal.map(|value| value != 0),
+        );
+        if let Some(&count) = third_party_scripts_loaded.get(&domain_id) {
+            attributes.insert("third_party_scripts_loaded_count".into(), json!(count));
+        }
+        if let Some(&count) = loaded_as_third_party_script.get(&domain_id) {
+            attributes.insert("loaded_as_third_party_script_count".into(), json!(count));
+        }
+        if let Some(&count) = subframes_loaded.get(&domain_id) {
+            attributes.insert("subframe_domains_count".into(), json!(count));
+        }
+        if let Some(&count) = subframe_under_top_frames.get(&domain_id) {
+            attributes.insert("subframe_under_top_frame_count".into(), json!(count));
+        }
+        if let Some(&count) = redirects_to.get(&domain_id) {
+            attributes.insert("unique_redirects_to_count".into(), json!(count));
+        }
+        if let Some(&count) = redirects_from.get(&domain_id) {
+            attributes.insert("unique_redirects_from_count".into(), json!(count));
+        }
+        if let Some(&count) = subresources_under.get(&domain_id) {
+            attributes.insert("subresource_domains_count".into(), json!(count));
+        }
+
+        result.artifacts.push(Artifact {
+            artifact_type: "web.history".into(),
+            category: "data".into(),
+            timestamp: last_seen.or(interaction_time),
+            attributes,
+            provenance: Provenance {
+                table: table.clone(),
+                rowid: json!(domain_id),
+                schema_version,
+                columns: provenance_columns.clone(),
+            },
+            sensitivity: "private".into(),
+        });
+        completed += 1;
+        if completed.is_multiple_of(500) {
+            progress(completed, Some(total), "Parsing WebKit ResourceLoadStatistics");
+        }
+    }
+    progress(completed, Some(total), "Parsed WebKit ResourceLoadStatistics");
+    Ok(result)
+}
+
+fn count_by_domain_id(
+    connection: &Connection,
+    tables: &[String],
+    table_name: &str,
+    column_name: &str,
+) -> HashMap<i64, u64> {
+    let mut counts = HashMap::new();
+    let Some(table) = find_table(tables, table_name) else {
+        return counts;
+    };
+    let Ok(columns) = column_info(connection, table) else {
+        return counts;
+    };
+    let Some(col) = find_column_exact(&columns, column_name) else {
+        return counts;
+    };
+    let sql = format!(
+        "SELECT {col}, COUNT(*) FROM {table} GROUP BY {col}",
+        col = quote_identifier(&col),
+        table = quote_identifier(table),
+    );
+    let Ok(mut statement) = connection.prepare(&sql) else {
+        return counts;
+    };
+    let Ok(rows) = statement.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+    }) else {
+        return counts;
+    };
+    for row in rows.flatten() {
+        if row.1 > 0 {
+            counts.insert(row.0, row.1 as u64);
+        }
+    }
+    counts
+}
+
 fn open_sqlite(path: &Path, limits: &ParseLimits, cancelled: &AtomicBool) -> Result<Connection> {
     validate_input(path, limits, cancelled)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -1305,5 +1623,66 @@ mod tests {
         assert_eq!(parsed.artifacts[0].attributes["image_data_length"], 7);
         let serialized = serde_json::to_string(&parsed).unwrap();
         assert!(!serialized.contains("iVBOR"));
+    }
+
+    #[test]
+    fn parses_webkit_observations_database_with_relationship_counts() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("observations.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE ObservedDomains (
+                domainID INTEGER PRIMARY KEY,
+                registrableDomain TEXT NOT NULL UNIQUE,
+                lastSeen REAL NOT NULL,
+                hadUserInteraction INTEGER NOT NULL,
+                mostRecentUserInteractionTime REAL NOT NULL,
+                grandfathered INTEGER NOT NULL,
+                isPrevalent INTEGER NOT NULL,
+                isVeryPrevalent INTEGER NOT NULL,
+                dataRecordsRemoved INTEGER NOT NULL
+             );
+             CREATE TABLE TopFrameLoadedThirdPartyScripts (topFrameDomainID INTEGER, subresourceDomainID INTEGER);
+             CREATE TABLE SubframeUnderTopFrameDomains (subFrameDomainID INTEGER, lastUpdated REAL, topFrameDomainID INTEGER);
+             CREATE TABLE TopFrameUniqueRedirectsTo (sourceDomainID INTEGER, toDomainID INTEGER);
+             INSERT INTO ObservedDomains VALUES(1,'google.com',1672663385.0,1,1672663380.164491,0,1,0,0);
+             INSERT INTO ObservedDomains VALUES(2,'youtube.com',1672663350.0,0,-1.0,0,0,0,3);
+             INSERT INTO TopFrameLoadedThirdPartyScripts VALUES(1,2);
+             INSERT INTO SubframeUnderTopFrameDomains VALUES(2,1672663348.0,1);
+             INSERT INTO TopFrameUniqueRedirectsTo VALUES(1,2);",
+        )
+        .unwrap();
+        drop(db);
+        let parsed = parse(&path);
+        assert_eq!(parsed.artifacts.len(), 2);
+        let google = &parsed.artifacts[0];
+        assert_eq!(google.artifact_type, "web.history");
+        assert_eq!(google.attributes["registrable_domain"], "google.com");
+        assert_eq!(google.attributes["had_user_interaction"], true);
+        assert_eq!(google.attributes["is_prevalent"], true);
+        assert_eq!(google.attributes["is_very_prevalent"], false);
+        assert_eq!(google.attributes["third_party_scripts_loaded_count"], 1);
+        assert_eq!(google.attributes["subframe_domains_count"], 1);
+        assert_eq!(google.attributes["unique_redirects_to_count"], 1);
+        assert_eq!(
+            google.timestamp.as_deref(),
+            Some("2023-01-02T12:43:05.000000Z")
+        );
+        assert!(google
+            .attributes
+            .get("most_recent_user_interaction_time")
+            .is_some());
+
+        let youtube = &parsed.artifacts[1];
+        assert_eq!(youtube.attributes["registrable_domain"], "youtube.com");
+        assert_eq!(youtube.attributes["had_user_interaction"], false);
+        assert_eq!(youtube.attributes["data_records_removed"], 3);
+        assert_eq!(youtube.attributes["loaded_as_third_party_script_count"], 1);
+        assert_eq!(youtube.attributes["subframe_under_top_frame_count"], 1);
+        assert_eq!(youtube.attributes["unique_redirects_from_count"], 1);
+        assert!(youtube
+            .attributes
+            .get("most_recent_user_interaction_time")
+            .is_none());
     }
 }

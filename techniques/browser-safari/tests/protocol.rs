@@ -180,3 +180,66 @@ fn protocol_preserves_timestamp_and_profile_contract() {
         "/Users/Alice/Library/Safari/Profiles/Research Profile"
     );
 }
+
+#[test]
+fn protocol_parses_webkit_observations_database() {
+    let directory = tempdir().unwrap();
+    let obs_path = directory.path().join("observations.db");
+    let database = Connection::open(&obs_path).unwrap();
+    database
+        .execute_batch(
+            "CREATE TABLE ObservedDomains(
+                domainID INTEGER PRIMARY KEY,
+                registrableDomain TEXT NOT NULL,
+                lastSeen REAL NOT NULL,
+                hadUserInteraction INTEGER NOT NULL,
+                mostRecentUserInteractionTime REAL NOT NULL,
+                grandfathered INTEGER NOT NULL,
+                isPrevalent INTEGER NOT NULL,
+                isVeryPrevalent INTEGER NOT NULL,
+                dataRecordsRemoved INTEGER NOT NULL
+             );
+             INSERT INTO ObservedDomains VALUES(1,'webkit.example',1672663385.0,1,1672663380.0,0,1,0,2);",
+        )
+        .unwrap();
+    drop(database);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-browser-safari"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for message in [
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"obs","config":{}}),
+        json!({
+            "type":"input",
+            "input_id":"obs-1",
+            "staged_path":obs_path,
+            "companions":[],
+            "metadata":{
+                "source_path":"/private/var/mobile/Containers/Data/Application/UUID/Library/WebKit/WebsiteData/ResourceLoadStatistics/observations.db"
+            }
+        }),
+        json!({"type":"finish"}),
+    ] {
+        serde_json::to_writer(&mut stdin, &message).unwrap();
+        stdin.write_all(b"\n").unwrap();
+    }
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let artifact = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|frame| frame["type"] == "artifact")
+        .unwrap()["artifact"]
+        .clone();
+    assert_eq!(artifact["type"], "web.history");
+    assert_eq!(artifact["timestamp"], "2023-01-02T12:43:05.000000Z");
+    assert_eq!(artifact["attributes"]["registrable_domain"], "webkit.example");
+    assert_eq!(artifact["attributes"]["had_user_interaction"], true);
+    assert_eq!(artifact["attributes"]["is_prevalent"], true);
+    assert_eq!(artifact["attributes"]["data_records_removed"], 2);
+}

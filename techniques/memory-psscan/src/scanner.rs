@@ -1964,7 +1964,8 @@ fn read_linux_proc_cmdline_and_env(
                 let ku = k.to_ascii_uppercase();
                 let interesting = matches!(
                     ku.as_str(),
-                    "USER"
+                    "PATH"
+                        | "USER"
                         | "LOGNAME"
                         | "PWD"
                         | "HOME"
@@ -2018,6 +2019,7 @@ fn scan_linux_memory(
     let mut cal: Option<(LinuxTaskCalibration, usize)> = None;
     let mut mac_cal: Option<MacProcCalibration> = None;
     let mut ind_count = 0usize;
+    let mut fallback_env_count = 0usize;
 
     // Pass 1: Fast full-dump pass with zero-page skipping to:
     //  - find Linux / Darwin kernel banner, BOOT_IMAGE=, ro.build.fingerprint=
@@ -2265,6 +2267,67 @@ fn scan_linux_memory(
                                         artifact_type: "memory.process_indicator",
                                         attributes: json!({
                                             "kind": kind,
+                                            "value": s,
+                                            "encoding": "ascii",
+                                            "offset": format!("{:#x}", win_base + (p + rel) as u64),
+                                            "offset_bytes": win_base + (p + rel) as u64,
+                                        }),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                // Harvest NUL-delimited Unix/macOS environment entries (`PATH=`, `HOME=`, `USER=`,
+                // `SHELL=`, `SSH_CONNECTION=`, `PWD=`, etc.) for symbol-free Linux & macOS triage.
+                if fallback_env_count < 80 {
+                    for marker in [
+                        &b"PATH=/"[..],
+                        &b"HOME=/home/"[..],
+                        &b"HOME=/Users/"[..],
+                        &b"HOME=/root"[..],
+                        &b"SHELL=/bin/"[..],
+                        &b"SHELL=/usr/bin/"[..],
+                        &b"SHELL=/opt/"[..],
+                        &b"PWD=/"[..],
+                        &b"USER="[..],
+                        &b"LOGNAME="[..],
+                        &b"SSH_CONNECTION="[..],
+                        &b"SSH_CLIENT="[..],
+                        &b"SUDO_USER="[..],
+                        &b"SUDO_COMMAND="[..],
+                        &b"LD_PRELOAD="[..],
+                        &b"DYLD_INSERT_LIBRARIES="[..],
+                    ] {
+                        if fallback_env_count >= 80 {
+                            break;
+                        }
+                        if let Some(rel) = find_bytes(page, marker) {
+                            if rel > 0 && !matches!(page[rel - 1], 0 | b'\n' | b'\r') {
+                                continue;
+                            }
+                            let rest = &page[rel..page.len().min(rel + 220)];
+                            let end = rest
+                                .iter()
+                                .position(|&b| b == 0 || b == b'\n' || b == b'\r' || !(0x20..=0x7e).contains(&b))
+                                .unwrap_or(rest.len());
+                            if end > marker.len() && end <= 210 {
+                                let s = String::from_utf8_lossy(&rest[..end]).trim().to_owned();
+                                let eq = s.find('=').unwrap_or(0);
+                                let val = &s[eq + 1..];
+                                let valid_user = if matches!(&s[..eq], "USER" | "LOGNAME" | "SUDO_USER") {
+                                    (1..=32).contains(&val.len())
+                                        && val.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                                } else {
+                                    !val.is_empty() && !s.contains("%s")
+                                };
+                                if valid_user && seen_ind.insert(format!("env:{s}")) {
+                                    fallback_env_count += 1;
+                                    ind_count += 1;
+                                    staged_inds.push(EmittedArtifact {
+                                        artifact_type: "memory.process_indicator",
+                                        attributes: json!({
+                                            "kind": "unix-environ",
                                             "value": s,
                                             "encoding": "ascii",
                                             "offset": format!("{:#x}", win_base + (p + rel) as u64),
@@ -2794,14 +2857,17 @@ fn parse_minidump_process(
 ) -> io::Result<()> {
     let count = le32(header, 8) as u64;
     let directory = le32(header, 12) as u64;
-    if directory < 32 || directory + count * 12 > size {
+    if directory >= size || size - directory < 12 {
         return Ok(());
     }
+    let readable = count.min((size - directory) / 12).min(256);
     file.seek(SeekFrom::Start(directory))?;
-    let mut dirs = Vec::with_capacity(count.min(128) as usize);
-    for _ in 0..count.min(128) {
+    let mut dirs = Vec::with_capacity(readable as usize);
+    for _ in 0..readable {
         let mut entry = [0u8; 12];
-        file.read_exact(&mut entry)?;
+        if file.read_exact(&mut entry).is_err() {
+            break;
+        }
         dirs.push((le32(&entry, 0), le32(&entry, 4) as u64, le32(&entry, 8) as u64));
     }
     let mut proc_name = path
@@ -3330,5 +3396,39 @@ mod tests {
             })
             .expect("expected crashed System process from PAGEDU64 triage dump");
         assert_eq!(sys.attributes["pid"], 4);
+    }
+
+    #[test]
+    fn symbol_free_linux_macos_harvests_unix_env_and_argv() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trimmed_linux.raw");
+        let mut img = vec![0u8; 0x4000];
+        let payload = b"\0Linux version 6.8.0-49-generic (buildd@lcy02)\0/usr/bin/python3\0-m\0PATH=/usr/local/sbin:/usr/local/bin:/usr/bin\0HOME=/home/analyst\0USER=analyst\0SHELL=/bin/zsh\0SSH_CONNECTION=10.1.2.3 54321 10.1.2.9 22\0PWD=/home/analyst/work\0";
+        img[0x1000..0x1000 + payload.len()].copy_from_slice(payload);
+        std::fs::write(&path, &img).unwrap();
+
+        let arts = scan(&path, &AtomicBool::new(false)).unwrap();
+        for expected in [
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/bin",
+            "HOME=/home/analyst",
+            "USER=analyst",
+            "SHELL=/bin/zsh",
+            "SSH_CONNECTION=10.1.2.3 54321 10.1.2.9 22",
+            "PWD=/home/analyst/work",
+        ] {
+            assert!(
+                arts.iter().any(|a| {
+                    a.artifact_type == "memory.process_indicator"
+                        && a.attributes["kind"] == "unix-environ"
+                        && a.attributes["value"] == expected
+                }),
+                "missing expected unix-environ: {expected}"
+            );
+        }
+        assert!(arts.iter().any(|a| {
+            a.artifact_type == "memory.process"
+                && a.attributes["process_name"] == "python3"
+                && a.attributes["command_line"] == "/usr/bin/python3 -m"
+        }));
     }
 }

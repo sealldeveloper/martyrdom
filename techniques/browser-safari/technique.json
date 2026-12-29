@@ -21,6 +21,7 @@
     { "basename": "WebpageIcons.db", "pathContainsAny": ["/Library/Safari/", "/Library/Containers/com.apple.Safari/Data/Library/Safari/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 4294967296 },
     { "basename": "com.apple.Safari.plist", "pathContainsAny": ["/Library/Preferences/", "/Library/Containers/com.apple.Safari/Data/Library/Preferences/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 268435456 },
     { "basename": "SafariPreferences.plist", "pathContainsAny": ["/Library/Safari/", "/Library/Preferences/", "/Library/Containers/com.apple.Safari/Data/Library/Safari/", "/Library/Containers/com.apple.Safari/Data/Library/Preferences/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 268435456 },
+    { "basename": "observations.db", "pathContainsAny": ["/Library/WebKit/WebsiteData/ResourceLoadStatistics/", "/Library/WebKit/WebsiteData/", "/WebsiteData/ResourceLoadStatistics/"], "caseSensitive": false, "maximumBytes": 4294967296 },
 
     { "basename": "History.db", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 4294967296 },
     { "basename": "Bookmarks.plist", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 268435456 },
@@ -35,7 +36,8 @@
     { "basename": "CloudTabs.db", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 4294967296 },
     { "basename": "WebpageIcons.db", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 4294967296 },
     { "basename": "com.apple.Safari.plist", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 268435456 },
-    { "basename": "SafariPreferences.plist", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 268435456 }
+    { "basename": "SafariPreferences.plist", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 268435456 },
+    { "basename": "observations.db", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 4294967296 }
   ],
   "outputs": [
     "web.history",

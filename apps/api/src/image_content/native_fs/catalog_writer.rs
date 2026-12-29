@@ -31,6 +31,14 @@ pub(crate) const FS_TYPE_UDF: i64 = 0x8300;
 pub(crate) const FS_TYPE_XISO: i64 = 0x8400;
 pub(crate) const FS_TYPE_CPIO: i64 = 0x8500;
 pub(crate) const FS_TYPE_REFS: i64 = 0x8600;
+pub(crate) const FS_TYPE_HFSPLUS: i64 = 0x8700;
+pub(crate) const FS_TYPE_UBI: i64 = 0x8800;
+pub(crate) const FS_TYPE_UEFI_FV: i64 = 0x8900;
+pub(crate) const FS_TYPE_FIT: i64 = 0x8A00;
+pub(crate) const FS_TYPE_CRAMFS: i64 = 0x8B00;
+pub(crate) const FS_TYPE_ROMFS: i64 = 0x8C00;
+pub(crate) const FS_TYPE_JFFS2: i64 = 0x8D00;
+pub(crate) const FS_TYPE_ESP32: i64 = 0x8E00;
 
 /// TSK `tsk_files.type` constants.
 pub(crate) const FILE_DB_TYPE_FS: i64 = 0;

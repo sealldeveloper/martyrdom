@@ -21,6 +21,7 @@ mod site_data;
 mod sqlite;
 mod timestamp;
 mod web_data;
+mod webview;
 
 pub use chromium_time::chromium_time_to_rfc3339;
 pub use decrypt::{ChromiumDecryptConfig, ChromiumPlatform};

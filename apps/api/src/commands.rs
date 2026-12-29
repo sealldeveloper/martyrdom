@@ -703,18 +703,22 @@ fn admit_source_inner(
         ));
     }
     if let Some(unlock) = bitlocker_unlock.as_ref() {
+        let is_luks = crate::luks::is_luks_object_id(&unlock.volume_object_id);
+        let secret = unlock.recovery_password.expose();
         if unlock.volume_object_id.is_empty()
             || unlock.volume_object_id.len() > 512
             || unlock.volume_object_id.chars().any(char::is_control)
             || unlock.recovery_password.is_empty()
-            || unlock.recovery_password.expose().len() > 64
-            || unlock.recovery_password.expose().contains('\0')
-            || !validate_bitlocker_recovery_password(unlock.recovery_password.expose())
+            || secret.contains('\0')
+            || (is_luks && secret.len() > 256)
+            || (!is_luks && (secret.len() > 64 || !validate_bitlocker_recovery_password(secret)))
         {
-            return Err(AppError::BadRequest(
+            return Err(AppError::BadRequest(if is_luks {
+                "LUKS volume selector or passphrase is invalid or exceeds its bound".into()
+            } else {
                 "BitLocker volume selector or recovery password is invalid or exceeds its bound"
-                    .into(),
-            ));
+                    .into()
+            }));
         }
     }
     let selected_techniques = state
@@ -749,7 +753,7 @@ fn admit_source_inner(
                 .map(|value| value.to_string_lossy().into_owned())
                 .unwrap_or_else(|| canonical.display().to_string())
         });
-    let source = DataSourceRecord {
+    let mut source = DataSourceRecord {
         id: Ulid::new().to_string(),
         case_id: case_id.to_owned(),
         name,
@@ -835,12 +839,32 @@ fn admit_source_inner(
             run_config,
         });
     }
-    let has_bitlocker_unlock = bitlocker_unlock.is_some();
+    let mut has_bitlocker_unlock = false;
     if let Some(unlock) = bitlocker_unlock {
         let spec = validate_disk_image(Path::new(&source.canonical_path))?;
-        state
-            .bitlocker_leases
-            .unlock_and_register(&source.id, &spec, unlock)?;
+        if crate::luks::is_luks_object_id(&unlock.volume_object_id) {
+            let unlocked_dir = state
+                .config
+                .data_dir
+                .join("cases")
+                .join(case_id)
+                .join("sources")
+                .join(&source.id)
+                .join("luks-unlocked");
+            let dest_raw = unlocked_dir.join("volume.raw");
+            crate::luks::unlock_volume_to_file(
+                &spec,
+                &unlock.volume_object_id,
+                unlock.recovery_password.expose(),
+                &dest_raw,
+            )?;
+            source.canonical_path = dest_raw.display().to_string();
+        } else {
+            state
+                .bitlocker_leases
+                .unlock_and_register(&source.id, &spec, unlock)?;
+            has_bitlocker_unlock = true;
+        }
     }
 
     let stored_technique_jobs = scheduled

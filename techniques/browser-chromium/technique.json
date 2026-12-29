@@ -1001,6 +1001,302 @@
     },
     {
       "basename": "History",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "Bookmarks",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Bookmarks.bak",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Favicons",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "Cookies",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "Network Cookies",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "Extension Cookies",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "Safe Browsing Cookies",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "Login Data",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "Login Data For Account",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "Web Data",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "Account Web Data",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "Preferences",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Local State",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Current Session",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "Last Session",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "Current Tabs",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "Last Tabs",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "Session",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "Tabs",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basenamePrefix": "Session_",
+      "pathContains": "/Sessions/",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basenamePrefix": "Tabs_",
+      "pathContains": "/Sessions/",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "Top Sites",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "Shortcuts",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "Media History",
+      "pathContainsAny": [
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "webview.db",
+      "pathContainsAny": [
+        "/databases/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 1073741824
+    },
+    {
+      "basename": "History",
       "sourceRootOnly": true,
       "caseSensitive": false,
       "maximumBytes": 2147483648
@@ -1158,6 +1454,12 @@
       "sourceRootOnly": true,
       "caseSensitive": false,
       "maximumBytes": 2147483648
+    },
+    {
+      "basename": "webview.db",
+      "sourceRootOnly": true,
+      "caseSensitive": false,
+      "maximumBytes": 1073741824
     }
   ],
   "outputs": [

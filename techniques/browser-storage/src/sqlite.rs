@@ -10,7 +10,11 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     context::{browser_context, extend_attributes, metadata_string, source_name},
-    decode::{bounded_string, firefox_scope_host, infer_file_origin, insert_value, origin_host},
+    decode::{
+        bounded_string, firefox_scope_host, infer_file_origin, insert_firefox_lsng_value,
+        insert_value, origin_host,
+    },
+    leveldb::snappy_decompress,
     model::{
         Artifact, InputMessage, PLUGIN_VERSION, ParseConfig, ParseStats, PluginError, Provenance,
     },
@@ -163,8 +167,12 @@ fn parse_firefox_legacy(
          FROM {} ORDER BY rowid",
         quote(table)
     );
+    let max_compressed_read = config
+        .max_value_bytes
+        .max(1024 * 1024)
+        .min(16 * 1024 * 1024);
     let mut statement = connection.prepare(&sql)?;
-    let mut rows = statement.query(params![config.max_value_bytes as i64])?;
+    let mut rows = statement.query(params![max_compressed_read as i64])?;
     let selected = existing_columns(columns, &["scope", "key", "value", "secure", "owner"]);
     while let Some(row) = rows.next()? {
         check_cancelled(cancelled)?;
@@ -290,8 +298,12 @@ fn parse_firefox_modern(
          FROM {} ORDER BY rowid",
         quote(data_table)
     );
+    let max_compressed_read = config
+        .max_value_bytes
+        .max(1024 * 1024)
+        .min(16 * 1024 * 1024);
     let mut statement = connection.prepare(&sql)?;
-    let mut rows = statement.query(params![config.max_value_bytes as i64])?;
+    let mut rows = statement.query(params![max_compressed_read as i64])?;
     let mut selected = existing_columns(
         data_columns,
         &[
@@ -329,22 +341,68 @@ fn parse_firefox_modern(
             }
         }
         insert_key(&mut attributes, key, key_chars);
-        let compressed = compression_type.unwrap_or_default() != 0;
-        if compressed {
-            attributes.insert("value_compressed".into(), Value::Bool(true));
-            attributes.insert("value_bytes".into(), Value::from(value_bytes as u64));
-            attributes.insert("value_opaque".into(), Value::Bool(true));
-        } else if let Some(value) = value {
-            let key_value = attributes["key"].as_str().unwrap_or_default().to_owned();
-            insert_value(
-                &mut attributes,
-                &key_value,
-                &value,
-                value_bytes,
-                value.len() < value_bytes,
-                config,
-                false,
-            );
+        let key_value = attributes["key"].as_str().unwrap_or_default().to_owned();
+        match compression_type.unwrap_or_default() {
+            0 => {
+                if let Some(value) = value {
+                    let take = value.len().min(config.max_value_bytes);
+                    insert_firefox_lsng_value(
+                        &mut attributes,
+                        &key_value,
+                        &value[..take],
+                        value_bytes,
+                        take < value_bytes,
+                        conversion_type,
+                        config,
+                    );
+                }
+            }
+            1 => {
+                attributes.insert("value_compressed".into(), Value::Bool(true));
+                attributes.insert("compression".into(), Value::String("snappy".into()));
+                attributes.insert("compressed_bytes".into(), Value::from(value_bytes as u64));
+                if let Some(raw) = value {
+                    if raw.len() == value_bytes {
+                        match snappy_decompress(&raw, max_compressed_read) {
+                            Ok(decompressed) => {
+                                let total_decompressed = decompressed.len();
+                                let take = total_decompressed.min(config.max_value_bytes);
+                                insert_firefox_lsng_value(
+                                    &mut attributes,
+                                    &key_value,
+                                    &decompressed[..take],
+                                    total_decompressed,
+                                    take < total_decompressed,
+                                    conversion_type,
+                                    config,
+                                );
+                            }
+                            Err(error) => {
+                                attributes
+                                    .insert("value_bytes".into(), Value::from(value_bytes as u64));
+                                attributes.insert("value_opaque".into(), Value::Bool(true));
+                                emit_warning(
+                                    "MALFORMED_SNAPPY_VALUE",
+                                    format!(
+                                        "Firefox LSNG row {rowid} had invalid Snappy payload: {error}"
+                                    ),
+                                    stats,
+                                    sink,
+                                )?;
+                            }
+                        }
+                    } else {
+                        attributes.insert("value_bytes".into(), Value::from(value_bytes as u64));
+                        attributes.insert("value_opaque".into(), Value::Bool(true));
+                        attributes.insert("value_truncated".into(), Value::Bool(true));
+                    }
+                }
+            }
+            _ => {
+                attributes.insert("value_compressed".into(), Value::Bool(true));
+                attributes.insert("value_bytes".into(), Value::from(value_bytes as u64));
+                attributes.insert("value_opaque".into(), Value::Bool(true));
+            }
         }
         insert_i64(&mut attributes, "utf16_length", utf16_length);
         insert_i64(&mut attributes, "conversion_type", conversion_type);
@@ -433,8 +491,12 @@ fn parse_webkit_sqlite(
     );
     let fallback_origin = metadata_string(&input.metadata, &["origin", "security_origin"])
         .or_else(|| infer_file_origin(&source_name(input)));
+    let max_compressed_read = config
+        .max_value_bytes
+        .max(1024 * 1024)
+        .min(16 * 1024 * 1024);
     let mut statement = connection.prepare(&sql)?;
-    let mut rows = statement.query(params![config.max_value_bytes as i64])?;
+    let mut rows = statement.query(params![max_compressed_read as i64])?;
     let selected = existing_columns(
         columns,
         &["key", "value", "origin", "security_origin", "url"],

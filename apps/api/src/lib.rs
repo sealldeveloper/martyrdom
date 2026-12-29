@@ -24,6 +24,7 @@ pub mod image_representation;
 pub mod ingest;
 pub mod inline_container;
 mod kape_detection;
+pub(crate) mod luks;
 
 /// Ingest helpers communicate over pipes, not an interactive console.
 fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {

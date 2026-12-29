@@ -66,6 +66,60 @@ pub(crate) fn decode_sql_text(bytes: &[u8]) -> Option<DecodedText> {
         })
 }
 
+pub(crate) fn decode_firefox_lsng_text(bytes: &[u8], conversion_type: Option<i64>) -> Option<DecodedText> {
+    if conversion_type == Some(0)
+        && bytes.len() >= 2
+        && bytes.len().is_multiple_of(2)
+        && bytes.contains(&0)
+        && let Some(text) = decode_utf16_le(bytes)
+    {
+        return Some(DecodedText {
+            text,
+            encoding: "utf-16le",
+        });
+    }
+    decode_sql_text(bytes)
+}
+
+pub(crate) fn insert_firefox_lsng_value(
+    attributes: &mut Map<String, Value>,
+    key: &str,
+    bytes: &[u8],
+    total_bytes: usize,
+    source_truncated: bool,
+    conversion_type: Option<i64>,
+    config: ParseConfig,
+) {
+    attributes.insert("value_bytes".into(), Value::from(total_bytes as u64));
+    if sensitive_key(key) {
+        attributes.insert("value_redacted".into(), Value::Bool(true));
+        attributes.insert("value_present".into(), Value::Bool(total_bytes > 0));
+        return;
+    }
+
+    let Some(decoded) = decode_firefox_lsng_text(bytes, conversion_type) else {
+        attributes.insert("value_opaque".into(), Value::Bool(true));
+        attributes.insert("value_present".into(), Value::Bool(total_bytes > 0));
+        return;
+    };
+    attributes.insert(
+        "value_encoding".into(),
+        Value::String(decoded.encoding.to_owned()),
+    );
+    attributes.insert(
+        "value_chars".into(),
+        Value::from(decoded.text.chars().count() as u64),
+    );
+    let byte_limited = bytes.len() >= config.max_value_bytes && total_bytes > bytes.len();
+    let max_chars = config.max_value_bytes;
+    let truncated_by_chars = decoded.text.chars().count() > max_chars;
+    let value = decoded.text.chars().take(max_chars).collect::<String>();
+    attributes.insert("value".into(), Value::String(value));
+    if source_truncated || byte_limited || truncated_by_chars {
+        attributes.insert("value_truncated".into(), Value::Bool(true));
+    }
+}
+
 fn decode_utf16_le(bytes: &[u8]) -> Option<String> {
     if !bytes.len().is_multiple_of(2) {
         return None;

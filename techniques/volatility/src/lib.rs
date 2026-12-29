@@ -102,12 +102,35 @@ pub fn analyze_input(
         }
         _ => (backend, None),
     };
+    let mut extracted_banner: Option<String> = None;
     if !matches!(primary, Backend::Unavailable(_)) {
         runtime_config.symbol_directories = config
             .symbol_directories
             .iter()
             .map(|path| canonical_directory(path, "symbolDirectories entry"))
             .collect::<Result<Vec<_>, _>>()?;
+        if runtime_config.profile.is_none()
+            && let Some(target_os) = runtime_config
+                .plugins
+                .first()
+                .and_then(|p| p.name.split('.').next())
+                .filter(|os| matches!(*os, "linux" | "mac"))
+        {
+            let lookup = backend::resolve_local_isf_cache(
+                &input.staged_path,
+                target_os,
+                &runtime_config,
+                primary,
+            );
+            extracted_banner = lookup.banner;
+            for dir in lookup.matched_dirs {
+                if let Ok(canon) = canonical_directory(&dir, "discovered symbol directory")
+                    && !runtime_config.symbol_directories.contains(&canon)
+                {
+                    runtime_config.symbol_directories.push(canon);
+                }
+            }
+        }
     }
     let work = tempfile::Builder::new()
         .prefix("martyrdom-volatility-")
@@ -145,6 +168,7 @@ pub fn analyze_input(
             work.path(),
             deadline,
             cancelled,
+            extracted_banner.as_deref(),
         );
         let result = export.and_then(|(path, version)| {
             normalize::stream_export(

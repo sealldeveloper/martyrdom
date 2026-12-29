@@ -4,7 +4,9 @@
   "name": "Browser extension metadata",
   "version": "0.1.0",
   "license": "GPL-3.0-only",
-  "executable": ["martyrdom-browser-extensions"],
+  "executable": [
+    "martyrdom-browser-extensions"
+  ],
   "mode": "file",
   "selectors": [
     {
@@ -15,13 +17,75 @@
     },
     {
       "basename": "Preferences",
-      "pathContainsAny": ["/AppData/Local/Microsoft/Edge/User Data/", "/AppData/Local/Chromium/User Data/", "/AppData/Local/Vivaldi/User Data/", "/AppData/Local/Google/Chrome/User Data/", "/Google/Chrome/", "/google-chrome/", "/chromium/", "/Microsoft Edge/", "/microsoft-edge/", "/BraveSoftware/Brave-Browser/", "/brave-browser/", "/Vivaldi/", "/Opera Software/", "/Opera Stable/", "/Library/Application Support/com.operasoftware.OperaGX/", "/Library/Application Support/Arc/User Data/", "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/", "/AppData/Local/Yandex/YandexBrowser/User Data/", "/Library/Application Support/Yandex/YandexBrowser/", "/.cache/yandex-browser/"],
+      "pathContainsAny": [
+        "/AppData/Local/Microsoft/Edge/User Data/",
+        "/AppData/Local/Chromium/User Data/",
+        "/AppData/Local/Vivaldi/User Data/",
+        "/AppData/Local/Google/Chrome/User Data/",
+        "/Google/Chrome/",
+        "/google-chrome/",
+        "/chromium/",
+        "/Microsoft Edge/",
+        "/microsoft-edge/",
+        "/BraveSoftware/Brave-Browser/",
+        "/brave-browser/",
+        "/Vivaldi/",
+        "/Opera Software/",
+        "/Opera Stable/",
+        "/Library/Application Support/com.operasoftware.OperaGX/",
+        "/Library/Application Support/Arc/User Data/",
+        "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/",
+        "/AppData/Local/Yandex/YandexBrowser/User Data/",
+        "/Library/Application Support/Yandex/YandexBrowser/",
+        "/.cache/yandex-browser/",
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/",
+        "/AppData/Local/Epic Privacy Browser/User Data/",
+        "/Library/Application Support/HiddenReflex/Epic/",
+        "/com.android.chrome/app_chrome/",
+        "/com.opera.browser/app_opera/",
+        "/com.brave.browser/app_chrome/",
+        "/com.microsoft.emmx/app_chrome/"
+      ],
       "caseSensitive": false,
       "maximumBytes": 33554432
     },
     {
       "basename": "Secure Preferences",
-      "pathContainsAny": ["/AppData/Local/Microsoft/Edge/User Data/", "/AppData/Local/Chromium/User Data/", "/AppData/Local/Vivaldi/User Data/", "/AppData/Local/Google/Chrome/User Data/",  "/Google/Chrome/", "/google-chrome/", "/chromium/", "/Microsoft Edge/", "/microsoft-edge/", "/BraveSoftware/Brave-Browser/", "/brave-browser/", "/Vivaldi/", "/Opera Software/", "/Opera Stable/", "/Library/Application Support/com.operasoftware.OperaGX/", "/Library/Application Support/Arc/User Data/", "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/", "/AppData/Local/Yandex/YandexBrowser/User Data/", "/Library/Application Support/Yandex/YandexBrowser/", "/.cache/yandex-browser/"],
+      "pathContainsAny": [
+        "/AppData/Local/Microsoft/Edge/User Data/",
+        "/AppData/Local/Chromium/User Data/",
+        "/AppData/Local/Vivaldi/User Data/",
+        "/AppData/Local/Google/Chrome/User Data/",
+        "/Google/Chrome/",
+        "/google-chrome/",
+        "/chromium/",
+        "/Microsoft Edge/",
+        "/microsoft-edge/",
+        "/BraveSoftware/Brave-Browser/",
+        "/brave-browser/",
+        "/Vivaldi/",
+        "/Opera Software/",
+        "/Opera Stable/",
+        "/Library/Application Support/com.operasoftware.OperaGX/",
+        "/Library/Application Support/Arc/User Data/",
+        "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/",
+        "/AppData/Local/Yandex/YandexBrowser/User Data/",
+        "/Library/Application Support/Yandex/YandexBrowser/",
+        "/.cache/yandex-browser/",
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/",
+        "/AppData/Local/Epic Privacy Browser/User Data/",
+        "/Library/Application Support/HiddenReflex/Epic/",
+        "/com.android.chrome/app_chrome/",
+        "/com.opera.browser/app_opera/",
+        "/com.brave.browser/app_chrome/",
+        "/com.microsoft.emmx/app_chrome/"
+      ],
       "caseSensitive": false,
       "maximumBytes": 33554432
     },
@@ -38,7 +102,9 @@
       "maximumBytes": 8388608
     }
   ],
-  "outputs": ["web.extension"],
+  "outputs": [
+    "web.extension"
+  ],
   "network": false,
   "limits": {
     "memoryMb": 128,

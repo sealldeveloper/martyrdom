@@ -81,6 +81,9 @@ fn encoded_object_locator<'a>(source_id: &str, file_id: &'a str) -> Option<&'a s
 
 pub(crate) fn probe_path(path: &str) -> AppResult<BitlockerProbeResponse> {
     let spec = validate_disk_image(Path::new(path))?;
+    if let Some(luks_resp) = crate::luks::probe_as_unlock_response(&spec)? {
+        return Ok(luks_resp);
+    }
     let mut client = TskWorkerClient::spawn()?;
     let capabilities = client.capabilities()?;
     let available = capabilities

@@ -1,11 +1,14 @@
 use std::sync::atomic::AtomicBool;
 
+mod android_webview;
 mod chromium;
 mod firefox;
 mod firefox_legacy;
+mod ie_index_dat;
 mod model;
 mod safari;
 mod util;
+mod webcache_ese;
 
 pub use model::{
     Artifact, InputMessage, ParseConfig, ParseStats, PluginError, Provenance, RelatedProvenance,
@@ -90,6 +93,12 @@ pub fn parse_input(
         Ok(stats)
     } else if safari::looks_like_safari_cache(input) {
         safari::parse_cache_db(input, config, cancelled, sink)
+    } else if android_webview::looks_like_android_webview_cache(input) {
+        android_webview::parse_android_webview_cache(input, config, cancelled, sink)
+    } else if ie_index_dat::looks_like_ie_index_dat(input) {
+        ie_index_dat::parse_ie_index_dat(input, config, cancelled, sink)
+    } else if webcache_ese::looks_like_ese_webcache(input) {
+        webcache_ese::parse_ese_webcache(input, config, cancelled, sink)
     } else if firefox::looks_like_cache2_entry(input) {
         firefox::parse_cache2(input, config, cancelled, sink)
     } else if chromium::looks_like_blockfile(input) {

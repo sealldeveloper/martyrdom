@@ -175,12 +175,24 @@ pub fn browser_context(input: &InputMessage) -> Map<String, Value> {
 }
 
 fn infer_browser(path: &str) -> &'static str {
-    if path.contains("/microsoft/edge/") || path.contains("/edge/user data/") {
+    if path.contains("/microsoft/edge/")
+        || path.contains("/edge/user data/")
+        || path.contains("/microsoft edge/")
+        || path.contains("/microsoft-edge/")
+        || path.contains("/com.microsoft.emmx/")
+    {
         "Microsoft Edge"
-    } else if path.contains("/bravesoftware/brave-browser/") || path.contains("/brave-browser/") {
+    } else if path.contains("/bravesoftware/brave-browser/")
+        || path.contains("/brave-browser/")
+        || path.contains("/com.brave.browser/")
+    {
         "Brave"
     } else if path.contains("/vivaldi/") {
         "Vivaldi"
+    } else if path.contains("/appdata/local/epic privacy browser/user data/")
+        || path.contains("/library/application support/hiddenreflex/epic/")
+    {
+        "Epic Privacy Browser"
     } else if path.contains("/appdata/roaming/opera software/opera gx stable/")
         || path.contains("/library/application support/com.operasoftware.operagx/")
     {
@@ -188,6 +200,7 @@ fn infer_browser(path: &str) -> &'static str {
     } else if path.contains("/appdata/roaming/opera software/opera stable/")
         || path.contains("/library/application support/com.operasoftware.opera/")
         || path.contains("/.config/opera/")
+        || path.contains("/com.opera.browser/")
     {
         "Opera"
     } else if path.contains("/library/application support/arc/user data/")
@@ -199,6 +212,7 @@ fn infer_browser(path: &str) -> &'static str {
     } else if path.contains("/google/chrome/")
         || path.contains("/google-chrome/")
         || path.contains("/com.google.chrome/")
+        || path.contains("/com.android.chrome/")
     {
         "Google Chrome"
     } else {

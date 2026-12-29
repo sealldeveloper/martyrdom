@@ -55,12 +55,25 @@ pub(crate) fn extend_attributes(target: &mut Map<String, Value>, context: &Map<S
 fn infer_family(lower_path: &str) -> &'static str {
     if lower_path.contains("/mozilla/firefox/")
         || lower_path.contains("/.mozilla/firefox/")
+        || lower_path.contains("/firefox/profiles/")
+        || lower_path.contains("/librewolf/")
+        || lower_path.contains("/.librewolf/")
+        || lower_path.contains("/waterfox/")
+        || lower_path.contains("/.waterfox/")
+        || lower_path.contains("/floorp/")
+        || lower_path.contains("/.floorp/")
+        || lower_path.contains("/zen/profiles/")
+        || lower_path.contains("/.zen/")
+        || lower_path.contains("/torbrowser/data/browser/")
+        || lower_path.contains("/mullvadbrowser/profiles/")
         || lower_path.ends_with("/webappsstore.sqlite")
+        || lower_path.ends_with("/ls/data.sqlite")
     {
         "firefox"
     } else if lower_path.contains("/library/safari/")
         || lower_path.contains("/safari/localstorage/")
         || lower_path.contains("/com.apple.safari/")
+        || lower_path.contains("/webkit/websitedata/localstorage/")
     {
         "safari"
     } else {
@@ -89,23 +102,58 @@ fn yandex_profile_path(path: &str) -> bool {
 
 fn infer_browser(lower_path: &str, family: &str) -> &'static str {
     match family {
+        "firefox" if lower_path.contains("librewolf") => "LibreWolf",
+        "firefox" if lower_path.contains("waterfox") => "Waterfox",
+        "firefox" if lower_path.contains("floorp") => "Floorp",
+        "firefox" if lower_path.contains("/zen/profiles/") || lower_path.contains("/.zen/") => {
+            "Zen Browser"
+        }
+        "firefox" if lower_path.contains("/torbrowser/data/browser/") => "Tor Browser",
+        "firefox" if lower_path.contains("/mullvadbrowser/profiles/") => "Mullvad Browser",
         "firefox" => "Mozilla Firefox",
         "safari" => "Safari",
-        _ if lower_path.contains("microsoft/edge") || lower_path.contains("microsoft-edge") => {
+        _ if lower_path.contains("microsoft/edge")
+            || lower_path.contains("microsoft-edge")
+            || lower_path.contains("/microsoft edge/")
+            || lower_path.contains("/com.microsoft.emmx/") =>
+        {
             "Microsoft Edge"
         }
-        _ if lower_path.contains("bravesoftware") || lower_path.contains("brave-browser") => {
+        _ if lower_path.contains("bravesoftware")
+            || lower_path.contains("brave-browser")
+            || lower_path.contains("/com.brave.browser/") =>
+        {
             "Brave"
         }
         _ if lower_path.contains("vivaldi") => "Vivaldi",
+        _ if lower_path.contains("/appdata/local/epic privacy browser/user data/")
+            || lower_path.contains("/library/application support/hiddenreflex/epic/") =>
+        {
+            "Epic Privacy Browser"
+        }
         _ if lower_path.contains("/appdata/roaming/opera software/opera gx stable/")
-            || lower_path.contains("/library/application support/com.operasoftware.operagx/") => "Opera GX",
+            || lower_path.contains("/library/application support/com.operasoftware.operagx/") =>
+        {
+            "Opera GX"
+        }
         _ if lower_path.contains("/appdata/roaming/opera software/opera stable/")
             || lower_path.contains("/library/application support/com.operasoftware.opera/")
-            || lower_path.contains("/.config/opera/") => "Opera",
+            || lower_path.contains("/.config/opera/")
+            || lower_path.contains("/com.opera.browser/") =>
+        {
+            "Opera"
+        }
         _ if lower_path.contains("/library/application support/arc/user data/")
-            || lower_path.contains("/appdata/local/packages/thebrowsercompany.arc_ttt1ap7aakyb4/localcache/local/arc/user data/") => "Arc",
+            || lower_path.contains("/appdata/local/packages/thebrowsercompany.arc_ttt1ap7aakyb4/localcache/local/arc/user data/") =>
+        {
+            "Arc"
+        }
         _ if yandex_profile_path(lower_path) => "Yandex Browser",
+        _ if lower_path.contains("/com.android.chrome/")
+            || lower_path.contains("/com.google.chrome/") =>
+        {
+            "Google Chrome"
+        }
         _ if lower_path.contains("chromium") => "Chromium",
         _ => "Google Chrome",
     }

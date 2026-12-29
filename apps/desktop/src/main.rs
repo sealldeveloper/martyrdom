@@ -9421,29 +9421,60 @@ impl Desktop {
                             let selected = self.source_filter.as_deref() == Some(id);
                             let display = if name.trim().is_empty() { path } else { name };
                             let info = if kind == "disk-image" { "Disk image" } else if kind == "memory-dump" { "Memory dump" } else { "Directory" };
-                            let color = match status.as_str() { "ready" => Color32::from_rgb(114,189,145), "failed" => ui.visuals().error_fg_color, _ => ui.visuals().warn_fg_color };
+                            let locked_encrypted = status == "failed"
+                                && is_encrypted_volume_error(error.as_deref());
+                            let color = if locked_encrypted {
+                                Color32::from_rgb(230, 174, 72)
+                            } else {
+                                match status.as_str() {
+                                    "ready" => Color32::from_rgb(114, 189, 145),
+                                    "failed" => ui.visuals().error_fg_color,
+                                    _ => ui.visuals().warn_fg_color,
+                                }
+                            };
                             let key = ui.make_persistent_id(("source-details", &case, &id));
                             let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), key, false);
                             let header = state.show_header(ui, |ui| {
                                 let display_line = artifact_display::single_line_cow(display);
-                                let text = RichText::new(display_line.as_ref()).color(if selected { theme::ACCENT } else { theme::TEXT });
+                                let text = RichText::new(display_line.as_ref()).color(if selected {
+                                    theme::ACCENT
+                                } else if locked_encrypted {
+                                    Color32::from_rgb(230, 174, 72)
+                                } else {
+                                    theme::TEXT
+                                });
                                 let show_inline_delete = status == "failed" && can_delete_sources;
                                 let button_width = if show_inline_delete {
                                     (ui.available_width() - 56.).max(40.)
                                 } else {
                                     ui.available_width()
                                 };
-                                let button = egui::Button::selectable(selected, (group_icons::icon("Source", selected), text))
+                                let icon_key = if locked_encrypted {
+                                    "Encryption indicators"
+                                } else {
+                                    "Source"
+                                };
+                                let button = egui::Button::selectable(selected, (group_icons::icon(icon_key, selected), text))
                                     .right_text("   ")
                                     .min_size(egui::vec2(button_width, 29.)).truncate();
                                 let response = ui.add(button).on_hover_ui(|ui| {
                                     let counts = format!("{} · {}", count_label(file_count, "indexed entry"), count_label(artifact_count, "artifact"));
-                                    ui.label(format!("{display}\n{info} · {status}\n{counts}\n{path}"));
+                                    let status_label = if locked_encrypted { "locked (encrypted)" } else { status.as_str() };
+                                    ui.label(format!("{display}\n{info} · {status_label}\n{counts}\n{path}"));
+                                    if locked_encrypted {
+                                        ui.colored_label(
+                                            Color32::from_rgb(230, 174, 72),
+                                            "Encrypted partition/volume: click to view details and decrypt with a password or recovery key.",
+                                        );
+                                    }
                                     if let Some(progress) = active_job_msg.as_deref().filter(|m| !m.is_empty()) {
                                         ui.label(RichText::new(progress).color(theme::ACCENT));
                                     }
                                     if let Some(err) = error.as_deref().filter(|e| !e.is_empty()) {
-                                        ui.colored_label(ui.visuals().error_fg_color, err);
+                                        ui.colored_label(
+                                            if locked_encrypted { Color32::from_rgb(230, 174, 72) } else { ui.visuals().error_fg_color },
+                                            err,
+                                        );
                                     }
                                 });
                                 ui.painter().circle_filled(response.rect.right_center() - egui::vec2(11., 0.), 3., color);
@@ -12281,7 +12312,60 @@ impl Desktop {
             if source.status == "failed"
                 && let Some(err) = source.error.as_deref().filter(|e| !e.is_empty())
             {
-                ui.colored_label(ui.visuals().error_fg_color, err);
+                if is_encrypted_volume_error(Some(err)) {
+                    let lock_amber = Color32::from_rgb(230, 174, 72);
+                    egui::Frame::group(ui.style())
+                        .stroke(egui::Stroke::new(1.0, lock_amber))
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Button::new((
+                                        group_icons::icon("Encryption indicators", true),
+                                        RichText::new("Encrypted partition or volume (locked)")
+                                            .strong()
+                                            .color(lock_amber),
+                                    ))
+                                    .frame(false)
+                                    .sense(egui::Sense::hover()),
+                                );
+                            });
+                            ui.label(
+                                "This disk image contains an encrypted partition that requires a password or recovery key before its filesystem can be browsed.",
+                            );
+                            ui.small(err);
+                            ui.add_space(4.0);
+                            if self.online
+                                && ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Decrypt with password or key...")
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(theme::PRIMARY),
+                                    )
+                                    .clicked()
+                            {
+                                self.new_source = true;
+                                self.source_kind = "disk-image".into();
+                                self.source_path = source.path.clone();
+                                self.source_paths.clear();
+                                self.source_name = if source.name.trim().is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("{} (decrypted)", source.name.trim())
+                                };
+                                self.source_picker.bitlocker_open = true;
+                                self.invalidate_source_bitlocker_probe();
+                                let probe_path = source.path.clone();
+                                self.source_bitlocker_loading = self.dispatch(
+                                    Command::ProbeBitlockerSource { path: probe_path },
+                                );
+                            }
+                        });
+                } else {
+                    ui.colored_label(ui.visuals().error_fg_color, err);
+                }
             }
         }
         let status = match (
@@ -15121,9 +15205,9 @@ impl Desktop {
                                         ui.set_width((ui.available_width()).max(160.));
                                         ui.horizontal(|ui| {
                                             let label = if this.source_picker.bitlocker_open {
-                                                "v  BitLocker recovery-password unlock (optional)"
+                                                "v  Encrypted volume unlock (BitLocker / LUKS, optional)"
                                             } else {
-                                                ">  BitLocker recovery-password unlock (optional)"
+                                                ">  Encrypted volume unlock (BitLocker / LUKS, optional)"
                                             };
                                             if ui
                                                 .add(egui::Button::selectable(
@@ -15152,7 +15236,7 @@ impl Desktop {
                                                     .add_enabled(
                                                         can_probe,
                                                         egui::Button::new(
-                                                            "Probe BitLocker volumes",
+                                                            "Probe encrypted volumes (BitLocker / LUKS)",
                                                         ),
                                                     )
                                                     .clicked()
@@ -15216,18 +15300,36 @@ impl Desktop {
                                                 );
                                             }
                                             if let Some(probe) = &this.source_bitlocker_probe {
-                                                ui.small(format!(
-                                                    "Bridge: {} · format: {} · {} root volume(s)",
-                                                    if probe.available {
-                                                        "recovery-password capable"
-                                                    } else {
-                                                        "unlock unavailable"
-                                                    },
-                                                    probe.detected_format,
-                                                    probe.volumes.len()
-                                                ));
+                                                let selected_is_luks = this
+                                                    .source_bitlocker_selected_volume
+                                                    .as_deref()
+                                                    .is_some_and(|id| id.starts_with("luks:"));
+                                                ui.horizontal(|ui| {
+                                                    ui.add(
+                                                        egui::Button::new((
+                                                            group_icons::icon("Encryption indicators", true),
+                                                            RichText::new(format!(
+                                                                "Unlock: {} · format: {} · {} encrypted volume(s)",
+                                                                if probe.available {
+                                                                    if selected_is_luks {
+                                                                        "LUKS passphrase capable"
+                                                                    } else {
+                                                                        "recovery-password capable"
+                                                                    }
+                                                                } else {
+                                                                    "unlock unavailable"
+                                                                },
+                                                                probe.detected_format,
+                                                                probe.volumes.len()
+                                                            ))
+                                                            .small(),
+                                                        ))
+                                                        .frame(false)
+                                                        .sense(egui::Sense::hover()),
+                                                    );
+                                                });
                                                 if !probe.volumes.is_empty() {
-                                                    ui.label("BitLocker root volume");
+                                                    ui.label("Locked partition / volume (password or key required)");
                                                     let selected_text = this
                                                         .source_bitlocker_selected_volume
                                                         .as_deref()
@@ -15273,10 +15375,23 @@ impl Desktop {
                                                             );
                                                         }
                                                     });
-                                                    ui.label("48-digit BitLocker numerical recovery password (ephemeral)");
+                                                    let is_luks_now = this
+                                                        .source_bitlocker_selected_volume
+                                                        .as_deref()
+                                                        .is_some_and(|id| id.starts_with("luks:"));
+                                                    if is_luks_now {
+                                                        ui.label("LUKS passphrase (ephemeral, never saved)");
+                                                    } else {
+                                                        ui.label("48-digit BitLocker numerical recovery password (ephemeral)");
+                                                    }
                                                     let password_id = ui.make_persistent_id(
                                                         "source-bitlocker-recovery-password",
                                                     );
+                                                    let hint = if is_luks_now {
+                                                        "Enter LUKS volume passphrase"
+                                                    } else {
+                                                        "000000-000000-000000-000000-000000-000000-000000-000000"
+                                                    };
                                                     ui.add(
                                                         egui::TextEdit::singleline(
                                                             &mut this.source_bitlocker_password,
@@ -15284,9 +15399,7 @@ impl Desktop {
                                                         .id(password_id)
                                                         .password(true)
                                                         .desired_width(field_w)
-                                                        .hint_text(
-                                                            "000000-000000-000000-000000-000000-000000-000000-000000",
-                                                        ),
+                                                        .hint_text(hint),
                                                     );
                                                     if let Some(mut state) =
                                                         egui::TextEdit::load_state(
@@ -15301,7 +15414,8 @@ impl Desktop {
                                                             state,
                                                         );
                                                     }
-                                                    if !this.source_bitlocker_password.is_empty()
+                                                    if !is_luks_now
+                                                        && !this.source_bitlocker_password.is_empty()
                                                         && !valid_bitlocker_recovery_password(
                                                             &this.source_bitlocker_password,
                                                         )
@@ -15312,7 +15426,7 @@ impl Desktop {
                                                         );
                                                     }
                                                 } else {
-                                                    ui.small("No root volume objects were reported. The image cannot be submitted for BitLocker unlock.");
+                                                    ui.small("No encrypted root volume objects were reported for this image.");
                                                 }
                                             }
                                         }
@@ -15445,11 +15559,20 @@ impl Desktop {
                                 .count()
                         };
                         let bitlocker_requested = !self.source_bitlocker_password.is_empty();
+                        let selected_is_luks = self
+                            .source_bitlocker_selected_volume
+                            .as_deref()
+                            .is_some_and(|id| id.starts_with("luks:"));
+                        let unlock_secret_valid = if selected_is_luks {
+                            !self.source_bitlocker_password.is_empty()
+                                && self.source_bitlocker_password.len() <= 256
+                                && !self.source_bitlocker_password.contains('\0')
+                        } else {
+                            valid_bitlocker_recovery_password(&self.source_bitlocker_password)
+                        };
                         let bitlocker_ready = !bitlocker_requested
                             || (self.source_kind == "disk-image"
-                                && valid_bitlocker_recovery_password(
-                                    &self.source_bitlocker_password,
-                                )
+                                && unlock_secret_valid
                                 && self.source_bitlocker_probe_path == self.source_path.trim()
                                 && self.source_bitlocker_probe.as_ref().is_some_and(|probe| {
                                     probe.available
@@ -20396,6 +20519,20 @@ fn bitlocker_gui_uat_probe(path: &str) -> Option<BitlockerProbeResponse> {
             allocated: true,
         }],
     })
+}
+
+fn is_encrypted_volume_error(error: Option<&str>) -> bool {
+    let Some(msg) = error else {
+        return false;
+    };
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("encrypted luks")
+        || lower.contains("bitlocker-encrypted")
+        || lower.contains("encrypted apple dmg")
+        || lower.contains("unlock/decrypt")
+        || lower.contains("-fve-fs-")
+        || lower.contains("luks v1")
+        || lower.contains("luks v2")
 }
 
 fn valid_bitlocker_recovery_password(value: &str) -> bool {

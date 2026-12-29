@@ -100,6 +100,9 @@ pub fn parse_input(
         Some(InputKind::Preferences) => {
             profile_plists::parse_preferences(path, limits, cancelled, progress)
         }
+        Some(InputKind::Observations) => {
+            profile_sqlite::parse_observations_database(path, limits, cancelled, progress)
+        }
         None => bail!("unsupported Safari input basename {name:?}"),
     }
 }
@@ -115,6 +118,7 @@ enum InputKind {
     SessionDatabase,
     Favicons,
     Preferences,
+    Observations,
 }
 
 fn input_kind(name: &str) -> Option<InputKind> {
@@ -128,6 +132,7 @@ fn input_kind(name: &str) -> Option<InputKind> {
         "browserstate.db" | "safaritabs.db" | "cloudtabs.db" => Some(InputKind::SessionDatabase),
         "webpageicons.db" => Some(InputKind::Favicons),
         "com.apple.safari.plist" | "safaripreferences.plist" => Some(InputKind::Preferences),
+        "observations.db" => Some(InputKind::Observations),
         _ => None,
     }
 }
@@ -691,6 +696,7 @@ mod tests {
             ("wEbPaGeIcOnS.dB", InputKind::Favicons),
             ("cOm.ApPlE.sAfArI.pLiSt", InputKind::Preferences),
             ("sAfArIpReFeReNcEs.PlIsT", InputKind::Preferences),
+            ("oBsErVaTiOnS.dB", InputKind::Observations),
         ] {
             assert_eq!(input_kind(name), Some(expected), "failed for {name}");
         }

@@ -113,19 +113,74 @@ fn manifest_avoids_global_leveldb_and_generic_data_sqlite_selectors() {
     )
     .unwrap();
     let selectors = manifest["selectors"].as_array().unwrap();
-    assert!(!selectors.iter().any(|selector| {
-        selector["extension"] == "ldb"
-            || selector["extension"] == "sst"
-            || selector["extension"] == "log"
-            || selector["basename"] == "CURRENT"
-    }));
+    for selector in selectors {
+        if let Some(any) = selector.get("pathContainsAny").and_then(Value::as_array) {
+            assert!(
+                any.len() <= 32,
+                "pathContainsAny exceeded 32 literals: {}",
+                any.len()
+            );
+        }
+        if matches!(
+            selector.get("extension").and_then(Value::as_str),
+            Some("ldb" | "sst" | "log")
+        ) || selector.get("basename").and_then(Value::as_str) == Some("CURRENT")
+        {
+            assert!(
+                matches!(
+                    selector.get("pathContains").and_then(Value::as_str),
+                    Some("/Local Storage/leveldb/" | "/Session Storage/")
+                ),
+                "LevelDB selector must be strictly scoped to Local/Session Storage: {selector}"
+            );
+            assert!(
+                selector
+                    .get("pathContainsAny")
+                    .and_then(Value::as_array)
+                    .is_some_and(|any| !any.is_empty()),
+                "LevelDB selector must constrain browser roots: {selector}"
+            );
+        }
+        if selector.get("basename").and_then(Value::as_str) == Some("data.sqlite") {
+            assert_eq!(
+                selector.get("pathSuffix").and_then(Value::as_str),
+                Some("/ls/data.sqlite"),
+                "data.sqlite selector must use /ls/data.sqlite pathSuffix"
+            );
+            assert_eq!(
+                selector.get("pathContains").and_then(Value::as_str),
+                Some("/storage/"),
+            );
+            assert!(
+                selector
+                    .get("pathContainsAny")
+                    .and_then(Value::as_array)
+                    .is_some_and(|any| !any.is_empty())
+            );
+        }
+        assert!(
+            selector.get("pathContains").is_some()
+                || selector.get("pathContainsAny").is_some()
+                || selector.get("pathSuffix").is_some()
+        );
+    }
     assert!(
-        !selectors
+        selectors
             .iter()
-            .any(|selector| selector["basename"] == "data.sqlite")
+            .any(|selector| selector["basename"] == "data.sqlite"
+                && selector["pathSuffix"] == "/ls/data.sqlite")
     );
-    assert!(selectors.iter().all(|selector| {
-        selector.get("pathContains").is_some() || selector.get("pathSuffix").is_some()
-    }));
+    assert!(
+        selectors
+            .iter()
+            .any(|selector| selector["extension"] == "ldb"
+                && selector["pathContains"] == "/Local Storage/leveldb/")
+    );
+    assert!(
+        selectors
+            .iter()
+            .any(|selector| selector["extension"] == "log"
+                && selector["pathContains"] == "/Session Storage/")
+    );
     assert_eq!(manifest["outputs"], json!(["web.storage"]));
 }

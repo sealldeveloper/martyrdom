@@ -1,13 +1,147 @@
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Cursor, Read, Seek, SeekFrom},
     path::Path,
+    process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
 };
 
 const PAGE: u64 = 4096;
 const MAX_PAGES: u64 = 256;
+const COMPRESSED_PROBE_LIMIT: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompressedKind {
+    Xz,
+    Gzip,
+    Zstd,
+    Bzip2,
+    Zip,
+    SevenZip,
+}
+
+impl CompressedKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Xz => "xz",
+            Self::Gzip => "gzip",
+            Self::Zstd => "zstd",
+            Self::Bzip2 => "bzip2",
+            Self::Zip => "zip",
+            Self::SevenZip => "7z",
+        }
+    }
+}
+
+#[allow(unused_mut)]
+fn background_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn spawn_bounded_decompressor(
+    program: &str,
+    args: &[&str],
+    path: &Path,
+    cancelled: &AtomicBool,
+) -> Option<Vec<u8>> {
+    let mut cmd = background_command(program);
+    cmd.args(args)
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 64 * 1024];
+    while out.len() < COMPRESSED_PROBE_LIMIT {
+        if cancelled.load(Ordering::Relaxed) {
+            drop(stdout);
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        let want = (COMPRESSED_PROBE_LIMIT - out.len()).min(buf.len());
+        match stdout.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    drop(stdout);
+    let _ = child.kill();
+    let _ = child.wait();
+    if out.is_empty() { None } else { Some(out) }
+}
+
+fn decompress_prefix(path: &Path, kind: CompressedKind, cancelled: &AtomicBool) -> Option<Vec<u8>> {
+    match kind {
+        CompressedKind::Xz => spawn_bounded_decompressor("xz", &["-dc"], path, cancelled)
+            .or_else(|| spawn_bounded_decompressor("7z", &["x", "-so"], path, cancelled)),
+        CompressedKind::Gzip => spawn_bounded_decompressor("gzip", &["-dc"], path, cancelled)
+            .or_else(|| spawn_bounded_decompressor("7z", &["x", "-so"], path, cancelled)),
+        CompressedKind::Zstd => spawn_bounded_decompressor("zstd", &["-dc"], path, cancelled)
+            .or_else(|| spawn_bounded_decompressor("7z", &["x", "-so"], path, cancelled)),
+        CompressedKind::Bzip2 => spawn_bounded_decompressor("bzip2", &["-dc"], path, cancelled)
+            .or_else(|| spawn_bounded_decompressor("7z", &["x", "-so"], path, cancelled)),
+        CompressedKind::Zip => spawn_bounded_decompressor("unzip", &["-p"], path, cancelled)
+            .or_else(|| spawn_bounded_decompressor("7z", &["x", "-so"], path, cancelled))
+            .or_else(|| spawn_bounded_decompressor("7za", &["x", "-so"], path, cancelled)),
+        CompressedKind::SevenZip => spawn_bounded_decompressor("7z", &["x", "-so"], path, cancelled)
+            .or_else(|| spawn_bounded_decompressor("7zz", &["x", "-so"], path, cancelled))
+            .or_else(|| spawn_bounded_decompressor("7za", &["x", "-so"], path, cancelled)),
+    }
+}
+
+fn detect_compressed<R: Read + Seek>(
+    reader: &mut R,
+    size: u64,
+    h: &[u8],
+) -> io::Result<Option<CompressedKind>> {
+    if h.starts_with(b"\xfd7zXZ\x00") {
+        return Ok(Some(CompressedKind::Xz));
+    }
+    if h.len() >= 2 && h[0] == 0x1f && h[1] == 0x8b {
+        return Ok(Some(CompressedKind::Gzip));
+    }
+    if h.starts_with(b"\x28\xb5\x2f\xfd") {
+        return Ok(Some(CompressedKind::Zstd));
+    }
+    if h.len() >= 4 && h.starts_with(b"BZh") && (b'1'..=b'9').contains(&h[3]) {
+        return Ok(Some(CompressedKind::Bzip2));
+    }
+    if h.starts_with(b"7z\xbc\xaf\x27\x1c") {
+        return Ok(Some(CompressedKind::SevenZip));
+    }
+    if h.starts_with(b"PK\x03\x04") {
+        // The AFF4 volume URN is stored in the ZIP end-of-central-directory comment.
+        // Do not enumerate or unpack members, nor emit any part of the identifier.
+        let mut tail = [0u8; 1024];
+        let n = size.min(tail.len() as u64) as usize;
+        if n >= 22 {
+            reader.seek(SeekFrom::Start(size - n as u64))?;
+            reader.read_exact(&mut tail[..n])?;
+            let aff4 = tail[..n].windows(29).enumerate().any(|(i, record)| {
+                record.starts_with(b"PK\x05\x06")
+                    && &record[22..] == b"aff4://"
+                    && i + 22 + usize::from(u16::from_le_bytes([record[20], record[21]])) == n
+            });
+            if !aff4 {
+                return Ok(Some(CompressedKind::Zip));
+            }
+        }
+    }
+    Ok(None)
+}
 
 pub fn inspect(path: &Path, cancelled: &AtomicBool) -> io::Result<Value> {
     if !path.symlink_metadata()?.is_file() {
@@ -24,30 +158,37 @@ pub fn inspect(path: &Path, cancelled: &AtomicBool) -> io::Result<Value> {
     file.read_exact(&mut h[..len])?;
     let mut a =
         json!({"format":"raw", "platform":"unknown", "architecture":"unknown", "size_bytes":size});
-    if h.starts_with(b"PAGEDUMP") || h.starts_with(b"PAGEDU64") {
-        crash(&mut file, size, &h[..len], &mut a)?;
-    } else if h.starts_with(b"MDMP") {
-        a["format"] = json!("minidump");
-        a["endianness"] = json!("little");
-        if len >= 32 {
-            minidump(&mut file, size, &h, &mut a)?;
+
+    if let Some(comp) = detect_compressed(&mut file, size, &h[..len])? {
+        a["format"] = json!(comp.as_str());
+        a["compression"] = json!(comp.as_str());
+        if let Some(prefix) = decompress_prefix(path, comp, cancelled) {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            a["decompressed_prefix_bytes"] = json!(prefix.len());
+            let mut inner = json!({"format":"raw", "platform":"unknown", "architecture":"unknown", "size_bytes":prefix.len() as u64});
+            let plen = prefix.len() as u64;
+            let mut cursor = Cursor::new(prefix.as_slice());
+            inspect_format(&mut cursor, plen, &mut inner)?;
+            let inner_fmt = inner["format"].as_str().unwrap_or("raw").to_owned();
+            a["inner_format"] = json!(inner_fmt);
+            if inner_fmt != "raw" {
+                a["format"] = json!(inner_fmt);
+            }
+            if let Some(obj) = inner.as_object() {
+                for (k, v) in obj {
+                    if !matches!(k.as_str(), "format" | "size_bytes") {
+                        a[k] = v.clone();
+                    }
+                }
+            }
         }
-    } else if h.starts_with(b"\x7fELF") {
-        elf(&mut file, size, &h[..len], &mut a)?;
-    } else if is_macho_magic(&h[..len]) {
-        macho(&mut file, size, &h[..len], &mut a)?;
     } else {
-        container(&mut file, size, &h[..len], &mut a)?;
-        if a["format"] == "raw" && size >= 4096 {
-            kuser_shared_data(&mut file, &mut a)?;
-            if a["format"] == "raw" {
-                windows_kernel_raw(&mut file, size, &mut a)?;
-            }
-            if a["format"] == "raw" {
-                unix_kernel_banner_raw(&mut file, size, &mut a)?;
-            }
-        }
+        file.seek(SeekFrom::Start(0))?;
+        inspect_format(&mut file, size, &mut a)?;
     }
+
     a["format_basis"] = json!(if a["format"] == "raw" {
         "fallback"
     } else {
@@ -88,6 +229,38 @@ pub fn inspect(path: &Path, cancelled: &AtomicBool) -> io::Result<Value> {
     Ok(a)
 }
 
+fn inspect_format<R: Read + Seek>(file: &mut R, size: u64, a: &mut Value) -> io::Result<()> {
+    let mut h = [0u8; 64];
+    let len = size.min(64) as usize;
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut h[..len])?;
+    if h[..len].starts_with(b"PAGEDUMP") || h[..len].starts_with(b"PAGEDU64") {
+        crash(file, size, &h[..len], a)?;
+    } else if h[..len].starts_with(b"MDMP") {
+        a["format"] = json!("minidump");
+        a["endianness"] = json!("little");
+        if len >= 32 {
+            minidump(file, size, &h, a)?;
+        }
+    } else if h[..len].starts_with(b"\x7fELF") {
+        elf(file, size, &h[..len], a)?;
+    } else if is_macho_magic(&h[..len]) {
+        macho(file, size, &h[..len], a)?;
+    } else {
+        container(file, size, &h[..len], a)?;
+        if a["format"] == "raw" && size >= 4096 {
+            kuser_shared_data(file, a)?;
+            if a["format"] == "raw" {
+                windows_kernel_raw(file, size, a)?;
+            }
+            if a["format"] == "raw" {
+                unix_kernel_banner_raw(file, size, a)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 // Return only fixed labels, even if the suffix or filename is untrusted.
 fn format_hint(path: &Path) -> Option<&'static str> {
     if path.file_name()?.eq_ignore_ascii_case("vmcore") {
@@ -108,12 +281,18 @@ fn format_hint(path: &Path) -> Option<&'static str> {
             "core" => "elf-core",
             "macho" | "mach-o" => "macho-core",
             "raw" | "mem" | "bin" => "raw",
+            "xz" => "xz",
+            "gz" => "gzip",
+            "zst" => "zstd",
+            "bz2" => "bzip2",
+            "zip" => "zip",
+            "7z" => "7z",
             _ => return None,
         },
     )
 }
 
-fn container(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
+fn container<R: Read + Seek>(file: &mut R, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
     let format = if h.starts_with(b"EMiL") || h.starts_with(b"LiME") {
         let little = h.starts_with(b"EMiL");
         a["endianness"] = json!(if little { "little" } else { "big" });
@@ -128,10 +307,15 @@ fn container(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<
     } else if h.len() >= 4
         && matches!(
             le32(h, 0),
-            0xbed2bed0 | 0xbad1bad1 | 0xbed2bed2 | 0xbed2bed3
+            0xbed2bed0 | 0xbed2bed1 | 0xbad1bad1 | 0xbed2bed2 | 0xbed2bed3
         )
     {
-        "vmware-state"
+        if size >= 12 {
+            parse_vmware_vmss(file, size, h, a)?;
+            "vmware-vmss"
+        } else {
+            "vmware-state"
+        }
     } else if h.starts_with(b"\x7fVirtualBox SavedState V") {
         "virtualbox-state"
     } else if h.starts_with(b"KDUMP   ") || h.starts_with(b"DISKDUMP") {
@@ -190,6 +374,342 @@ fn container(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<
     Ok(())
 }
 
+fn vmware_guest_os_to_platform(guest_os: &str) -> Option<&'static str> {
+    let low = guest_os.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return None;
+    }
+    if low.contains("darwin") || low.contains("macos") || low.contains("osx") {
+        Some("mac")
+    } else if low.contains("win")
+        || low.contains("nt4")
+        || low.contains("vista")
+        || low.starts_with("dos")
+    {
+        Some("windows")
+    } else if low.contains("linux")
+        || low.contains("ubuntu")
+        || low.contains("debian")
+        || low.contains("centos")
+        || low.contains("rhel")
+        || low.contains("fedora")
+        || low.contains("suse")
+        || low.contains("sles")
+        || low.contains("oracle")
+        || low.contains("rocky")
+        || low.contains("alma")
+        || low.contains("arch")
+        || low.contains("kali")
+        || low.contains("alpine")
+        || low.contains("photon")
+        || low.contains("coreos")
+        || low.contains("android")
+    {
+        Some("linux")
+    } else if low.contains("freebsd") {
+        Some("freebsd")
+    } else {
+        None
+    }
+}
+
+fn apply_vmware_guest_os(guest_os: &str, a: &mut Value) {
+    let clean = guest_os.trim();
+    if clean.is_empty() || clean.len() > 64 {
+        return;
+    }
+    a["guest_os"] = json!(clean);
+    if let Some(plat) = vmware_guest_os_to_platform(clean) {
+        a["platform"] = json!(plat);
+    }
+    let low = clean.to_ascii_lowercase();
+    if a["architecture"] == "unknown" {
+        if low.contains("arm64") || low.contains("aarch64") {
+            a["architecture"] = json!("arm64");
+            a["bits"] = json!(64);
+        } else if low.ends_with("-64") || low.contains("x64") || low.contains("amd64") {
+            a["architecture"] = json!("x86_64");
+            a["bits"] = json!(64);
+        }
+    }
+}
+
+fn parse_vmware_vmss<R: Read + Seek>(
+    file: &mut R,
+    size: u64,
+    h: &[u8],
+    a: &mut Value,
+) -> io::Result<()> {
+    if h.len() < 12 {
+        return Ok(());
+    }
+    let magic = le32(h, 0);
+    let version = le32(h, 4);
+    let raw_groups = le32(h, 8);
+    a["endianness"] = json!("little");
+    a["container_version"] = json!(version);
+    a["group_count"] = json!(raw_groups);
+
+    let group_count = (raw_groups as usize).min(256);
+    let entry_size = if matches!(magic, 0xbed2_bed2 | 0xbed2_bed3) || version >= 1 {
+        80usize
+    } else {
+        72usize
+    };
+    let dir_bytes = group_count.saturating_mul(entry_size);
+    if group_count == 0 || 12u64.saturating_add(dir_bytes as u64) > size {
+        return Ok(());
+    }
+    let mut dir = vec![0u8; dir_bytes];
+    file.seek(SeekFrom::Start(12))?;
+    if file.read_exact(&mut dir).is_err() {
+        return Ok(());
+    }
+
+    let mut groups: Vec<(String, u64, u64)> = Vec::new();
+    let mut group_names: Vec<String> = Vec::new();
+    for i in 0..group_count {
+        let rec = &dir[i * entry_size..(i + 1) * entry_size];
+        let name_end = rec[..64].iter().position(|&b| b == 0).unwrap_or(64);
+        let name = String::from_utf8_lossy(&rec[..name_end]).trim().to_owned();
+        let (tags_off, tags_size) = if entry_size == 80 {
+            (le64(rec, 64), le64(rec, 72))
+        } else {
+            (le32(rec, 64) as u64, le32(rec, 68) as u64)
+        };
+        if !name.is_empty() {
+            if group_names.len() < 32 {
+                group_names.push(name.clone());
+            }
+            if tags_off >= 12 && tags_off < size {
+                groups.push((name, tags_off, tags_size));
+            }
+        }
+    }
+    if !group_names.is_empty() {
+        a["vmware_groups"] = json!(group_names);
+    }
+
+    let mut declared_regions: Option<u64> = None;
+    let mut region_size_pages: Vec<u64> = Vec::new();
+    let mut mem_spans: Vec<(u64, u64)> = Vec::new();
+    let mut mem_block_bytes: u64 = 0;
+    let mut vmx_memsize_mb: Option<u64> = None;
+
+    for (_gname, tags_off, tags_size) in &groups {
+        let limit = if *tags_size > 0 {
+            tags_off.saturating_add(*tags_size).min(size)
+        } else {
+            size
+        };
+        let mut pos = *tags_off;
+        for _ in 0..2048 {
+            if pos + 2 > limit {
+                break;
+            }
+            let mut hdr = [0u8; 2];
+            if file.seek(SeekFrom::Start(pos)).is_err() || file.read_exact(&mut hdr).is_err() {
+                break;
+            }
+            let flags = hdr[0];
+            if flags == 0 {
+                break;
+            }
+            let size_type = flags & 0x3f;
+            let idx_count = usize::from((flags >> 6) & 0x03);
+            let name_len = usize::from(hdr[1]);
+            pos += 2;
+            if name_len == 0 || pos + name_len as u64 > limit {
+                break;
+            }
+            let mut nbuf = vec![0u8; name_len];
+            if file.read_exact(&mut nbuf).is_err() {
+                break;
+            }
+            pos += name_len as u64;
+            let idx_bytes = (idx_count * 4) as u64;
+            if pos + idx_bytes > limit {
+                break;
+            }
+            pos += idx_bytes;
+            let tname = String::from_utf8_lossy(&nbuf).into_owned();
+
+            let (data_off, data_len, next_pos) = if size_type == 62 {
+                if pos + 10 > limit {
+                    break;
+                }
+                let mut bh = [0u8; 10];
+                if file.seek(SeekFrom::Start(pos)).is_err() || file.read_exact(&mut bh).is_err() {
+                    break;
+                }
+                let nbytes = le32(&bh, 0) as u64;
+                let pad = u16::from_le_bytes([bh[8], bh[9]]) as u64;
+                let doff = pos.saturating_add(10).saturating_add(pad);
+                let end = doff.saturating_add(nbytes);
+                if end > size {
+                    break;
+                }
+                (doff, nbytes, end)
+            } else if size_type == 63 {
+                if pos + 18 > limit {
+                    break;
+                }
+                let mut bh = [0u8; 18];
+                if file.seek(SeekFrom::Start(pos)).is_err() || file.read_exact(&mut bh).is_err() {
+                    break;
+                }
+                let nbytes = le64(&bh, 0);
+                let pad = u16::from_le_bytes([bh[16], bh[17]]) as u64;
+                let doff = pos.saturating_add(18).saturating_add(pad);
+                let end = doff.saturating_add(nbytes);
+                if end > size {
+                    break;
+                }
+                (doff, nbytes, end)
+            } else {
+                let nbytes = u64::from(size_type);
+                let end = pos.saturating_add(nbytes);
+                if end > limit {
+                    break;
+                }
+                (pos, nbytes, end)
+            };
+
+            let read_uint = |f: &mut R, off: u64, len: u64| -> Option<u64> {
+                if !matches!(len, 4 | 8) {
+                    return None;
+                }
+                let mut b = [0u8; 8];
+                f.seek(SeekFrom::Start(off)).ok()?;
+                f.read_exact(&mut b[..len as usize]).ok()?;
+                Some(if len == 8 {
+                    u64::from_le_bytes(b)
+                } else {
+                    u32::from_le_bytes(b[..4].try_into().unwrap()) as u64
+                })
+            };
+
+            if tname.eq_ignore_ascii_case("regionsCount") {
+                if let Some(v) = read_uint(file, data_off, data_len) {
+                    declared_regions = Some(v);
+                }
+            } else if tname.eq_ignore_ascii_case("regionSize") {
+                if let Some(v) = read_uint(file, data_off, data_len)
+                    && region_size_pages.len() < 256
+                {
+                    region_size_pages.push(v);
+                }
+            } else if tname.eq_ignore_ascii_case("Memory") && data_len > 0 {
+                mem_block_bytes = mem_block_bytes.saturating_add(data_len);
+                if data_len >= 4096 && mem_spans.len() < 64 {
+                    mem_spans.push((data_off, data_len));
+                }
+            } else if tname.eq_ignore_ascii_case("guestOS") && data_len > 0 && data_len <= 128 {
+                let mut val = vec![0u8; data_len as usize];
+                if file.seek(SeekFrom::Start(data_off)).is_ok() && file.read_exact(&mut val).is_ok()
+                {
+                    let s = String::from_utf8_lossy(val.split(|&b| b == 0).next().unwrap_or(&[]));
+                    apply_vmware_guest_os(&s, a);
+                }
+            } else if tname.eq_ignore_ascii_case("numvcpus") {
+                if let Some(v) = read_uint(file, data_off, data_len)
+                    && (1..=1024).contains(&v)
+                {
+                    a["processor_count"] = json!(v);
+                }
+            } else if (tname.eq_ignore_ascii_case("config") || tname.eq_ignore_ascii_case("vmx"))
+                && data_len > 8
+                && data_len <= 256 * 1024
+            {
+                let mut val = vec![0u8; data_len as usize];
+                if file.seek(SeekFrom::Start(data_off)).is_ok() && file.read_exact(&mut val).is_ok()
+                {
+                    let text = String::from_utf8_lossy(&val);
+                    for line in text.lines().take(512) {
+                        if let Some((k, v)) = line.trim().split_once('=') {
+                            let key = k.trim();
+                            let sval = v.trim().trim_matches('"').trim_matches('\'').trim();
+                            if key.eq_ignore_ascii_case("guestos") && a.get("guest_os").is_none() {
+                                apply_vmware_guest_os(sval, a);
+                            } else if key.eq_ignore_ascii_case("memsize")
+                                && let Ok(mb) = sval.parse::<u64>()
+                            {
+                                vmx_memsize_mb = Some(mb);
+                            } else if key.eq_ignore_ascii_case("numvcpus")
+                                && a.get("processor_count").is_none()
+                                && let Ok(cpus) = sval.parse::<u64>()
+                                && (1..=1024).contains(&cpus)
+                            {
+                                a["processor_count"] = json!(cpus);
+                            }
+                        }
+                    }
+                }
+            }
+            pos = next_pos;
+        }
+    }
+
+    let regions = declared_regions.unwrap_or_else(|| {
+        if !region_size_pages.is_empty() {
+            region_size_pages.len() as u64
+        } else {
+            mem_spans.len() as u64
+        }
+    });
+    if regions > 0 {
+        a["memory_regions"] = json!(regions);
+    }
+    let region_bytes: u64 = region_size_pages
+        .iter()
+        .fold(0u64, |acc, &p| acc.saturating_add(p.saturating_mul(PAGE)));
+    let total_mem_bytes = if region_bytes > 0 {
+        region_bytes
+    } else if mem_block_bytes > 0 {
+        mem_block_bytes
+    } else if let Some(mb) = vmx_memsize_mb {
+        mb.saturating_mul(1024 * 1024)
+    } else {
+        0
+    };
+    if total_mem_bytes > 0 {
+        a["memory_bytes"] = json!(total_mem_bytes);
+    }
+
+    // Scan Memory data region(s) for OS/kernel banner (even if guest_os was present, to enrich kernel_banner;
+    // or to infer platform when guest_os is missing).
+    if !mem_spans.is_empty() {
+        let mut budget = COMPRESSED_PROBE_LIMIT as u64;
+        let mut region_buf = Vec::new();
+        for (start, len) in mem_spans {
+            if budget == 0 {
+                break;
+            }
+            let take = len.min(budget).min(size.saturating_sub(start)) as usize;
+            if take < 4096 {
+                continue;
+            }
+            region_buf.resize(take, 0);
+            if file.seek(SeekFrom::Start(start)).is_ok()
+                && file.read_exact(&mut region_buf).is_ok()
+            {
+                let mut cur = Cursor::new(region_buf.as_slice());
+                let saved_fmt = a["format"].clone();
+                let _ = unix_kernel_banner_raw(&mut cur, take as u64, a);
+                if a["platform"] == "unknown" {
+                    let _ = windows_kernel_raw(&mut cur, take as u64, a);
+                    a["format"] = saved_fmt;
+                }
+                if a.get("kernel_banner").is_some() || a["platform"] == "windows" {
+                    break;
+                }
+            }
+            budget = budget.saturating_sub(take as u64);
+        }
+    }
+    Ok(())
+}
+
 fn le32(b: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(b[offset..offset + 4].try_into().unwrap())
 }
@@ -198,7 +718,12 @@ fn le64(b: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(b[offset..offset + 8].try_into().unwrap())
 }
 
-fn parse_lime_ranges(file: &mut File, size: u64, little: bool, a: &mut Value) -> io::Result<()> {
+fn parse_lime_ranges<R: Read + Seek>(
+    file: &mut R,
+    size: u64,
+    little: bool,
+    a: &mut Value,
+) -> io::Result<()> {
     let mut off = 0u64;
     let mut count = 0u64;
     let mut total_bytes = 0u64;
@@ -243,8 +768,45 @@ fn parse_lime_ranges(file: &mut File, size: u64, little: bool, a: &mut Value) ->
     Ok(())
 }
 
-fn unix_kernel_banner_raw(file: &mut File, size: u64, a: &mut Value) -> io::Result<()> {
-    if size < 4096 {
+fn record_kernel_banner(a: &mut Value, platform: &str, banner: &str) {
+    let clean = banner.trim();
+    if clean.is_empty() {
+        return;
+    }
+    a["kernel_banner"] = json!(clean);
+    let isf_os = if platform == "mac" { "mac" } else { "linux" };
+    a["suggested_isf_os"] = json!(isf_os);
+    if let Some(tail) = clean.strip_prefix("Linux version ") {
+        if let Some(kver) = tail.split_whitespace().next()
+            && !kver.is_empty()
+        {
+            a["suggested_isf_kernel"] = json!(kver);
+        }
+    } else if let Some(tail) = clean.strip_prefix("Darwin Kernel Version ") {
+        if let Some(kver) = tail.split(|c: char| c.is_whitespace() || c == ':').next()
+            && !kver.is_empty()
+        {
+            a["suggested_isf_kernel"] = json!(kver);
+        }
+        if let Some(xnu_pos) = clean.find("xnu-") {
+            let xnu = clean[xnu_pos..]
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(';');
+            if !xnu.is_empty() {
+                a["xnu_build"] = json!(xnu);
+            }
+        }
+    }
+}
+
+fn unix_kernel_banner_raw<R: Read + Seek>(
+    file: &mut R,
+    size: u64,
+    a: &mut Value,
+) -> io::Result<()> {
+    if size < 64 {
         return Ok(());
     }
     // Sample first 24 MiB + 32 evenly spaced 4 MiB windows across the dump (up to ~152 MiB sampled)
@@ -306,6 +868,7 @@ fn unix_kernel_banner_raw(file: &mut File, size: u64, a: &mut Value) -> io::Resu
                         && ver_tail.contains('.')
                     {
                         a["platform"] = json!(platform);
+                        record_kernel_banner(a, platform, &banner);
                         if platform == "mac" {
                             if let Some(macos_ver) = darwin_to_macos_version(ver_tail) {
                                 a["system_version"] = json!(format!("{macos_ver} ({banner})"));
@@ -338,7 +901,7 @@ fn unix_kernel_banner_raw(file: &mut File, size: u64, a: &mut Value) -> io::Resu
     Ok(())
 }
 
-fn kuser_shared_data(file: &mut File, a: &mut Value) -> io::Result<()> {
+fn kuser_shared_data<R: Read + Seek>(file: &mut R, a: &mut Value) -> io::Result<()> {
     file.seek(SeekFrom::Start(0))?;
     let mut page = [0u8; 4096];
     file.read_exact(&mut page)?;
@@ -415,7 +978,7 @@ fn kuser_shared_data(file: &mut File, a: &mut Value) -> io::Result<()> {
     Ok(())
 }
 
-fn windows_kernel_raw(file: &mut File, size: u64, a: &mut Value) -> io::Result<()> {
+fn windows_kernel_raw<R: Read + Seek>(file: &mut R, size: u64, a: &mut Value) -> io::Result<()> {
     if size < 4096 {
         return Ok(());
     }
@@ -618,7 +1181,7 @@ fn bugcheck_name(code: u32) -> Option<&'static str> {
     })
 }
 
-fn crash(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
+fn crash<R: Read + Seek>(file: &mut R, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
     let wide = h.starts_with(b"PAGEDU64");
     a["format"] = json!("windows-crash");
     a["platform"] = json!("windows");
@@ -738,52 +1301,129 @@ fn crash(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> 
     Ok(())
 }
 
-fn minidump(file: &mut File, size: u64, h: &[u8; 64], a: &mut Value) -> io::Result<()> {
+fn infer_mdmp_module_platform(path: &str) -> Option<&'static str> {
+    let low = path.to_ascii_lowercase();
+    if low.contains("\\windows\\")
+        || low.contains("\\system32\\")
+        || low.ends_with(".dll")
+        || low.ends_with(".exe")
+        || (low.len() >= 3 && low.as_bytes()[0].is_ascii_alphabetic() && low.as_bytes()[1] == b':')
+    {
+        Some("windows")
+    } else if low.contains("/system/library/")
+        || low.contains(".framework/")
+        || low.ends_with(".dylib")
+        || low.contains("/applications/")
+    {
+        Some("macos")
+    } else if low.starts_with("/lib/")
+        || low.starts_with("/lib64/")
+        || low.starts_with("/usr/lib/")
+        || low.starts_with("/system/lib")
+        || low.contains(".so.")
+        || low.ends_with(".so")
+    {
+        Some("linux")
+    } else {
+        None
+    }
+}
+
+fn read_mdmp_utf16_string<R: Read + Seek>(
+    file: &mut R,
+    size: u64,
+    rva: u64,
+) -> Option<String> {
+    if rva < 32 || rva.saturating_add(4) > size {
+        return None;
+    }
+    file.seek(SeekFrom::Start(rva)).ok()?;
+    let mut lb = [0u8; 4];
+    file.read_exact(&mut lb).ok()?;
+    let blen = le32(&lb, 0) as u64;
+    if blen == 0 || blen > 2048 || blen % 2 != 0 || rva.saturating_add(4 + blen) > size {
+        return None;
+    }
+    let mut raw = vec![0u8; blen as usize];
+    file.read_exact(&mut raw).ok()?;
+    let units: Vec<u16> = raw
+        .chunks_exact(2)
+        .map(|p| u16::from_le_bytes([p[0], p[1]]))
+        .take_while(|&u| u != 0)
+        .collect();
+    Some(String::from_utf16_lossy(&units))
+}
+
+fn minidump<R: Read + Seek>(
+    file: &mut R,
+    size: u64,
+    h: &[u8; 64],
+    a: &mut Value,
+) -> io::Result<()> {
     let count = le32(h, 8) as u64;
     a["stream_count"] = json!(count);
     a["container_version"] = json!(le32(h, 4) & 0xffff);
     a["timestamp_unix"] = json!(le32(h, 20));
     a["full_memory_flag"] = json!(le32(h, 24) & 2 != 0);
     let directory = le32(h, 12) as u64;
-    let valid = directory >= 32 && directory + 12 * count <= size;
+    let valid = directory >= 32 && directory.saturating_add(count.saturating_mul(12)) <= size;
     a["directory_in_bounds"] = json!(valid);
-    if !valid {
+    if directory >= size || size - directory < 12 {
         return Ok(());
     }
+    let max_avail = (size - directory) / 12;
+    let readable = count.min(max_avail).min(256);
+    if !valid && readable > 0 {
+        a["directory_clamped_count"] = json!(readable);
+    }
     file.seek(SeekFrom::Start(directory))?;
-    let mut dirs = Vec::with_capacity(count.min(128) as usize);
-    for _ in 0..count.min(128) {
+    let mut dirs = Vec::with_capacity(readable as usize);
+    for _ in 0..readable {
         let mut entry = [0; 12];
-        file.read_exact(&mut entry)?;
-        dirs.push((le32(&entry, 0), le32(&entry, 4) as u64, le32(&entry, 8) as u64));
+        if file.read_exact(&mut entry).is_err() {
+            break;
+        }
+        dirs.push((
+            le32(&entry, 0),
+            le32(&entry, 4) as u64,
+            le32(&entry, 8) as u64,
+        ));
     }
     let mut has_breakpad_linux = false;
+    let mut inferred_mod_platform: Option<&'static str> = None;
+    let mut mod_platform_ambiguous = false;
     for &(st, length, rva) in &dirs {
         match st {
-            7 if length >= 24 && rva >= 32 && rva + length <= size => {
+            7 if length >= 24 && rva >= 32 && rva.saturating_add(24) <= size => {
                 let mut info = [0; 24];
                 file.seek(SeekFrom::Start(rva))?;
                 file.read_exact(&mut info)?;
-                a["architecture"] = json!(match u16::from_le_bytes([info[0], info[1]]) {
+                let arch_raw = u16::from_le_bytes([info[0], info[1]]);
+                let plat_raw = le32(&info, 20);
+                let arch = match arch_raw {
                     0 => "x86",
                     5 => "arm",
                     6 => "ia64",
                     9 => "x86_64",
                     12 | 0x8003 => "arm64",
                     _ => "unknown",
-                });
-                a["processor_count"] = json!(info[6]);
-                a["version_major"] = json!(le32(&info, 8));
-                a["version_minor"] = json!(le32(&info, 12));
-                a["build_number"] = json!(le32(&info, 16));
-                a["platform"] = json!(match le32(&info, 20) {
+                };
+                let plat = match plat_raw {
                     1..=3 => "windows",
                     0x8101 => "macos",
                     0x8102 => "ios",
                     0x8201 => "linux",
                     0x8203 => "android",
                     _ => "unknown",
-                });
+                };
+                if valid || arch != "unknown" || plat != "unknown" {
+                    a["architecture"] = json!(arch);
+                    a["processor_count"] = json!(info[6]);
+                    a["version_major"] = json!(le32(&info, 8));
+                    a["version_minor"] = json!(le32(&info, 12));
+                    a["build_number"] = json!(le32(&info, 16));
+                    a["platform"] = json!(plat);
+                }
             }
             3 if length >= 4 && rva >= 32 && rva + 4 <= size => {
                 let mut c = [0u8; 4];
@@ -795,7 +1435,40 @@ fn minidump(file: &mut File, size: u64, h: &[u8; 64], a: &mut Value) -> io::Resu
                 let mut c = [0u8; 4];
                 file.seek(SeekFrom::Start(rva))?;
                 file.read_exact(&mut c)?;
-                a["module_count"] = json!(le32(&c, 0));
+                let mcount = le32(&c, 0) as u64;
+                a["module_count"] = json!(mcount);
+                let avail_mods = size.saturating_sub(rva + 4) / 108;
+                let scan_mods = mcount.min(avail_mods).min(32);
+                for mi in 0..scan_mods {
+                    let moff = rva + 4 + mi * 108;
+                    let mut nrva_b = [0u8; 4];
+                    if file.seek(SeekFrom::Start(moff + 20)).is_ok()
+                        && file.read_exact(&mut nrva_b).is_ok()
+                    {
+                        let nrva = le32(&nrva_b, 0) as u64;
+                        if let Some(mpath) = read_mdmp_utf16_string(file, size, nrva)
+                            && let Some(p) = infer_mdmp_module_platform(&mpath)
+                        {
+                            match inferred_mod_platform {
+                                None => inferred_mod_platform = Some(p),
+                                Some(prev) if prev != p => mod_platform_ambiguous = true,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            15 if length >= 16 && rva >= 32 && rva + 16 <= size => {
+                let mut misc = [0u8; 16];
+                file.seek(SeekFrom::Start(rva))?;
+                file.read_exact(&mut misc)?;
+                let flags = le32(&misc, 4);
+                if flags & 1 != 0 {
+                    a["pid"] = json!(le32(&misc, 8));
+                }
+                if flags & 2 != 0 {
+                    a["process_create_time_unix"] = json!(le32(&misc, 12));
+                }
             }
             6 if length >= 48 && rva >= 32 && rva + 48 <= size => {
                 let mut ex = [0u8; 48];
@@ -805,16 +1478,39 @@ fn minidump(file: &mut File, size: u64, h: &[u8; 64], a: &mut Value) -> io::Resu
                 a["exception_code"] = json!(format!("{code:#x}"));
                 a["exception_thread_id"] = json!(le32(&ex, 0));
             }
-            0x4767_0005 if length > 0 && length <= 4096 && rva >= 32 && rva + length <= size => {
+            0x4767_0004 if length > 0 && rva >= 32 && rva < size => {
                 has_breakpad_linux = true;
-                let mut raw = vec![0u8; length as usize];
+                let n = length.min(size - rva).min(16384) as usize;
+                let mut raw = vec![0u8; n];
                 file.seek(SeekFrom::Start(rva))?;
-                file.read_exact(&mut raw)?;
-                let text = String::from_utf8_lossy(&raw);
-                for line in text.lines() {
-                    if let Some(desc) = line.strip_prefix("DISTRIB_DESCRIPTION=") {
-                        a["system_version"] = json!(desc.trim().trim_matches('"'));
-                        break;
+                if file.read_exact(&mut raw).is_ok() {
+                    let text = String::from_utf8_lossy(&raw);
+                    for line in text.lines() {
+                        if let Some(v) = line.strip_prefix("Name:") {
+                            let t = v.trim();
+                            if !t.is_empty() {
+                                a["process_name"] = json!(t);
+                            }
+                        } else if let Some(v) = line.strip_prefix("Pid:")
+                            && let Ok(p) = v.trim().parse::<u32>()
+                        {
+                            a["pid"] = json!(p);
+                        }
+                    }
+                }
+            }
+            0x4767_0005 if length > 0 && rva >= 32 && rva < size => {
+                has_breakpad_linux = true;
+                let n = length.min(size - rva).min(4096) as usize;
+                let mut raw = vec![0u8; n];
+                file.seek(SeekFrom::Start(rva))?;
+                if file.read_exact(&mut raw).is_ok() {
+                    let text = String::from_utf8_lossy(&raw);
+                    for line in text.lines() {
+                        if let Some(desc) = line.strip_prefix("DISTRIB_DESCRIPTION=") {
+                            a["system_version"] = json!(desc.trim().trim_matches('"'));
+                            break;
+                        }
                     }
                 }
             }
@@ -829,6 +1525,11 @@ fn minidump(file: &mut File, size: u64, h: &[u8; 64], a: &mut Value) -> io::Resu
         if a["platform"] == "unknown" {
             a["platform"] = json!("linux");
         }
+    } else if a["platform"] == "unknown"
+        && !mod_platform_ambiguous
+        && let Some(p) = inferred_mod_platform
+    {
+        a["platform"] = json!(p);
     }
     Ok(())
 }
@@ -885,7 +1586,7 @@ fn is_macho_magic(h: &[u8]) -> bool {
     )
 }
 
-fn macho(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
+fn macho<R: Read + Seek>(file: &mut R, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
     let raw_magic = u32::from_le_bytes(h[0..4].try_into().unwrap());
     let (is_64, little) = match raw_magic {
         0xfeed_facf => (true, true),
@@ -974,6 +1675,7 @@ fn macho(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> 
                             .trim()
                             .to_owned();
                         if let Some(tail) = s.strip_prefix("Darwin Kernel Version ") {
+                            record_kernel_banner(a, "mac", &s);
                             if let Some(mv) = darwin_to_macos_version(tail) {
                                 a["system_version"] = json!(format!("{mv} ({s})"));
                             } else {
@@ -1019,7 +1721,7 @@ fn macho(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> 
     Ok(())
 }
 
-fn elf(file: &mut File, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
+fn elf<R: Read + Seek>(file: &mut R, size: u64, h: &[u8], a: &mut Value) -> io::Result<()> {
     a["format"] = json!("elf");
     if h.len() < 20 || !matches!(h[4], 1 | 2) || !matches!(h[5], 1 | 2) {
         return Ok(());
@@ -1266,5 +1968,134 @@ mod tests {
                 .unwrap_or("")
                 .starts_with("macOS 15.2 Sequoia (Darwin Kernel Version 24.2.0")
         );
+        assert_eq!(info["suggested_isf_os"], "mac");
+        assert_eq!(info["suggested_isf_kernel"], "24.2.0");
+        assert_eq!(info["xnu_build"], "xnu-11215.61.5~2/RELEASE_ARM64_T6000");
+        assert!(
+            info["kernel_banner"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("Darwin Kernel Version 24.2.0")
+        );
+    }
+
+    #[test]
+    fn parses_vmware_vmss_groups_tags_and_regions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guest.vmss");
+        let mut out = Vec::new();
+        out.extend_from_slice(&0xbed2_bed2u32.to_le_bytes()); // magic
+        out.extend_from_slice(&1u32.to_le_bytes()); // version
+        out.extend_from_slice(&2u32.to_le_bytes()); // 2 groups
+
+        let checkpoint_off = 12u64 + 2 * 80;
+        // Build checkpoint tags: guestOS="ubuntu-64\0", numvcpus=4
+        let mut cp_tags = Vec::new();
+        let gos = b"ubuntu-64\0";
+        cp_tags.push(gos.len() as u8);
+        cp_tags.push(7);
+        cp_tags.extend_from_slice(b"guestOS");
+        cp_tags.extend_from_slice(gos);
+        cp_tags.push(4);
+        cp_tags.push(8);
+        cp_tags.extend_from_slice(b"numvcpus");
+        cp_tags.extend_from_slice(&4u32.to_le_bytes());
+        cp_tags.push(0);
+
+        let mem_off = checkpoint_off + cp_tags.len() as u64;
+        // Build memory tags: regionsCount=1, regionSize[0]=256 (1 MiB), Memory block containing Linux banner
+        let mut mem_tags = Vec::new();
+        mem_tags.push(4);
+        mem_tags.push(12);
+        mem_tags.extend_from_slice(b"regionsCount");
+        mem_tags.extend_from_slice(&1u32.to_le_bytes());
+        mem_tags.push((1 << 6) | 4); // 1 index, size=4
+        mem_tags.push(10);
+        mem_tags.extend_from_slice(b"regionSize");
+        mem_tags.extend_from_slice(&0u32.to_le_bytes()); // index 0
+        mem_tags.extend_from_slice(&256u32.to_le_bytes()); // 256 pages = 1 MiB
+        let mut ram = vec![0u8; 8192];
+        let banner = b"Linux version 6.8.0-49-generic (buildd@lcy02-amd64-042) (x86_64-linux-gnu-gcc)\0";
+        ram[128..128 + banner.len()].copy_from_slice(banner);
+        mem_tags.push(62); // 32-bit block tag
+        mem_tags.push(6);
+        mem_tags.extend_from_slice(b"Memory");
+        mem_tags.extend_from_slice(&(ram.len() as u32).to_le_bytes());
+        mem_tags.extend_from_slice(&(ram.len() as u32).to_le_bytes());
+        mem_tags.extend_from_slice(&0u16.to_le_bytes());
+        mem_tags.extend_from_slice(&ram);
+        mem_tags.push(0);
+
+        let write_group = |buf: &mut Vec<u8>, name: &str, off: u64, sz: u64| {
+            let mut g = [0u8; 64];
+            g[..name.len()].copy_from_slice(name.as_bytes());
+            buf.extend_from_slice(&g);
+            buf.extend_from_slice(&off.to_le_bytes());
+            buf.extend_from_slice(&sz.to_le_bytes());
+        };
+        write_group(&mut out, "checkpoint", checkpoint_off, cp_tags.len() as u64);
+        write_group(&mut out, "memory", mem_off, mem_tags.len() as u64);
+        out.extend_from_slice(&cp_tags);
+        out.extend_from_slice(&mem_tags);
+
+        std::fs::write(&path, &out).unwrap();
+        let info = inspect(&path, &AtomicBool::new(false)).unwrap();
+        assert_eq!(info["format"], "vmware-vmss");
+        assert_eq!(info["guest_os"], "ubuntu-64");
+        assert_eq!(info["platform"], "linux");
+        assert_eq!(info["architecture"], "x86_64");
+        assert_eq!(info["processor_count"], 4);
+        assert_eq!(info["memory_regions"], 1);
+        assert_eq!(info["memory_bytes"], 256 * 4096);
+        assert_eq!(info["suggested_isf_os"], "linux");
+        assert_eq!(info["suggested_isf_kernel"], "6.8.0-49-generic");
+    }
+
+    #[test]
+    fn tolerant_minidump_parses_clamped_directory_and_partial_sysinfo() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("truncated.dmp");
+        let mut h = vec![0u8; 88];
+        h[0..4].copy_from_slice(b"MDMP");
+        h[8..12].copy_from_slice(&99u32.to_le_bytes()); // out-of-bounds count
+        h[12..16].copy_from_slice(&32u32.to_le_bytes()); // dir = 32
+        h[32..36].copy_from_slice(&7u32.to_le_bytes()); // SystemInfoStream
+        h[36..40].copy_from_slice(&56u32.to_le_bytes()); // truncated length
+        h[40..44].copy_from_slice(&44u32.to_le_bytes()); // rva = 44
+        h[44..46].copy_from_slice(&9u16.to_le_bytes()); // x86_64
+        h[44 + 20..44 + 24].copy_from_slice(&2u32.to_le_bytes()); // Windows
+        std::fs::write(&path, &h).unwrap();
+
+        let info = inspect(&path, &AtomicBool::new(false)).unwrap();
+        assert_eq!(info["format"], "minidump");
+        assert_eq!(info["directory_in_bounds"], false);
+        assert_eq!(info["platform"], "windows");
+        assert_eq!(info["architecture"], "x86_64");
+    }
+
+    #[test]
+    fn inspects_compressed_xz_and_gzip_memory_dumps() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut raw = vec![0u8; 8192];
+        let banner = b"Linux version 6.11.4-arch1-1 (linux@archlinux) #1 SMP PREEMPT_DYNAMIC x86_64\0";
+        raw[256..256 + banner.len()].copy_from_slice(banner);
+        let raw_path = dir.path().join("mem.raw");
+        std::fs::write(&raw_path, &raw).unwrap();
+
+        if let Ok(out) = Command::new("xz")
+            .args(["-c"])
+            .arg(&raw_path)
+            .output()
+            && out.status.success()
+        {
+            let xz_path = dir.path().join("mem.raw.xz");
+            std::fs::write(&xz_path, &out.stdout).unwrap();
+            let info = inspect(&xz_path, &AtomicBool::new(false)).unwrap();
+            assert_eq!(info["compression"], "xz");
+            assert_eq!(info["platform"], "linux");
+            assert_eq!(info["architecture"], "x86_64");
+            assert_eq!(info["suggested_isf_os"], "linux");
+            assert_eq!(info["suggested_isf_kernel"], "6.11.4-arch1-1");
+        }
     }
 }

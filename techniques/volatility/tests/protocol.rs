@@ -356,6 +356,112 @@ esac
     assert!(
         frames
             .iter()
-            .any(|f| f["artifact"]["timestamp"] == "2024-01-01T00:00:00.000000Z")
+            .any(|f| f["artifact"]["attributes"]["timestamp"] == "2024-01-01T00:00:00.000000Z"
+                || f["artifact"]["timestamp"] == "2024-01-01T00:00:00.000000Z")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn auto_discovers_local_isf_cache_and_passes_symbol_dirs_or_warns_with_banner() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dump = dir.path().join("ubuntu.raw");
+    let mut img = vec![0u8; 4096];
+    let banner = b"Linux version 6.8.0-49-generic (buildd@lcy02-amd64-042) (x86_64-linux-gnu-gcc-13)\0";
+    img[128..128 + banner.len()].copy_from_slice(banner);
+    std::fs::write(&dump, &img).unwrap();
+
+    // Case 1: Matching ISF exists in XDG_CACHE_HOME/volatility3/symbols/linux/
+    let cache_root = dir.path().join("xdg_cache");
+    let linux_syms = cache_root.join("volatility3").join("symbols").join("linux");
+    std::fs::create_dir_all(&linux_syms).unwrap();
+    let isf_file = linux_syms.join("Ubuntu_6.8.0-49-generic_amd64.json.xz");
+    std::fs::write(&isf_file, b"stub-isf").unwrap();
+
+    let tool = dir.path().join("vol_isf_check");
+    let script = r#"#!/bin/sh
+if [ "$1" = -h ]; then
+ echo 'Volatility 3 Framework 2.29.0'
+ echo '--offline --cache-path --renderer --file --symbol-dirs jsonl linux.pslist.PsList'
+ exit 0
+fi
+found_sd=0
+for arg in "$@"; do
+  if [ "$arg" = "--symbol-dirs" ]; then found_sd=1; fi
+done
+if [ "$found_sd" = 1 ]; then
+  echo '{"PID":1,"COMM":"systemd"}'
+  exit 0
+fi
+echo 'Unsatisfied requirement plugins.PsList.kernel.symbol_table_name: missing'
+exit 1
+"#;
+    std::fs::write(&tool, script).unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let run_case = |xdg: &std::path::Path| -> Vec<Value> {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-volatility"))
+            .env("XDG_CACHE_HOME", xdg)
+            .env("HOME", dir.path().join("empty_home"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut writer = child.stdin.take().unwrap();
+        writeln!(
+            writer,
+            "{}",
+            json!({
+                "type":"start",
+                "protocol":"martyrdom.plugin/v1",
+                "run_id":"isf-test",
+                "config":{"backend":"external","volatilityPath":tool,"plugins":["linux.pslist.PsList"]}
+            })
+        )
+        .unwrap();
+        writeln!(
+            writer,
+            "{}",
+            json!({
+                "type":"input",
+                "input_id":"mem",
+                "staged_path":dump,
+                "metadata":{"source_kind":"memory-dump"}
+            })
+        )
+        .unwrap();
+        drop(writer);
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect()
+    };
+
+    // With matching ISF in local cache: --symbol-dirs is passed automatically and plugin succeeds!
+    let frames_ok = run_case(&cache_root);
+    assert!(
+        frames_ok
+            .iter()
+            .any(|f| f["artifact"]["attributes"]["process_name"] == "systemd"),
+        "expected systemd artifact when matching ISF was auto-discovered: {frames_ok:?}"
+    );
+
+    // Case 2: Empty cache -> Volatility fails with SymbolsUnavailable, warning MUST include exact kernel banner!
+    let empty_cache = dir.path().join("empty_xdg_cache");
+    std::fs::create_dir_all(&empty_cache).unwrap();
+    let frames_miss = run_case(&empty_cache);
+    let warn = frames_miss
+        .iter()
+        .find(|f| f["type"] == "warning" && f["code"] == "VOLATILITY_SYMBOLS_UNAVAILABLE")
+        .expect("expected VOLATILITY_SYMBOLS_UNAVAILABLE warning");
+    let msg = warn["message"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("Linux version 6.8.0-49-generic"),
+        "expected exact kernel banner in warning, got: {msg}"
     );
 }

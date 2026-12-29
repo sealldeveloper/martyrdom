@@ -376,9 +376,8 @@ fn classify_extension(extension: &str) -> Option<(&'static str, bool)> {
         "refs" => Some(("ReFS image", false)),
         "cpio" => Some(("CPIO initramfs image", false)),
         "squashfs" | "sqsh" | "sfs" => Some(("SquashFS image", false)),
-        "bin" | "trx" | "chk" | "ubi" | "fw" | "rom" | "jffs2" | "cramfs" | "romfs" => {
-            Some(("Firmware image", false))
-        }
+        "bin" | "trx" | "chk" | "ubi" | "fw" | "rom" | "fd" | "itb" | "jffs2" | "cramfs"
+        | "romfs" => Some(("Firmware image", false)),
         "iso" => Some(("ISO image", false)),
         "dmg" => Some(("Apple DMG image", false)),
         "vhdx" => Some(("Hyper-V virtual disk (VHDX)", false)),
@@ -477,16 +476,27 @@ fn validate_container_compatibility(
                     ));
                 }
                 let version = u32::from_le_bytes(prefix[4..8].try_into().unwrap());
+                let flags = u32::from_le_bytes(prefix[8..12].try_into().unwrap());
                 let sectors = u64::from_le_bytes(prefix[12..20].try_into().unwrap());
                 let grain_size = u64::from_le_bytes(prefix[20..28].try_into().unwrap());
                 let compression = u16::from_le_bytes(prefix[77..79].try_into().unwrap());
                 if version == 0
                     || version > 3
                     || compression > 1
-                    || grain_size == 0
                     || sectors == 0
                     || sectors > 512 * 1024 * 1024 * 1024 / 512
                 {
+                    return Err(AppError::BadRequest(
+                        "unsupported or oversized sparse VMDK dialect".into(),
+                    ));
+                }
+                // Stream-optimized VMDK headers whose grainSize is deferred (0)
+                // rely on a verified derived RAW representation rather than
+                // direct grain-table lookup.
+                if grain_size == 0 {
+                    if version == 3 && (flags & 0x30000) == 0x30000 && compression == 1 {
+                        return Ok(None);
+                    }
                     return Err(AppError::BadRequest(
                         "unsupported or oversized sparse VMDK dialect".into(),
                     ));

@@ -162,6 +162,29 @@ pub(crate) fn add_sqlite_safari_timestamp(
     )
 }
 
+pub(crate) fn add_sqlite_unix_timestamp(
+    attributes: &mut Map<String, Value>,
+    semantic: &str,
+    value: Option<&SqlValue>,
+    source_field: &str,
+    legacy_raw_key: Option<&str>,
+) -> Option<String> {
+    let value = value?;
+    let raw = sql_raw(value)?;
+    let numeric = raw.parse::<f64>().ok()?;
+    if !numeric.is_finite() || numeric <= 0.0 {
+        return None;
+    }
+    add_timestamp(
+        attributes,
+        semantic,
+        raw,
+        source_field,
+        Encoding::UnixSeconds,
+        legacy_raw_key,
+    )
+}
+
 pub(crate) fn sql_raw(value: &SqlValue) -> Option<String> {
     match value {
         SqlValue::Integer(value) => Some(value.to_string()),

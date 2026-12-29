@@ -9,6 +9,7 @@ pub(crate) enum Encoding {
     WebkitMicroseconds,
     WebkitSeconds,
     UnixSeconds,
+    UnixMilliseconds,
     UnixDecimalSeconds,
     Unknown,
 }
@@ -17,7 +18,7 @@ impl Encoding {
     fn epoch(self) -> &'static str {
         match self {
             Self::WebkitMicroseconds | Self::WebkitSeconds => "webkit-1601",
-            Self::UnixSeconds | Self::UnixDecimalSeconds => "unix",
+            Self::UnixSeconds | Self::UnixMilliseconds | Self::UnixDecimalSeconds => "unix",
             Self::Unknown => "unknown",
         }
     }
@@ -25,6 +26,7 @@ impl Encoding {
     fn unit(self) -> &'static str {
         match self {
             Self::WebkitMicroseconds => "microseconds",
+            Self::UnixMilliseconds => "milliseconds",
             Self::WebkitSeconds | Self::UnixSeconds => "seconds",
             Self::UnixDecimalSeconds => "decimal-seconds",
             Self::Unknown => "unknown",
@@ -34,6 +36,7 @@ impl Encoding {
     fn precision(self, raw: &str) -> &'static str {
         match self {
             Self::WebkitMicroseconds => "microsecond",
+            Self::UnixMilliseconds => "millisecond",
             Self::WebkitSeconds | Self::UnixSeconds => "second",
             Self::UnixDecimalSeconds if raw.contains('.') => "subsecond",
             Self::UnixDecimalSeconds => "second",
@@ -46,6 +49,7 @@ impl Encoding {
             Self::WebkitMicroseconds => normalize_integer(raw, WINDOWS_TO_UNIX_MICROS, 1_000_000),
             Self::WebkitSeconds => normalize_integer(raw, WINDOWS_TO_UNIX_SECONDS, 1),
             Self::UnixSeconds => normalize_integer(raw, 0, 1),
+            Self::UnixMilliseconds => normalize_integer(raw, 0, 1_000),
             Self::UnixDecimalSeconds => normalize_decimal_seconds(raw),
             Self::Unknown => None,
         }
@@ -165,6 +169,7 @@ fn normalize_integer(raw: &str, epoch_offset: i64, units_per_second: i64) -> Opt
     let remainder = shifted.rem_euclid(units_per_second);
     let nanos = match units_per_second {
         1 => 0,
+        1_000 => u32::try_from(remainder).ok()?.checked_mul(1_000_000)?,
         1_000_000 => u32::try_from(remainder).ok()?.checked_mul(1_000)?,
         _ => return None,
     };

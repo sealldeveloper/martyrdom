@@ -151,6 +151,13 @@ pub(crate) enum DiskImageBackend {
     Vhdx(crate::virtual_disk::VhdxImage),
     Vdi(crate::virtual_disk::VdiImage),
     Qcow2(crate::virtual_disk::Qcow2Image),
+    Memory(Arc<[u8]>),
+}
+
+impl DiskImageBackend {
+    pub(crate) fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self::Memory(Arc::from(bytes))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -826,6 +833,7 @@ impl DiskImageBackend {
             DiskImageBackend::Vhdx(vhdx) => vhdx.len(),
             DiskImageBackend::Vdi(vdi) => vdi.len(),
             DiskImageBackend::Qcow2(qcow2) => qcow2.len(),
+            DiskImageBackend::Memory(mem) => mem.len() as u64,
         }
     }
 
@@ -849,6 +857,19 @@ impl DiskImageBackend {
             DiskImageBackend::Vhdx(vhdx) => vhdx.read_exact(offset, buf),
             DiskImageBackend::Vdi(vdi) => vdi.read_exact(offset, buf),
             DiskImageBackend::Qcow2(qcow2) => qcow2.read_exact(offset, buf),
+            DiskImageBackend::Memory(mem) => {
+                let start = usize::try_from(offset).map_err(|_| {
+                    io::Error::new(io::ErrorKind::UnexpectedEof, "memory backend offset overflow")
+                })?;
+                let end = start.checked_add(buf.len()).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::UnexpectedEof, "memory backend length overflow")
+                })?;
+                let slice = mem.get(start..end).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::UnexpectedEof, "memory backend EOF")
+                })?;
+                buf.copy_from_slice(slice);
+                Ok(())
+            }
         }
     }
 }

@@ -301,18 +301,28 @@ fn profile_location(source: &str) -> Result<(String, String, String), PluginErro
     } else if lower.contains("/google/chrome/")
         || lower.contains("/google-chrome/")
         || lower.contains("/chrome/user data/")
+        || lower.contains("/com.android.chrome/")
+        || lower.contains("/com.google.chrome/")
     {
         "Google Chrome"
     } else if lower.contains("/microsoft/edge/")
         || lower.contains("/edge/user data/")
         || lower.contains("/microsoft edge/")
         || lower.contains("/microsoft-edge/")
+        || lower.contains("/com.microsoft.emmx/")
     {
         "Microsoft Edge"
-    } else if lower.contains("/bravesoftware/brave-browser/") || lower.contains("/brave-browser/") {
+    } else if lower.contains("/bravesoftware/brave-browser/")
+        || lower.contains("/brave-browser/")
+        || lower.contains("/com.brave.browser/")
+    {
         "Brave"
     } else if lower.contains("/vivaldi/") {
         "Vivaldi"
+    } else if lower.contains("/appdata/local/epic privacy browser/user data/")
+        || lower.contains("/library/application support/hiddenreflex/epic/")
+    {
+        "Epic Privacy Browser"
     } else if lower.contains("/appdata/roaming/opera software/opera gx stable/")
         || lower.contains("/library/application support/com.operasoftware.operagx/")
     {
@@ -320,6 +330,7 @@ fn profile_location(source: &str) -> Result<(String, String, String), PluginErro
     } else if lower.contains("/appdata/roaming/opera software/opera stable/")
         || lower.contains("/library/application support/com.operasoftware.opera/")
         || lower.contains("/.config/opera/")
+        || lower.contains("/com.opera.browser/")
     {
         "Opera"
     } else if lower.contains("/library/application support/arc/user data/")

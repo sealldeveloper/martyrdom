@@ -213,7 +213,8 @@ pub fn browser_context(
             "chromium" if lower.contains("/library/application support/arc/user data/")
                 || lower.contains("/appdata/local/packages/thebrowsercompany.arc_ttt1ap7aakyb4/localcache/local/arc/user data/") => "Arc".into(),
             "chromium" if yandex_profile_path(&source_path) => "Yandex Browser".into(),
-            "chromium" if lower.contains("/com.android.chrome/") => "Google Chrome".into(),
+            "chromium" if lower.contains("/com.android.chrome/")
+                || lower.contains("/com.google.chrome/") => "Google Chrome".into(),
             "chromium" if lower.contains("chromium") => "Chromium".into(),
             _ => fallback_browser.into(),
         });
@@ -588,6 +589,28 @@ pub fn chromium_time_to_utc(value: u64) -> Option<String> {
         .map(|value| value.to_rfc3339_opts(SecondsFormat::Micros, true))
 }
 
+pub fn filetime_to_utc(value: u64) -> Option<String> {
+    const FILETIME_EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+    let since_unix_100ns = value.checked_sub(FILETIME_EPOCH_DIFF_100NS)?;
+    let micros = since_unix_100ns / 10;
+    let seconds = i64::try_from(micros / 1_000_000).ok()?;
+    let remainder_micros = (micros % 1_000_000) as u32;
+    DateTime::<Utc>::from_timestamp(seconds, remainder_micros * 1_000)
+        .filter(|value| (1990..=2200).contains(&value.year()))
+        .map(|value| value.to_rfc3339_opts(SecondsFormat::Micros, true))
+}
+
+pub fn unix_millis_to_utc(value: i64) -> Option<String> {
+    if value <= 0 {
+        return None;
+    }
+    let seconds = value.div_euclid(1_000);
+    let millis = value.rem_euclid(1_000) as u32;
+    DateTime::<Utc>::from_timestamp(seconds, millis * 1_000_000)
+        .filter(|value| (1990..=2200).contains(&value.year()))
+        .map(|value| value.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
 pub fn add_sqlite_timestamp(
     attributes: &mut Map<String, Value>,
     semantic: &str,
@@ -715,7 +738,7 @@ fn text_time_precision(value: &str) -> &'static str {
     }
 }
 
-fn parse_http_date(value: &str) -> Option<String> {
+pub fn parse_http_date(value: &str) -> Option<String> {
     DateTime::parse_from_rfc2822(value).ok().map(|value| {
         value
             .with_timezone(&Utc)

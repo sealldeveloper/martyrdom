@@ -135,6 +135,90 @@ fn extract_network(raw: &str, lower: &str) -> Option<(&'static str, String)> {
             }
         }
     }
+    // Extract IPv4:port endpoints (e.g. `192.168.1.50:4444`, `10.0.0.5:22`)
+    if let Some(ep) = extract_ipv4_port(raw) {
+        return Some(("IPv4", ep));
+    }
+    // Extract bracketed IPv6:port (`[2001:db8::1]:8443`) or standalone IPv6 addresses
+    if let Some(ep) = extract_ipv6_endpoint(raw) {
+        return Some(("IPv6", ep));
+    }
+    None
+}
+
+fn extract_ipv4_port(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'.') {
+            let start = i;
+            let mut end = i;
+            while end < bytes.len() && (bytes[end].is_ascii_digit() || matches!(bytes[end], b'.' | b':')) {
+                end += 1;
+            }
+            let cand = &raw[start..end];
+            if let Some((ip_s, port_s)) = cand.split_once(':')
+                && !port_s.is_empty()
+                && port_s.len() <= 5
+                && let Ok(port) = port_s.parse::<u16>()
+                && port > 0
+                && let Ok(ip) = ip_s.parse::<std::net::Ipv4Addr>()
+                && !ip.is_unspecified()
+                && !ip.is_broadcast()
+                && ip.octets()[0] != 0
+            {
+                return Some(format!("{ip}:{port}"));
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn extract_ipv6_endpoint(raw: &str) -> Option<String> {
+    // 1. Bracketed `[ipv6]:port`
+    if let Some(l) = raw.find('[')
+        && let Some(rel_r) = raw[l + 1..].find(']')
+    {
+        let r = l + 1 + rel_r;
+        let inner = &raw[l + 1..r];
+        if inner.contains(':')
+            && let Ok(ip) = inner.parse::<std::net::Ipv6Addr>()
+            && !ip.is_unspecified()
+        {
+            if let Some(after) = raw.get(r + 1..).and_then(|s| s.strip_prefix(':')) {
+                let pend = after
+                    .find(|c: char| !c.is_ascii_digit())
+                    .unwrap_or(after.len());
+                if pend > 0
+                    && let Ok(port) = after[..pend].parse::<u16>()
+                    && port > 0
+                {
+                    return Some(format!("[{ip}]:{port}"));
+                }
+            }
+            if !ip.is_loopback() {
+                return Some(ip.to_string());
+            }
+        }
+    }
+    // 2. Bare IPv6 token with >= 2 colons and at least 3 hex groups (avoids MAC/time/OID noise)
+    for token in raw.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | ',' | ';')) {
+        let cleaned = token.trim_matches(|c: char| matches!(c, '[' | ']' | '.'));
+        if cleaned.len() >= 9
+            && cleaned.len() <= 45
+            && cleaned.bytes().filter(|&b| b == b':').count() >= 2
+            && cleaned.bytes().all(|b| b.is_ascii_hexdigit() || b == b':')
+            && let Ok(ip) = cleaned.parse::<std::net::Ipv6Addr>()
+            && !ip.is_unspecified()
+            && !ip.is_loopback()
+            && ip.segments().iter().filter(|&&s| s != 0).count() >= 2
+        {
+            return Some(ip.to_string());
+        }
+    }
     None
 }
 
@@ -255,6 +339,32 @@ fn classify(
     {
         // Zsh EXTENDED_HISTORY format (`: <unix_ts>:<duration>;<command>` — default on macOS & Kali)
         Some("unix-shell-history")
+    } else if trimmed.len() == 11
+        && trimmed.starts_with('#')
+        && matches!(trimmed.as_bytes()[1], b'1' | b'2')
+        && trimmed.as_bytes()[1..].iter().all(u8::is_ascii_digit)
+    {
+        // Bash HISTTIMEFORMAT timestamp marker (`#<10-digit unix_ts>`)
+        Some("unix-shell-history")
+    } else if (trimmed.starts_with("PATH=/")
+        || trimmed.starts_with("HOME=/home/")
+        || trimmed.starts_with("HOME=/Users/")
+        || trimmed.starts_with("HOME=/root")
+        || trimmed.starts_with("SHELL=/bin/")
+        || trimmed.starts_with("SHELL=/usr/bin/")
+        || trimmed.starts_with("SHELL=/opt/")
+        || trimmed.starts_with("PWD=/")
+        || ((trimmed.starts_with("USER=") || trimmed.starts_with("LOGNAME="))
+            && trimmed.len() <= 40
+            && trimmed.split_once('=').is_some_and(|(_, v)| {
+                !v.is_empty()
+                    && v.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            })))
+        && !trimmed.contains("%s")
+        && trimmed.len() <= 220
+    {
+        Some("unix-environ")
     } else if (trimmed.contains("memfd:")
         || (trimmed.starts_with('/') && trimmed.ends_with(" (deleted)")))
         && !trimmed.contains("%s")
@@ -311,6 +421,22 @@ fn classify(
         || lower.starts_with("chmod +x ")
         || lower.starts_with("nc ")
         || lower.starts_with("ncat ")
+        || lower.starts_with("socat ")
+        || lower.starts_with("ssh ")
+        || lower.starts_with("scp ")
+        || lower.starts_with("sftp ")
+        || lower.starts_with("rsync ")
+        || lower.starts_with("iptables ")
+        || lower.starts_with("systemctl ")
+        || lower.starts_with("crontab ")
+        || lower.starts_with("useradd ")
+        || lower.starts_with("usermod ")
+        || lower.starts_with("tcpdump ")
+        || lower.starts_with("nmap ")
+        || lower.starts_with("openssl ")
+        || lower.starts_with("base64 ")
+        || lower.starts_with("git clone ")
+        || lower.starts_with("cat /etc/")
         || lower.starts_with("launchctl ")
         || lower.starts_with("osascript ")
         || lower.starts_with("dscl ")
@@ -1252,6 +1378,24 @@ mod tests {
         assert!(arts.iter().any(|(k, v)| *k == "memory.process_indicator" && v["kind"] == "unix-shell-history"));
         assert!(arts.iter().any(|(k, v)| *k == "memory.process_indicator" && v["kind"] == "linux-fileless-exec"));
         assert!(arts.iter().any(|(k, v)| *k == "memory.process_indicator" && v["kind"] == "linux-dmesg"));
+    }
+
+    #[test]
+    fn extracts_ipv4_ipv6_unix_environ_and_bash_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unix_strings.raw");
+        let mut img = vec![0u8; 0x4000];
+        let extra = b"PATH=/usr/local/bin:/usr/bin:/bin\0HOME=/Users/alice\0USER=alice\0SHELL=/bin/bash\0PWD=/Users/alice/projects\0#1735001234\0ssh -i /tmp/key root@198.51.100.77\0connect 192.168.10.42:4444\0peer [2001:db8::42]:8443\0";
+        img[0x1000..0x1000 + extra.len()].copy_from_slice(extra);
+        std::fs::write(&path, &img).unwrap();
+
+        let arts = scan_strings(&path, &AtomicBool::new(false)).unwrap();
+        assert!(arts.iter().any(|(k, v)| *k == "memory.network" && v["protocol"] == "IPv4" && v["remote_address"] == "192.168.10.42:4444"));
+        assert!(arts.iter().any(|(k, v)| *k == "memory.network" && v["protocol"] == "IPv6" && v["remote_address"] == "[2001:db8::42]:8443"));
+        assert!(arts.iter().any(|(k, v)| *k == "memory.process_indicator" && v["kind"] == "unix-environ" && v["value"] == "HOME=/Users/alice"));
+        assert!(arts.iter().any(|(k, v)| *k == "memory.process_indicator" && v["kind"] == "unix-environ" && v["value"] == "SHELL=/bin/bash"));
+        assert!(arts.iter().any(|(k, v)| *k == "memory.process_indicator" && v["kind"] == "unix-shell-history" && v["value"] == "#1735001234"));
+        assert!(arts.iter().any(|(k, v)| *k == "memory.process_indicator" && v["kind"] == "command-line" && v["value"] == "ssh -i /tmp/key root@198.51.100.77"));
     }
 }
 

@@ -66,4 +66,37 @@ fn exact_browser_fork_paths_are_selected_without_other_packages() {
         let path = format!("{wrong}Cache/{basename}");
         assert!(!staged(crate_name, &path, basename), "{crate_name}: {path}");
     }
+
+    // Snap / Flatpak & Epic / Android parity checks
+    for stem in [
+        "/home/u/snap/chromium/common/chromium/Default/",
+        "/home/u/.var/app/com.google.Chrome/config/google-chrome/Default/",
+        "/home/u/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/Default/",
+        "/home/u/.var/app/org.chromium.Chromium/config/chromium/Default/",
+    ] {
+        assert!(staged("browser-chromium", &format!("{stem}History"), "History"), "{stem}");
+        assert!(staged("browser-state", &format!("{stem}Preferences"), "Preferences"), "{stem}");
+        assert!(staged("browser-extensions", &format!("{stem}Preferences"), "Preferences"), "{stem}");
+        assert!(staged("browser-cache", &format!("{stem}Cache/data_0"), "data_0"), "{stem}");
+        assert!(staged("browser-storage", &format!("{stem}Local Storage/leveldb/000005.ldb"), "000005.ldb"), "{stem}");
+    }
+    for stem in [
+        "C:/Users/u/AppData/Local/Epic Privacy Browser/User Data/Default/",
+        "/Users/u/Library/Application Support/HiddenReflex/Epic/Default/",
+        "/data/data/com.android.chrome/app_chrome/Default/",
+        "/data/data/com.opera.browser/app_opera/",
+        "/data/data/com.brave.browser/app_chrome/Default/",
+        "/data/data/com.microsoft.emmx/app_chrome/Default/",
+    ] {
+        assert!(staged("browser-chromium", &format!("{stem}History"), "History"), "{stem}");
+        assert!(staged("browser-state", &format!("{stem}Preferences"), "Preferences"), "{stem}");
+        assert!(staged("browser-extensions", &format!("{stem}Preferences"), "Preferences"), "{stem}");
+        assert!(staged("browser-storage", &format!("{stem}Local Storage/leveldb/000003.log"), "000003.log"), "{stem}");
+    }
+    for ff in [
+        "/home/u/snap/firefox/common/.mozilla/firefox/abc.default/places.sqlite",
+        "/home/u/.var/app/org.mozilla.firefox/.mozilla/firefox/abc.default/places.sqlite",
+    ] {
+        assert!(staged("browser-firefox", ff, "places.sqlite"), "{ff}");
+    }
 }

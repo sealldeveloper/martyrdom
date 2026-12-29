@@ -48,6 +48,8 @@ pub fn infer(source_path: &str) -> Option<BrowserProfile> {
         ("/.moonchild productions/pale moon/", "Pale Moon"),
         ("/appdata/roaming/mozilla/firefox/profiles/", "Mozilla Firefox"),
         ("/appdata/local/mozilla/firefox/profiles/", "Mozilla Firefox"),
+        ("/snap/firefox/common/.mozilla/firefox/", "Mozilla Firefox"),
+        ("/.var/app/org.mozilla.firefox/.mozilla/firefox/", "Mozilla Firefox"),
         ("/.mozilla/firefox/", "Mozilla Firefox"),
         ("/library/application support/firefox/profiles/", "Mozilla Firefox"),
         ("/appdata/roaming/librewolf/profiles/", "LibreWolf"),

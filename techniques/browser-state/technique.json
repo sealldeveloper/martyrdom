@@ -4,80 +4,659 @@
   "name": "Chromium browser profile state",
   "version": "0.1.0",
   "license": "GPL-3.0-only",
-  "executable": ["martyrdom-browser-state"],
+  "executable": [
+    "martyrdom-browser-state"
+  ],
   "mode": "file",
   "selectors": [
-    { "basename": "Preferences", "pathContains": "/AppData/Local/Google/Chrome/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Preferences", "pathContains": "/AppData/Local/Chromium/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Preferences", "pathContains": "/AppData/Local/Microsoft/Edge/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Preferences", "pathContains": "/Google/Chrome/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Preferences", "pathContains": "/google-chrome/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Preferences", "pathContains": "/chromium/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Preferences", "pathContains": "/Microsoft Edge/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Preferences", "pathContains": "/microsoft-edge/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Preferences", "pathContains": "/BraveSoftware/Brave-Browser/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Preferences", "pathContains": "/Vivaldi/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Preferences", "pathContains": "/Opera Software/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Preferences", "pathContains": "/Library/Application Support/com.operasoftware.OperaGX/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Preferences", "pathContains": "/Library/Application Support/Arc/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Preferences", "pathContains": "/AppData/Local/Yandex/YandexBrowser/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Preferences", "pathContains": "/Library/Application Support/Yandex/YandexBrowser/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Preferences", "pathContains": "/.cache/yandex-browser/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Preferences", "pathContains": "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-
-    { "basename": "Secure Preferences", "pathContains": "/AppData/Local/Google/Chrome/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Secure Preferences", "pathContains": "/AppData/Local/Chromium/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Secure Preferences", "pathContains": "/AppData/Local/Microsoft/Edge/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Secure Preferences", "pathContains": "/Google/Chrome/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Secure Preferences", "pathContains": "/google-chrome/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Secure Preferences", "pathContains": "/chromium/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Secure Preferences", "pathContains": "/Microsoft Edge/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Secure Preferences", "pathContains": "/microsoft-edge/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Secure Preferences", "pathContains": "/BraveSoftware/Brave-Browser/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Secure Preferences", "pathContains": "/Vivaldi/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Secure Preferences", "pathContains": "/Opera Software/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Secure Preferences", "pathContains": "/Library/Application Support/com.operasoftware.OperaGX/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Secure Preferences", "pathContains": "/Library/Application Support/Arc/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Secure Preferences", "pathContains": "/AppData/Local/Yandex/YandexBrowser/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Secure Preferences", "pathContains": "/Library/Application Support/Yandex/YandexBrowser/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Secure Preferences", "pathContains": "/.cache/yandex-browser/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Secure Preferences", "pathContains": "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-
-    { "basename": "Network Persistent State", "pathContains": "/AppData/Local/Google/Chrome/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Network Persistent State", "pathContains": "/AppData/Local/Chromium/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Network Persistent State", "pathContains": "/AppData/Local/Microsoft/Edge/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Network Persistent State", "pathContains": "/Google/Chrome/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Network Persistent State", "pathContains": "/google-chrome/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Network Persistent State", "pathContains": "/chromium/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Network Persistent State", "pathContains": "/Microsoft Edge/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Network Persistent State", "pathContains": "/microsoft-edge/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Network Persistent State", "pathContains": "/BraveSoftware/Brave-Browser/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Network Persistent State", "pathContains": "/Vivaldi/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Network Persistent State", "pathContains": "/Opera Software/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Network Persistent State", "pathContains": "/Library/Application Support/com.operasoftware.OperaGX/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Network Persistent State", "pathContains": "/Library/Application Support/Arc/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Network Persistent State", "pathContains": "/AppData/Local/Yandex/YandexBrowser/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Network Persistent State", "pathContains": "/Library/Application Support/Yandex/YandexBrowser/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Network Persistent State", "pathContains": "/.cache/yandex-browser/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "Network Persistent State", "pathContains": "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-
-    { "basename": "TransportSecurity", "pathContains": "/AppData/Local/Google/Chrome/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "TransportSecurity", "pathContains": "/AppData/Local/Chromium/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "TransportSecurity", "pathContains": "/AppData/Local/Microsoft/Edge/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "TransportSecurity", "pathContains": "/Google/Chrome/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "TransportSecurity", "pathContains": "/google-chrome/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "TransportSecurity", "pathContains": "/chromium/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "TransportSecurity", "pathContains": "/Microsoft Edge/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "TransportSecurity", "pathContains": "/microsoft-edge/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "TransportSecurity", "pathContains": "/BraveSoftware/Brave-Browser/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "TransportSecurity", "pathContains": "/Vivaldi/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "TransportSecurity", "pathContains": "/Opera Software/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "TransportSecurity", "pathContains": "/Library/Application Support/com.operasoftware.OperaGX/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "TransportSecurity", "pathContains": "/Library/Application Support/Arc/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "TransportSecurity", "pathContains": "/AppData/Local/Yandex/YandexBrowser/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "TransportSecurity", "pathContains": "/Library/Application Support/Yandex/YandexBrowser/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "TransportSecurity", "pathContains": "/.cache/yandex-browser/", "caseSensitive": false, "maximumBytes": 134217728 },
-    { "basename": "TransportSecurity", "pathContains": "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/", "caseSensitive": false, "maximumBytes": 134217728 }
+    {
+      "basename": "Preferences",
+      "pathContains": "/AppData/Local/Google/Chrome/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/AppData/Local/Chromium/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/AppData/Local/Microsoft/Edge/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/Google/Chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/google-chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/chromium/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/Microsoft Edge/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/microsoft-edge/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/BraveSoftware/Brave-Browser/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/Vivaldi/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/Opera Software/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/Library/Application Support/com.operasoftware.OperaGX/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/Library/Application Support/Arc/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/AppData/Local/Yandex/YandexBrowser/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/Library/Application Support/Yandex/YandexBrowser/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/.cache/yandex-browser/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/AppData/Local/Google/Chrome/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/AppData/Local/Chromium/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/AppData/Local/Microsoft/Edge/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/Google/Chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/google-chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/chromium/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/Microsoft Edge/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/microsoft-edge/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/BraveSoftware/Brave-Browser/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/Vivaldi/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/Opera Software/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/Library/Application Support/com.operasoftware.OperaGX/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/Library/Application Support/Arc/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/AppData/Local/Yandex/YandexBrowser/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/Library/Application Support/Yandex/YandexBrowser/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/.cache/yandex-browser/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/AppData/Local/Google/Chrome/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/AppData/Local/Chromium/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/AppData/Local/Microsoft/Edge/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/Google/Chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/google-chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/chromium/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/Microsoft Edge/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/microsoft-edge/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/BraveSoftware/Brave-Browser/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/Vivaldi/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/Opera Software/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/Library/Application Support/com.operasoftware.OperaGX/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/Library/Application Support/Arc/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/AppData/Local/Yandex/YandexBrowser/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/Library/Application Support/Yandex/YandexBrowser/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/.cache/yandex-browser/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/AppData/Local/Google/Chrome/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/AppData/Local/Chromium/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/AppData/Local/Microsoft/Edge/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/Google/Chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/google-chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/chromium/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/Microsoft Edge/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/microsoft-edge/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/BraveSoftware/Brave-Browser/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/Vivaldi/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/Opera Software/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/Library/Application Support/com.operasoftware.OperaGX/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/Library/Application Support/Arc/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/AppData/Local/Yandex/YandexBrowser/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/Library/Application Support/Yandex/YandexBrowser/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/.cache/yandex-browser/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/snap/chromium/common/chromium/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/.var/app/com.google.Chrome/config/google-chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/.var/app/org.chromium.Chromium/config/chromium/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/AppData/Local/Epic Privacy Browser/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/Library/Application Support/HiddenReflex/Epic/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/com.android.chrome/app_chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/com.opera.browser/app_opera/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/com.brave.browser/app_chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Preferences",
+      "pathContains": "/com.microsoft.emmx/app_chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/snap/chromium/common/chromium/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/.var/app/com.google.Chrome/config/google-chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/.var/app/org.chromium.Chromium/config/chromium/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/AppData/Local/Epic Privacy Browser/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/Library/Application Support/HiddenReflex/Epic/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/com.android.chrome/app_chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/com.opera.browser/app_opera/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/com.brave.browser/app_chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContains": "/com.microsoft.emmx/app_chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/snap/chromium/common/chromium/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/.var/app/com.google.Chrome/config/google-chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/.var/app/org.chromium.Chromium/config/chromium/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/AppData/Local/Epic Privacy Browser/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/Library/Application Support/HiddenReflex/Epic/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/com.android.chrome/app_chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/com.opera.browser/app_opera/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/com.brave.browser/app_chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Network Persistent State",
+      "pathContains": "/com.microsoft.emmx/app_chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/snap/chromium/common/chromium/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/.var/app/com.google.Chrome/config/google-chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/.var/app/org.chromium.Chromium/config/chromium/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/AppData/Local/Epic Privacy Browser/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/Library/Application Support/HiddenReflex/Epic/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/com.android.chrome/app_chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/com.opera.browser/app_opera/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/com.brave.browser/app_chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "TransportSecurity",
+      "pathContains": "/com.microsoft.emmx/app_chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    }
   ],
   "outputs": [
     "web.permission",

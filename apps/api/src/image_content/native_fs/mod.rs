@@ -25,12 +25,17 @@ pub(crate) mod catalog_writer;
 pub(crate) mod cpio_fs;
 pub(crate) mod ext_fs;
 pub(crate) mod fat_fs;
+pub(crate) mod fit_fs;
+pub(crate) mod hfsplus_fs;
+pub(crate) mod iot_fs;
 pub(crate) mod iso9660_fs;
 pub(crate) mod ntfs_catalog;
 pub(crate) mod partitions;
 pub(crate) mod refs_fs;
 pub(crate) mod squashfs_fs;
+pub(crate) mod ubi_fs;
 pub(crate) mod udf_fs;
+pub(crate) mod uefi_fs;
 pub(crate) mod xfs_fs;
 pub(crate) mod xiso_fs;
 
@@ -47,11 +52,16 @@ use self::catalog_writer::NativeCatalogBuilder;
 use self::cpio_fs::DirectCpioVolume;
 use self::ext_fs::DirectExtVolume;
 use self::fat_fs::{DirectExfatVolume, DirectFatVolume};
+use self::fit_fs::DirectFitVolume;
+use self::hfsplus_fs::DirectHfsPlusVolume;
+use self::iot_fs::DirectIotVolume;
 use self::iso9660_fs::DirectIsoVolume;
 use self::partitions::{VolumeSystemKind, discover_topology};
 use self::refs_fs::DirectRefsVolume;
 use self::squashfs_fs::DirectSquashfsVolume;
+use self::ubi_fs::DirectUbiVolume;
 use self::udf_fs::DirectUdfVolume;
+use self::uefi_fs::DirectUefiVolume;
 use self::xfs_fs::DirectXfsVolume;
 use self::xiso_fs::DirectXisoVolume;
 
@@ -67,10 +77,15 @@ pub(crate) enum DirectVolume {
     Xiso(DirectXisoVolume),
     Cpio(DirectCpioVolume),
     Refs(DirectRefsVolume),
+    HfsPlus(DirectHfsPlusVolume),
     Btrfs(DirectBtrfsVolume),
     Apfs(DirectApfsVolume),
     Xfs(DirectXfsVolume),
     Squashfs(DirectSquashfsVolume),
+    Ubi(DirectUbiVolume),
+    Fit(DirectFitVolume),
+    Iot(DirectIotVolume),
+    Uefi(DirectUefiVolume),
 }
 
 impl DirectVolume {
@@ -111,6 +126,9 @@ impl DirectVolume {
         if let Some(refs) = DirectRefsVolume::open(backend, fs_offset) {
             return Some(Self::Refs(refs));
         }
+        if let Some(hfs) = DirectHfsPlusVolume::open(backend, fs_offset) {
+            return Some(Self::HfsPlus(hfs));
+        }
         if let Some(cpio) = DirectCpioVolume::open(backend, fs_offset) {
             return Some(Self::Cpio(cpio));
         }
@@ -126,6 +144,18 @@ impl DirectVolume {
         if let Some(sq) = DirectSquashfsVolume::open(backend, fs_offset) {
             return Some(Self::Squashfs(sq));
         }
+        if let Some(ubi) = DirectUbiVolume::open(backend, fs_offset) {
+            return Some(Self::Ubi(ubi));
+        }
+        if let Some(iot) = DirectIotVolume::open(backend, fs_offset) {
+            return Some(Self::Iot(iot));
+        }
+        if let Some(uefi) = DirectUefiVolume::open(backend, fs_offset) {
+            return Some(Self::Uefi(uefi));
+        }
+        if let Some(fit) = DirectFitVolume::open(backend, fs_offset) {
+            return Some(Self::Fit(fit));
+        }
         None
     }
 
@@ -140,10 +170,15 @@ impl DirectVolume {
             Self::Xiso(_) => "Xbox XISO",
             Self::Cpio(_) => "CPIO",
             Self::Refs(_) => "ReFS",
+            Self::HfsPlus(_) => "HFS+",
             Self::Btrfs(_) => "BTRFS",
             Self::Apfs(_) => "APFS",
             Self::Xfs(_) => "XFS",
             Self::Squashfs(_) => "SquashFS",
+            Self::Ubi(_) => "UBI",
+            Self::Fit(_) => "U-Boot FIT",
+            Self::Iot(iot) => iot.kind_name(),
+            Self::Uefi(_) => "UEFI FV",
         }
     }
 
@@ -196,6 +231,9 @@ impl DirectVolume {
             Self::Refs(refs) => {
                 refs.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
             }
+            Self::HfsPlus(hfs) => {
+                hfs.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
+            }
             Self::Btrfs(btrfs) => {
                 btrfs.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
             }
@@ -207,6 +245,18 @@ impl DirectVolume {
             }
             Self::Squashfs(sq) => {
                 sq.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
+            }
+            Self::Ubi(ubi) => {
+                ubi.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
+            }
+            Self::Fit(fit) => {
+                fit.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
+            }
+            Self::Iot(iot) => {
+                iot.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
+            }
+            Self::Uefi(uefi) => {
+                uefi.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
             }
         }
     }
@@ -247,6 +297,12 @@ pub(crate) fn catalog_disk_image(
         let Some(vol) = DirectVolume::open_with_len(&backend, fs_offset, part_len) else {
             continue;
         };
+        // Defer FIT containers at offset 0 to `discover_embedded_firmware_fs` so
+        // sysupgrade images prepending a FIT kernel before SquashFS/UBI mount
+        // their root filesystem first.
+        if fs_offset == 0 && matches!(vol, DirectVolume::Fit(_)) {
+            continue;
+        }
         let label = vol.kind_name();
         on_progress(total_entries as u64, &format!("cataloging {label} partition"));
         let added = match &vol {
@@ -265,10 +321,15 @@ pub(crate) fn catalog_disk_image(
             DirectVolume::Xiso(xiso) => xiso.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Cpio(cpio) => cpio.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Refs(refs) => refs.catalog_into(&backend, parent_obj_id, &mut builder),
+            DirectVolume::HfsPlus(hfs) => hfs.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Btrfs(btrfs) => btrfs.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Apfs(apfs) => apfs.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Xfs(xfs) => xfs.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Squashfs(sq) => sq.catalog_into(&backend, parent_obj_id, &mut builder),
+            DirectVolume::Ubi(ubi) => ubi.catalog_into(&backend, parent_obj_id, &mut builder),
+            DirectVolume::Fit(fit) => fit.catalog_into(&backend, parent_obj_id, &mut builder),
+            DirectVolume::Iot(iot) => iot.catalog_into(&backend, parent_obj_id, &mut builder),
+            DirectVolume::Uefi(uefi) => uefi.catalog_into(&backend, parent_obj_id, &mut builder),
         };
         if added > 0 {
             total_entries += added;
@@ -321,6 +382,9 @@ pub(crate) fn catalog_disk_image(
                 DirectVolume::Refs(refs) => {
                     refs.catalog_into(&backend, builder.image_obj_id, &mut builder)
                 }
+                DirectVolume::HfsPlus(hfs) => {
+                    hfs.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
                 DirectVolume::Btrfs(btrfs) => {
                     btrfs.catalog_into(&backend, builder.image_obj_id, &mut builder)
                 }
@@ -332,6 +396,18 @@ pub(crate) fn catalog_disk_image(
                 }
                 DirectVolume::Squashfs(sq) => {
                     sq.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
+                DirectVolume::Ubi(ubi) => {
+                    ubi.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
+                DirectVolume::Fit(fit) => {
+                    fit.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
+                DirectVolume::Iot(iot) => {
+                    iot.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
+                DirectVolume::Uefi(uefi) => {
+                    uefi.catalog_into(&backend, builder.image_obj_id, &mut builder)
                 }
             };
             total_entries += added;
@@ -367,6 +443,18 @@ pub(crate) fn catalog_disk_image(
                 }
                 DirectVolume::Cpio(cpio) => {
                     cpio.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
+                DirectVolume::Ubi(ubi) => {
+                    ubi.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
+                DirectVolume::Fit(fit) => {
+                    fit.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
+                DirectVolume::Iot(iot) => {
+                    iot.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
+                DirectVolume::Uefi(uefi) => {
+                    uefi.catalog_into(&backend, builder.image_obj_id, &mut builder)
                 }
                 _ => 0,
             };
@@ -453,19 +541,34 @@ fn detect_unparsed_volume_hint(
     None
 }
 
-/// Scans firmware/container images (up to 32 MiB) for an embedded SquashFS v4
-/// root filesystem (e.g. OpenWrt/TP-Link/Netgear/Asus/Linksys `.bin`, `.trx`,
-/// `.chk`, `.ubi`, `.img`) or CPIO `newc` initramfs when no root or partition
-/// filesystem was found at offset 0.
+/// Scans firmware/container images (up to 64 MiB) for embedded firmware
+/// filesystems when no root or partition filesystem was found at offset 0:
+/// 1. UBI (`UBI#`) containers (reassembling PEB->LEB SquashFS/kernel volumes)
+/// 2. Raw embedded SquashFS v4 (`hsqs`/`sqsh`, including unaligned CHK headers)
+/// 3. U-Boot FIT/FDT (`.itb`) containers (`0xd00dfeed`)
+/// 4. IoT filesystems (RomFS, CramFS, JFFS2)
+/// 5. UEFI Firmware Volumes (`_FVH`)
+/// 6. Embedded CPIO `newc`/`crc` initramfs
 fn discover_embedded_firmware_fs(backend: &DiskImageBackend) -> Option<(u64, DirectVolume)> {
     let total = backend.len();
     if total < 4096 {
         return None;
     }
+
+    // 1. Check UBI containers first so SquashFS volumes split across UBI PEBs
+    //    are properly reassembled rather than failing as fragmented raw SquashFS.
+    if let Some((off, ubi)) = DirectUbiVolume::discover_embedded(backend) {
+        return Some((off, DirectVolume::Ubi(ubi)));
+    }
+
+    // 2. Scan for embedded SquashFS v4, U-Boot FIT, RomFS, CramFS, JFFS2, or CPIO.
     let scan_limit = total.min(32 * 1024 * 1024);
     let chunk_size = 1024 * 1024usize;
     let mut buf = vec![0u8; chunk_size + 128];
     let mut pos = 0u64;
+    let mut first_fit: Option<u64> = None;
+    let mut first_iot: Option<u64> = None;
+    let mut first_cpio: Option<u64> = None;
     while pos < scan_limit {
         let to_read = (scan_limit - pos).min(chunk_size as u64) as usize;
         if backend.read_exact(pos, &mut buf[..to_read]).is_err() {
@@ -483,8 +586,53 @@ fn discover_embedded_firmware_fs(backend: &DiskImageBackend) -> Option<(u64, Dir
                     return Some((off, DirectVolume::Squashfs(sq)));
                 }
             }
+            if first_fit.is_none() && w == [0xd0, 0x0d, 0xfe, 0xed] && i % 4 == 0 {
+                first_fit = Some(pos + i as u64);
+            }
+            if first_iot.is_none()
+                && i % 4 == 0
+                && ((w == b"-rom" && slice.get(i..i + 8) == Some(b"-rom1fs-"))
+                    || (w == [0x45, 0x3d, 0xcd, 0x28]
+                        && slice.get(i + 16..i + 32) == Some(b"Compressed ROMFS"))
+                    || (w == [0x28, 0xcd, 0x3d, 0x45]
+                        && slice.get(i + 16..i + 32) == Some(b"Compressed ROMFS")))
+            {
+                let off = pos + i as u64;
+                if off > 0 {
+                    first_iot = Some(off);
+                }
+            }
+            if first_cpio.is_none()
+                && i % 4 == 0
+                && (slice.get(i..i + 6) == Some(b"070701")
+                    || slice.get(i..i + 6) == Some(b"070702"))
+            {
+                let off = pos + i as u64;
+                if off > 0 {
+                    first_cpio = Some(off);
+                }
+            }
         }
         pos += to_read as u64;
+    }
+
+    if let Some(off) = first_fit
+        && let Some(fit) = DirectFitVolume::open(backend, off)
+    {
+        return Some((off, DirectVolume::Fit(fit)));
+    }
+    if let Some(off) = first_iot
+        && let Some(iot) = DirectIotVolume::open(backend, off)
+    {
+        return Some((off, DirectVolume::Iot(iot)));
+    }
+    if let Some(uefi) = DirectUefiVolume::open(backend, 0) {
+        return Some((0, DirectVolume::Uefi(uefi)));
+    }
+    if let Some(off) = first_cpio
+        && let Some(cpio) = DirectCpioVolume::open(backend, off)
+    {
+        return Some((off, DirectVolume::Cpio(cpio)));
     }
     None
 }
@@ -1144,5 +1292,298 @@ mod tests {
             );
             assert_eq!(mismatched, 0, "byte mismatch on {label}");
         }
+    }
+
+    fn build_cpio_newc(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (idx, (name, data)) in entries.iter().enumerate() {
+            let namesize = name.len() + 1;
+            let hdr = format!(
+                "070701{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}",
+                idx + 2, 0o100644u32, 0, 0, 1, 1_700_000_000u32, data.len(), 0, 0, 0, 0, namesize, 0
+            );
+            out.extend_from_slice(hdr.as_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.push(0);
+            while out.len() % 4 != 0 {
+                out.push(0);
+            }
+            out.extend_from_slice(data);
+            while out.len() % 4 != 0 {
+                out.push(0);
+            }
+        }
+        let trailer = format!(
+            "070701{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}",
+            0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 11, 0
+        );
+        out.extend_from_slice(trailer.as_bytes());
+        out.extend_from_slice(b"TRAILER!!!\0");
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+        out
+    }
+
+    #[test]
+    fn catalogs_and_reads_synthetic_cpio_xiso_ubi_uefi_fit_iot_and_hfsplus() {
+        let make_builder = |len: u64| {
+            NativeCatalogBuilder::new(
+                len,
+                partitions::VolumeTopology {
+                    kind: VolumeSystemKind::None,
+                    sector_size: 512,
+                    partitions: Vec::new(),
+                },
+            )
+        };
+
+        // 1. CPIO newc
+        let cpio_bytes = build_cpio_newc(&[("etc/flag.txt", b"cpio-verified!")]);
+        let cpio_be = DiskImageBackend::from_bytes(cpio_bytes.clone());
+        let cpio_vol = DirectCpioVolume::open(&cpio_be, 0).expect("cpio open");
+        let mut b = make_builder(cpio_be.len());
+        assert!(cpio_vol.catalog_into(&cpio_be, b.image_obj_id, &mut b) >= 2);
+        let row = b.files.iter().find(|f| f.name == b"flag.txt").expect("flag.txt");
+        let mut out = Vec::new();
+        assert!(cpio_vol.stream_file_slice(&cpio_be, row.meta_addr as u64, row.size as u64, 0, row.size as u64, &mut out).unwrap());
+        assert_eq!(out, b"cpio-verified!");
+
+        // 2. Xbox XISO (XDVDFS)
+        let mut xiso = vec![0u8; 40 * 2048];
+        let hdr_off = 32 * 2048;
+        xiso[hdr_off..hdr_off + 20].copy_from_slice(b"MICROSOFT*XBOX*MEDIA");
+        xiso[hdr_off + 20..hdr_off + 24].copy_from_slice(&33u32.to_le_bytes()); // root sector 33
+        xiso[hdr_off + 24..hdr_off + 28].copy_from_slice(&64u32.to_le_bytes()); // root size
+        xiso[hdr_off + 2028..hdr_off + 2048].copy_from_slice(b"MICROSOFT*XBOX*MEDIA");
+        let root_off = 33 * 2048;
+        xiso[root_off + 4..root_off + 8].copy_from_slice(&34u32.to_le_bytes()); // file sector 34
+        xiso[root_off + 8..root_off + 12].copy_from_slice(&12u32.to_le_bytes()); // size 12
+        xiso[root_off + 12] = 0x20; // regular file attr
+        xiso[root_off + 13] = 9; // name len
+        xiso[root_off + 14..root_off + 23].copy_from_slice(b"hello.xbe");
+        xiso[34 * 2048..34 * 2048 + 12].copy_from_slice(b"XISO-PAYLOAD");
+        let xiso_be = DiskImageBackend::from_bytes(xiso);
+        let xiso_vol = DirectXisoVolume::open(&xiso_be, 0).expect("xiso open");
+        let mut b = make_builder(xiso_be.len());
+        assert!(xiso_vol.catalog_into(&xiso_be, b.image_obj_id, &mut b) >= 1);
+        let row = b.files.iter().find(|f| f.name == b"hello.xbe").expect("hello.xbe");
+        let mut out = Vec::new();
+        assert!(xiso_vol.stream_file_slice(&xiso_be, row.meta_addr as u64, row.size as u64, 0, row.size as u64, &mut out).unwrap());
+        assert_eq!(out, b"XISO-PAYLOAD");
+
+        // 3. UBI PEB->LEB volume reassembly (2 PEBs: layout table + static volume)
+        let peb_size = 65_536usize;
+        let mut ubi = vec![0xFFu8; peb_size * 2];
+        for p in 0..2 {
+            let off = p * peb_size;
+            ubi[off..off + 4].copy_from_slice(b"UBI#");
+            ubi[off + 4] = 1;
+            ubi[off + 16..off + 20].copy_from_slice(&2048u32.to_be_bytes());
+            ubi[off + 20..off + 24].copy_from_slice(&4096u32.to_be_bytes());
+            let v = off + 2048;
+            ubi[v..v + 64].fill(0);
+            ubi[v..v + 4].copy_from_slice(b"UBI!");
+            ubi[v + 4] = 1;
+            if p == 0 {
+                ubi[v + 5] = 1; // dynamic layout vol
+                ubi[v + 8..v + 12].copy_from_slice(&0x7fff_effeu32.to_be_bytes());
+                ubi[v + 40..v + 48].copy_from_slice(&1u64.to_be_bytes());
+                let d = off + 4096;
+                ubi[d..d + 172].fill(0);
+                ubi[d..d + 4].copy_from_slice(&1u32.to_be_bytes()); // reserved_pebs
+                ubi[d + 14..d + 16].copy_from_slice(&6u16.to_be_bytes()); // name_len
+                ubi[d + 16..d + 22].copy_from_slice(b"kernel");
+            } else {
+                ubi[v + 5] = 2; // static volume
+                ubi[v + 8..v + 12].copy_from_slice(&0u32.to_be_bytes());
+                ubi[v + 12..v + 16].copy_from_slice(&0u32.to_be_bytes());
+                ubi[v + 20..v + 24].copy_from_slice(&11u32.to_be_bytes());
+                ubi[v + 40..v + 48].copy_from_slice(&2u64.to_be_bytes());
+                ubi[off + 4096..off + 4096 + 11].copy_from_slice(b"UBI-KERNEL!");
+            }
+        }
+        let ubi_be = DiskImageBackend::from_bytes(ubi);
+        let ubi_vol = DirectUbiVolume::open(&ubi_be, 0).expect("ubi open");
+        let mut b = make_builder(ubi_be.len());
+        assert!(ubi_vol.catalog_into(&ubi_be, b.image_obj_id, &mut b) >= 2);
+        let row = b.files.iter().find(|f| f.name == b"kernel.bin").expect("kernel.bin");
+        let mut out = Vec::new();
+        assert!(ubi_vol.stream_file_slice(&ubi_be, row.meta_addr as u64, row.size as u64, 0, row.size as u64, &mut out).unwrap());
+        assert_eq!(out, b"UBI-KERNEL!");
+
+        // 4. UEFI FV (`_FVH` + 16-bit zero-sum header checksum + FFS file with UTF-16LE UI section)
+        let mut fv = vec![0xFFu8; 4096];
+        fv[0..72].fill(0);
+        fv[32..40].copy_from_slice(&4096u64.to_le_bytes()); // fv_len
+        fv[40..44].copy_from_slice(b"_FVH");
+        fv[48..50].copy_from_slice(&72u16.to_le_bytes()); // hdr_len
+        // Compute 16-bit checksum at offset 50 so sum of header words == 0
+        let mut sum = 0u16;
+        for chunk in fv[0..72].chunks_exact(2) {
+            sum = sum.wrapping_add(u16::from_le_bytes([chunk[0], chunk[1]]));
+        }
+        fv[50..52].copy_from_slice(&0u16.wrapping_sub(sum).to_le_bytes());
+        // FFS file at offset 72: GUID + type 0x07 (DXE) + UI section "TestDxe"
+        let mut sec = Vec::new();
+        let ui_utf16: Vec<u8> = "TestDxe\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let sec_len = 4 + ui_utf16.len();
+        sec.push((sec_len & 0xFF) as u8);
+        sec.push(((sec_len >> 8) & 0xFF) as u8);
+        sec.push(((sec_len >> 16) & 0xFF) as u8);
+        sec.push(0x15); // EFI_SECTION_USER_INTERFACE
+        sec.extend_from_slice(&ui_utf16);
+        let ffs_len = 24 + sec.len();
+        fv[72..88].copy_from_slice(&[1u8; 16]);
+        fv[72 + 18] = 0x07;
+        fv[72 + 19] = 0x00;
+        fv[72 + 20] = (ffs_len & 0xFF) as u8;
+        fv[72 + 21] = ((ffs_len >> 8) & 0xFF) as u8;
+        fv[72 + 22] = ((ffs_len >> 16) & 0xFF) as u8;
+        fv[72 + 24..72 + 24 + sec.len()].copy_from_slice(&sec);
+        let uefi_be = DiskImageBackend::from_bytes(fv);
+        let uefi_vol = DirectUefiVolume::open(&uefi_be, 0).expect("uefi open");
+        let mut b = make_builder(uefi_be.len());
+        assert!(uefi_vol.catalog_into(&uefi_be, b.image_obj_id, &mut b) >= 2);
+        assert!(b.files.iter().any(|f| f.name == b"TestDxe.dxe"));
+
+        // 5. U-Boot FIT (`.itb`) with embedded CPIO initramfs
+        let strings = b"data\0type\0";
+        let mut st = Vec::new();
+        let push_u32 = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_be_bytes());
+        let push_node = |v: &mut Vec<u8>, name: &str| {
+            push_u32(v, 1);
+            v.extend_from_slice(name.as_bytes());
+            v.push(0);
+            while v.len() % 4 != 0 {
+                v.push(0);
+            }
+        };
+        let push_prop = |v: &mut Vec<u8>, name_off: u32, val: &[u8]| {
+            push_u32(v, 3);
+            push_u32(v, val.len() as u32);
+            push_u32(v, name_off);
+            v.extend_from_slice(val);
+            while v.len() % 4 != 0 {
+                v.push(0);
+            }
+        };
+        push_node(&mut st, "");
+        push_node(&mut st, "images");
+        push_node(&mut st, "ramdisk-1");
+        push_prop(&mut st, 5, b"ramdisk\0");
+        push_prop(&mut st, 0, &cpio_bytes);
+        push_u32(&mut st, 2); // end ramdisk-1
+        push_u32(&mut st, 2); // end images
+        push_u32(&mut st, 2); // end root
+        push_u32(&mut st, 9); // FDT_END
+        let off_struct = 40u32;
+        let off_strings = off_struct + st.len() as u32;
+        let totalsize = off_strings + strings.len() as u32;
+        let mut fdt = Vec::new();
+        push_u32(&mut fdt, 0xd00d_feed);
+        push_u32(&mut fdt, totalsize);
+        push_u32(&mut fdt, off_struct);
+        push_u32(&mut fdt, off_strings);
+        push_u32(&mut fdt, 40);
+        push_u32(&mut fdt, 17);
+        push_u32(&mut fdt, 16);
+        push_u32(&mut fdt, 0);
+        push_u32(&mut fdt, strings.len() as u32);
+        push_u32(&mut fdt, st.len() as u32);
+        fdt.extend_from_slice(&st);
+        fdt.extend_from_slice(strings);
+        let fit_be = DiskImageBackend::from_bytes(fdt);
+        let fit_vol = DirectFitVolume::open(&fit_be, 0).expect("fit open");
+        let mut b = make_builder(fit_be.len());
+        assert!(fit_vol.catalog_into(&fit_be, b.image_obj_id, &mut b) >= 4);
+        assert!(b.files.iter().any(|f| f.name == b"ramdisk-1.cpio"));
+        let init_flag = b.files.iter().find(|f| f.name == b"flag.txt").expect("initramfs flag.txt");
+        let mut out = Vec::new();
+        assert!(fit_vol.stream_file_slice(&fit_be, init_flag.meta_addr as u64, init_flag.size as u64, 0, init_flag.size as u64, &mut out).unwrap());
+        assert_eq!(out, b"cpio-verified!");
+
+        // 6. RomFS + ESP32 Partition Table (`iot_fs.rs`)
+        let mut romfs = vec![0u8; 512];
+        romfs[0..8].copy_from_slice(b"-rom1fs-");
+        romfs[8..12].copy_from_slice(&256u32.to_be_bytes());
+        romfs[16..20].copy_from_slice(b"vol\0"); // first header at 32
+        romfs[32..36].copy_from_slice(&2u32.to_be_bytes()); // next=0, type=2 (regular file)
+        romfs[40..44].copy_from_slice(&9u32.to_be_bytes()); // size=9
+        romfs[48..56].copy_from_slice(b"rom.txt\0"); // data at 64
+        romfs[64..73].copy_from_slice(b"ROMFS-OK!");
+        let rom_be = DiskImageBackend::from_bytes(romfs);
+        let rom_vol = DirectIotVolume::open(&rom_be, 0).expect("romfs open");
+        let mut b = make_builder(rom_be.len());
+        assert!(rom_vol.catalog_into(&rom_be, b.image_obj_id, &mut b) >= 2);
+        let row = b.files.iter().find(|f| f.name == b"rom.txt").expect("rom.txt");
+        let mut out = Vec::new();
+        assert!(rom_vol.stream_file_slice(&rom_be, row.meta_addr as u64, row.size as u64, 0, row.size as u64, &mut out).unwrap());
+        assert_eq!(out, b"ROMFS-OK!");
+
+        let mut esp = vec![0u8; 0x20000];
+        esp[0x8000..0x8002].copy_from_slice(&[0xAA, 0x50]);
+        esp[0x8004..0x8008].copy_from_slice(&0x10000u32.to_le_bytes());
+        esp[0x8008..0x800C].copy_from_slice(&0x1000u32.to_le_bytes());
+        esp[0x800C..0x8013].copy_from_slice(b"factory");
+        esp[0x10000..0x10008].copy_from_slice(b"ESP32APP");
+        let esp_be = DiskImageBackend::from_bytes(esp);
+        let esp_vol = DirectIotVolume::open(&esp_be, 0).expect("esp32 open");
+        let mut b = make_builder(esp_be.len());
+        assert!(esp_vol.catalog_into(&esp_be, b.image_obj_id, &mut b) >= 2);
+        let row = b.files.iter().find(|f| f.name == b"factory.bin").expect("factory.bin");
+        let mut out = Vec::new();
+        assert!(esp_vol.stream_file_slice(&esp_be, row.meta_addr as u64, row.size as u64, 0, 8, &mut out).unwrap());
+        assert_eq!(out, b"ESP32APP");
+
+        // 7. HFS+ (`H+`) Volume Header + Catalog B-Tree leaf + file read
+        let mut hfs = vec![0u8; 16 * 4096];
+        let vh = 1024usize;
+        hfs[vh..vh + 2].copy_from_slice(&0x482Bu16.to_be_bytes()); // "H+"
+        hfs[vh + 2..vh + 4].copy_from_slice(&4u16.to_be_bytes());
+        hfs[vh + 40..vh + 44].copy_from_slice(&4096u32.to_be_bytes()); // blockSize
+        hfs[vh + 44..vh + 48].copy_from_slice(&16u32.to_be_bytes()); // totalBlocks
+        // Catalog file: logicalSize = 8192 (2 nodes), extent start_block = 2, count = 2
+        hfs[vh + 272..vh + 280].copy_from_slice(&8192u64.to_be_bytes());
+        hfs[vh + 272 + 16..vh + 272 + 20].copy_from_slice(&2u32.to_be_bytes());
+        hfs[vh + 272 + 20..vh + 272 + 24].copy_from_slice(&2u32.to_be_bytes());
+        // Node 0 (Header Node) at block 2 (offset 8192)
+        let n0 = 2 * 4096;
+        hfs[n0 + 8] = 1; // kBTHeaderNode
+        hfs[n0 + 24..n0 + 28].copy_from_slice(&1u32.to_be_bytes()); // firstLeafNode = 1
+        hfs[n0 + 32..n0 + 34].copy_from_slice(&4096u16.to_be_bytes()); // nodeSize = 4096
+        // Node 1 (Leaf Node) at block 3 (offset 12288) with 1 file "note.txt" at block 5
+        let n1 = 3 * 4096;
+        hfs[n1 + 8] = 0xFF; // kBTLeafNode
+        hfs[n1 + 10..n1 + 12].copy_from_slice(&1u16.to_be_bytes()); // 1 record
+        let rec = n1 + 14;
+        let uname: Vec<u16> = "note.txt".encode_utf16().collect();
+        let key_len = 6 + uname.len() * 2;
+        hfs[rec..rec + 2].copy_from_slice(&(key_len as u16).to_be_bytes());
+        hfs[rec + 2..rec + 6].copy_from_slice(&2u32.to_be_bytes()); // parent CNID = 2 (root)
+        hfs[rec + 6..rec + 8].copy_from_slice(&(uname.len() as u16).to_be_bytes());
+        for (i, &c) in uname.iter().enumerate() {
+            hfs[rec + 8 + i * 2..rec + 10 + i * 2].copy_from_slice(&c.to_be_bytes());
+        }
+        let val = rec + 2 + key_len;
+        hfs[val..val + 2].copy_from_slice(&0x0002u16.to_be_bytes()); // kHFSPlusFileRecord
+        hfs[val + 8..val + 12].copy_from_slice(&16u32.to_be_bytes()); // CNID 16
+        hfs[val + 88..val + 96].copy_from_slice(&10u64.to_be_bytes()); // dataFork size = 10
+        hfs[val + 88 + 16..val + 88 + 20].copy_from_slice(&5u32.to_be_bytes()); // block 5
+        hfs[val + 88 + 20..val + 88 + 24].copy_from_slice(&1u32.to_be_bytes()); // 1 block
+        // Record offset pointer at end of node 1
+        hfs[n1 + 4094..n1 + 4096].copy_from_slice(&14u16.to_be_bytes());
+        hfs[5 * 4096..5 * 4096 + 10].copy_from_slice(b"HFSPLUS-OK");
+        let hfs_be = DiskImageBackend::from_bytes(hfs);
+        let hfs_vol = DirectHfsPlusVolume::open(&hfs_be, 0).expect("hfsplus open");
+        let mut b = make_builder(hfs_be.len());
+        assert!(hfs_vol.catalog_into(&hfs_be, b.image_obj_id, &mut b) >= 2);
+        let row = b.files.iter().find(|f| f.name == b"note.txt").expect("note.txt");
+        let mut out = Vec::new();
+        assert!(hfs_vol.stream_file_slice(&hfs_be, row.meta_addr as u64, row.size as u64, 0, 10, &mut out).unwrap());
+        assert_eq!(out, b"HFSPLUS-OK");
     }
 }

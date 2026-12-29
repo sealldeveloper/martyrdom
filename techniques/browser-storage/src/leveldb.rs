@@ -905,7 +905,7 @@ fn parse_block_entries(
     output
 }
 
-fn snappy_decompress(data: &[u8], maximum: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn snappy_decompress(data: &[u8], maximum: usize) -> Result<Vec<u8>, String> {
     let mut cursor = 0_usize;
     let expected = read_varint32(data, &mut cursor)
         .ok_or_else(|| "missing Snappy uncompressed length".to_owned())?

@@ -27,6 +27,68 @@
       "maximumBytes": 4294967296
     },
     {
+      "basename": "index.dat",
+      "pathContainsAny": [
+        "/Microsoft/Windows/History/",
+        "/Microsoft/Windows/Temporary Internet Files/",
+        "/Microsoft/Windows/INetCache/",
+        "/Microsoft/Windows/Cookies/",
+        "/Microsoft/Windows/IEDownloadHistory/",
+        "/Local Settings/History/",
+        "/Local Settings/Temporary Internet Files/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "index.dat",
+      "sourceRootOnly": true,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "WebCacheV01.dat",
+      "pathContainsAny": [
+        "/Microsoft/Windows/WebCache/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 4294967296
+    },
+    {
+      "basename": "WebCacheV01.dat",
+      "sourceRootOnly": true,
+      "caseSensitive": false,
+      "maximumBytes": 4294967296
+    },
+    {
+      "basename": "WebCacheV24.dat",
+      "pathContainsAny": [
+        "/Microsoft/Windows/WebCache/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 4294967296
+    },
+    {
+      "basename": "WebCacheV24.dat",
+      "sourceRootOnly": true,
+      "caseSensitive": false,
+      "maximumBytes": 4294967296
+    },
+    {
+      "basename": "webviewCache.db",
+      "pathContainsAny": [
+        "/databases/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 1073741824
+    },
+    {
+      "basename": "webviewCache.db",
+      "sourceRootOnly": true,
+      "caseSensitive": false,
+      "maximumBytes": 1073741824
+    },
+    {
       "basename": "data_0",
       "pathContains": "/Cache/",
       "pathContainsAny": [
@@ -56,7 +118,11 @@
         "/Library/Application Support/Arc/User Data/",
         "/AppData/Local/Yandex/YandexBrowser/User Data/",
         "/Library/Application Support/Yandex/YandexBrowser/",
-        "/.cache/yandex-browser/"
+        "/.cache/yandex-browser/",
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
       ],
       "caseSensitive": false,
       "maximumBytes": 4294967296
@@ -91,7 +157,11 @@
         "/Library/Application Support/Arc/User Data/",
         "/AppData/Local/Yandex/YandexBrowser/User Data/",
         "/Library/Application Support/Yandex/YandexBrowser/",
-        "/.cache/yandex-browser/"
+        "/.cache/yandex-browser/",
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
       ],
       "caseSensitive": false,
       "maximumBytes": 4294967296
@@ -126,7 +196,11 @@
         "/Library/Application Support/Arc/User Data/",
         "/AppData/Local/Yandex/YandexBrowser/User Data/",
         "/Library/Application Support/Yandex/YandexBrowser/",
-        "/.cache/yandex-browser/"
+        "/.cache/yandex-browser/",
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
       ],
       "caseSensitive": false,
       "maximumBytes": 4294967296
@@ -161,7 +235,11 @@
         "/Library/Application Support/Arc/User Data/",
         "/AppData/Local/Yandex/YandexBrowser/User Data/",
         "/Library/Application Support/Yandex/YandexBrowser/",
-        "/.cache/yandex-browser/"
+        "/.cache/yandex-browser/",
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
       ],
       "caseSensitive": false,
       "maximumBytes": 4294967296
@@ -220,7 +298,11 @@
         "/Library/Application Support/Arc/User Data/",
         "/AppData/Local/Yandex/YandexBrowser/User Data/",
         "/Library/Application Support/Yandex/YandexBrowser/",
-        "/.cache/yandex-browser/"
+        "/.cache/yandex-browser/",
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
       ],
       "caseSensitive": false,
       "maximumBytes": 134217728
@@ -245,7 +327,11 @@
         "/com.android.chrome/cache/",
         "/com.opera.browser/cache/",
         "/com.brave.browser/cache/",
-        "/com.microsoft.emmx/cache/"
+        "/com.microsoft.emmx/cache/",
+        "/snap/chromium/common/.cache/chromium/",
+        "/.var/app/com.google.Chrome/cache/google-chrome/",
+        "/.var/app/com.brave.Browser/cache/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/cache/chromium/"
       ],
       "caseSensitive": false,
       "maximumBytes": 134217728
@@ -280,7 +366,11 @@
         "/Library/Application Support/Arc/User Data/",
         "/AppData/Local/Yandex/YandexBrowser/User Data/",
         "/Library/Application Support/Yandex/YandexBrowser/",
-        "/.cache/yandex-browser/"
+        "/.cache/yandex-browser/",
+        "/snap/chromium/common/chromium/",
+        "/.var/app/com.google.Chrome/config/google-chrome/",
+        "/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/config/chromium/"
       ],
       "caseSensitive": false,
       "maximumBytes": 134217728
@@ -305,7 +395,11 @@
         "/com.android.chrome/cache/",
         "/com.opera.browser/cache/",
         "/com.brave.browser/cache/",
-        "/com.microsoft.emmx/cache/"
+        "/com.microsoft.emmx/cache/",
+        "/snap/chromium/common/.cache/chromium/",
+        "/.var/app/com.google.Chrome/cache/google-chrome/",
+        "/.var/app/com.brave.Browser/cache/BraveSoftware/Brave-Browser/",
+        "/.var/app/org.chromium.Chromium/cache/chromium/"
       ],
       "caseSensitive": false,
       "maximumBytes": 134217728

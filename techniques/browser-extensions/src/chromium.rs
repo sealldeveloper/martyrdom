@@ -378,12 +378,24 @@ pub(crate) fn yandex_profile_path(path: &str) -> bool {
 
 fn metadata_browser_from_path(path: &str) -> Option<&'static str> {
     let lower = path.replace('\\', "/").to_ascii_lowercase();
-    if lower.contains("/microsoft/edge/") || lower.contains("/edge/user data/") {
+    if lower.contains("/microsoft/edge/")
+        || lower.contains("/edge/user data/")
+        || lower.contains("/microsoft edge/")
+        || lower.contains("/microsoft-edge/")
+        || lower.contains("/com.microsoft.emmx/")
+    {
         Some("Microsoft Edge")
-    } else if lower.contains("/bravesoftware/brave-browser/") || lower.contains("/brave-browser/") {
+    } else if lower.contains("/bravesoftware/brave-browser/")
+        || lower.contains("/brave-browser/")
+        || lower.contains("/com.brave.browser/")
+    {
         Some("Brave")
     } else if lower.contains("/vivaldi/") {
         Some("Vivaldi")
+    } else if lower.contains("/appdata/local/epic privacy browser/user data/")
+        || lower.contains("/library/application support/hiddenreflex/epic/")
+    {
+        Some("Epic Privacy Browser")
     } else if lower.contains("/appdata/roaming/opera software/opera gx stable/")
         || lower.contains("/library/application support/com.operasoftware.operagx/")
     {
@@ -391,6 +403,7 @@ fn metadata_browser_from_path(path: &str) -> Option<&'static str> {
     } else if lower.contains("/appdata/roaming/opera software/opera stable/")
         || lower.contains("/library/application support/com.operasoftware.opera/")
         || lower.contains("/.config/opera/")
+        || lower.contains("/com.opera.browser/")
     {
         Some("Opera")
     } else if lower.contains("/library/application support/arc/user data/")
@@ -402,6 +415,8 @@ fn metadata_browser_from_path(path: &str) -> Option<&'static str> {
     } else if lower.contains("/google/chrome/")
         || lower.contains("/google-chrome/")
         || lower.contains("/chrome/user data/")
+        || lower.contains("/com.android.chrome/")
+        || lower.contains("/com.google.chrome/")
     {
         Some("Google Chrome")
     } else if lower.contains("/chromium/") {

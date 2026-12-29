@@ -432,12 +432,15 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static
         if hdr.starts_with(b"MDMP") {
             let count = le32(&hdr, 8) as u64;
             let directory = le32(&hdr, 12) as u64;
-            if directory >= 32 && directory + count * 12 <= size {
+            if directory < size && size - directory >= 12 {
+                let readable = count.min((size - directory) / 12).min(256);
                 file.seek(SeekFrom::Start(directory))?;
-                let mut dirs = Vec::with_capacity(count.min(128) as usize);
-                for _ in 0..count.min(128) {
+                let mut dirs = Vec::with_capacity(readable as usize);
+                for _ in 0..readable {
                     let mut entry = [0u8; 12];
-                    file.read_exact(&mut entry)?;
+                    if file.read_exact(&mut entry).is_err() {
+                        break;
+                    }
                     dirs.push((le32(&entry, 0), le32(&entry, 4) as u64, le32(&entry, 8) as u64));
                 }
                 for &(st, len, rva) in &dirs {
@@ -785,15 +788,28 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static
                             }
                         }
                     }
-                } else if mod_count < MAX_MODULES && &slice[i..i + 4] == b"\xcf\xfa\xed\xfe" {
-                    // macOS 64-bit Mach-O binary (MH_EXECUTE=2, MH_DYLIB=6, MH_BUNDLE=8, MH_KEXT_BUNDLE=11)
-                    let cputype = le32(slice, i + 4);
-                    let filetype = le32(slice, i + 12);
-                    let ncmds = le32(slice, i + 16) as usize;
-                    let sizeofcmds = le32(slice, i + 20) as usize;
+                } else if mod_count < MAX_MODULES
+                    && (&slice[i..i + 4] == b"\xcf\xfa\xed\xfe"
+                        || &slice[i..i + 4] == b"\xfe\xed\xfa\xcf")
+                {
+                    // macOS 64-bit Mach-O binary (little-endian 0xfeedfacf or big-endian 0xcffaedfe)
+                    let little = &slice[i..i + 4] == b"\xcf\xfa\xed\xfe";
+                    let u32_m = |o: usize| {
+                        let b: [u8; 4] = slice[o..o + 4].try_into().unwrap();
+                        if little { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+                    };
+                    let u64_m = |o: usize| {
+                        let b: [u8; 8] = slice[o..o + 8].try_into().unwrap();
+                        if little { u64::from_le_bytes(b) } else { u64::from_be_bytes(b) }
+                    };
+                    let cputype = u32_m(i + 4);
+                    let filetype = u32_m(i + 12);
+                    let ncmds = u32_m(i + 16) as usize;
+                    let sizeofcmds = u32_m(i + 20) as usize;
                     let arch = match cputype {
                         0x0100_0007 => "x86_64",
                         0x0100_000c => "arm64",
+                        0x0100_0012 => "ppc64",
                         _ => "",
                     };
                     if !arch.is_empty()
@@ -812,14 +828,14 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static
                             if cpos + 8 > cmd_end {
                                 break;
                             }
-                            let cmd = le32(slice, cpos);
-                            let csz = le32(slice, cpos + 4) as usize;
+                            let cmd = u32_m(cpos);
+                            let csz = u32_m(cpos + 4) as usize;
                             if csz < 8 || cpos + csz > cmd_end {
                                 break;
                             }
                             if (cmd == 0x0d || cmd == 0x0e) && csz >= 24 && full_path.is_empty() {
                                 // LC_ID_DYLIB (0x0d) / LC_ID_DYLINKER (0x0e): str offset at +8
-                                let stroff = le32(slice, cpos + 8) as usize;
+                                let stroff = u32_m(cpos + 8) as usize;
                                 if stroff >= 12 && cpos + stroff < cpos + csz {
                                     let raw = &slice[cpos + stroff..cpos + csz];
                                     let nul = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
@@ -829,7 +845,7 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static
                                 }
                             } else if cmd == 0x0c && csz >= 24 && linked_dylibs.len() < 8 {
                                 // LC_LOAD_DYLIB (0x0c)
-                                let stroff = le32(slice, cpos + 8) as usize;
+                                let stroff = u32_m(cpos + 8) as usize;
                                 if stroff >= 12 && cpos + stroff < cpos + csz {
                                     let raw = &slice[cpos + stroff..cpos + csz];
                                     let nul = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
@@ -849,7 +865,7 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static
                                 // LC_CODE_SIGNATURE
                                 code_signed = true;
                             } else if cmd == 0x19 && csz >= 72 {
-                                seg_size = seg_size.saturating_add(le64(slice, cpos + 32));
+                                seg_size = seg_size.saturating_add(u64_m(cpos + 32));
                             }
                             cpos += csz;
                         }
@@ -867,8 +883,11 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static
                                 }
                             }
                         }
-                        if full_path.is_empty() && filetype == 2 && !uuid_str.is_empty() {
-                            // Mach-O main executable (MH_EXECUTE) with LC_UUID
+                        if full_path.is_empty()
+                            && matches!(filetype, 2 | 8)
+                            && (!uuid_str.is_empty() || !linked_dylibs.is_empty())
+                        {
+                            // Mach-O main executable / bundle with LC_UUID or LC_LOAD_DYLIB
                             full_path = format!("macho_exec_{:#x}", window_base + i as u64);
                         }
                         if !full_path.is_empty() {
@@ -898,39 +917,82 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static
                                 if !uuid_str.is_empty() {
                                     attrs["uuid"] = json!(uuid_str);
                                 }
+                                if !linked_dylibs.is_empty() {
+                                    attrs["linked_dylibs"] = json!(linked_dylibs);
+                                }
                                 out.push(("memory.module", attrs));
                             }
                         }
                     }
-                } else if mod_count < MAX_MODULES && &slice[i..i + 4] == b"\x7fELF" && matches!(slice[i + 4], 1 | 2) && slice[i + 5] == 1 {
-                    let etype = le16(slice, i + 16);
-                    let emach = le16(slice, i + 18);
+                } else if mod_count < MAX_MODULES
+                    && &slice[i..i + 4] == b"\x7fELF"
+                    && matches!(slice[i + 4], 1 | 2)
+                    && matches!(slice[i + 5], 1 | 2)
+                {
+                    let little = slice[i + 5] == 1;
+                    let u16_e = |o: usize| {
+                        let b = [slice[o], slice[o + 1]];
+                        if little { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }
+                    };
+                    let etype = u16_e(i + 16);
+                    let emach = u16_e(i + 18);
                     let arch = match emach {
                         3 => "x86",
                         62 => "x86_64",
                         40 => "arm",
                         183 => "arm64",
+                        8 => "mips",
+                        21 => "ppc64",
+                        243 => "riscv",
                         _ => "",
                     };
                     if !arch.is_empty() && matches!(etype, 2 | 3) {
                         let scan_end = (i + 16384).min(slice.len());
                         let region = &slice[i..scan_end];
                         let mut name = String::new();
+                        let mut full_path = String::new();
                         if let Some(pos) = find_bytes(region, b".so") {
                             let start = region[..pos]
                                 .iter()
-                                .rposition(|&b| !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+')))
+                                .rposition(|&b| {
+                                    !(b.is_ascii_alphanumeric()
+                                        || matches!(b, b'/' | b'_' | b'-' | b'.' | b'+'))
+                                })
                                 .map(|p| p + 1)
                                 .unwrap_or(0);
                             let end = region[pos..]
                                 .iter()
-                                .position(|&b| !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
+                                .position(|&b| {
+                                    !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+                                })
                                 .map(|p| pos + p)
                                 .unwrap_or(region.len());
-                            if end > start + 3 && end - start <= 80 {
-                                let cand = String::from_utf8_lossy(&region[start..end]);
-                                if cand.starts_with("lib") || cand.contains(".so.") {
-                                    name = cand.into_owned();
+                            if end > start + 3 && end - start <= 160 {
+                                let cand = String::from_utf8_lossy(&region[start..end]).into_owned();
+                                let base = cand.rsplit('/').next().unwrap_or(&cand).to_owned();
+                                if base.starts_with("lib")
+                                    || base.starts_with("ld-")
+                                    || base.contains(".so.")
+                                    || cand.starts_with('/')
+                                {
+                                    name = base;
+                                    if cand.starts_with('/') {
+                                        full_path = cand;
+                                    }
+                                }
+                            }
+                        }
+                        if name.is_empty() && etype == 2 {
+                            // Standalone ELF executable with interpreter path (e.g. /system/bin/linker64)
+                            if let Some(pos) = find_bytes(region, b"/system/bin/linker") {
+                                let end = region[pos..]
+                                    .iter()
+                                    .position(|&b| b == 0 || !(0x20..0x7f).contains(&b))
+                                    .map(|p| pos + p)
+                                    .unwrap_or(region.len());
+                                if end > pos + 12 && end - pos <= 64 {
+                                    full_path = String::from_utf8_lossy(&region[pos..end]).into_owned();
+                                    name = format!("elf_exec_{:#x}", window_base + i as u64);
                                 }
                             }
                         }
@@ -942,10 +1004,10 @@ fn scan_modules(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<(&'static
                                     "module_name": name,
                                     "base": format!("{file_off:#x}"),
                                     "size": 0,
-                                    "path": "",
+                                    "path": full_path,
                                     "offset": format!("{file_off:#x}"),
                                     "architecture": arch,
-                                    "source_format": "elf-scan",
+                                    "source_format": if etype == 2 { "elf-exec" } else { "elf-scan" },
                                 })));
                             }
                         }
@@ -1168,6 +1230,50 @@ mod tests {
         assert!(arts.iter().any(|(_, v)| {
             v["module_name"] == "vboxguest" && v["source_format"] == "linux-lsmod"
         }));
+    }
+
+    #[test]
+    fn carves_elf_full_so_path_and_big_endian_macho_with_linked_dylibs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("elf_and_be_macho.raw");
+        let mut img = vec![0u8; 0x5000];
+
+        // Page 1 (0x1000): ELF64 shared library with full path /usr/lib/x86_64-linux-gnu/libssl.so.3
+        let p1 = 0x1000usize;
+        img[p1..p1 + 4].copy_from_slice(b"\x7fELF");
+        img[p1 + 4] = 2; // 64-bit
+        img[p1 + 5] = 1; // LE
+        img[p1 + 16..p1 + 18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
+        img[p1 + 18..p1 + 20].copy_from_slice(&62u16.to_le_bytes()); // x86_64
+        let so_path = b"/usr/lib/x86_64-linux-gnu/libssl.so.3\0";
+        img[p1 + 0x100..p1 + 0x100 + so_path.len()].copy_from_slice(so_path);
+
+        // Page 2 (0x2000): Big-endian 64-bit Mach-O (0xcffaedfe -> bytes fe ed fa cf) MH_EXECUTE with LC_LOAD_DYLIB
+        let p2 = 0x2000usize;
+        img[p2..p2 + 4].copy_from_slice(b"\xfe\xed\xfa\xcf");
+        img[p2 + 4..p2 + 8].copy_from_slice(&0x0100_0007u32.to_be_bytes()); // x86_64
+        img[p2 + 12..p2 + 16].copy_from_slice(&2u32.to_be_bytes()); // MH_EXECUTE
+        img[p2 + 16..p2 + 20].copy_from_slice(&1u32.to_be_bytes()); // ncmds = 1
+        img[p2 + 20..p2 + 24].copy_from_slice(&64u32.to_be_bytes()); // sizeofcmds = 64
+        let c1 = p2 + 32;
+        img[c1..c1 + 4].copy_from_slice(&0x0cu32.to_be_bytes()); // LC_LOAD_DYLIB
+        img[c1 + 4..c1 + 8].copy_from_slice(&64u32.to_be_bytes());
+        img[c1 + 8..c1 + 12].copy_from_slice(&24u32.to_be_bytes());
+        let dylib = b"/usr/lib/libobjc.A.dylib\0";
+        img[c1 + 24..c1 + 24 + dylib.len()].copy_from_slice(dylib);
+
+        std::fs::write(&path, &img).unwrap();
+        let arts = scan_modules(&path, &AtomicBool::new(false)).unwrap();
+        let elf_mod = arts
+            .iter()
+            .find(|(_, v)| v["module_name"] == "libssl.so.3")
+            .expect("expected carved ELF libssl.so.3");
+        assert_eq!(elf_mod.1["path"], "/usr/lib/x86_64-linux-gnu/libssl.so.3");
+        let be_macho = arts
+            .iter()
+            .find(|(_, v)| v["source_format"] == "macho-exec")
+            .expect("expected carved big-endian Mach-O executable");
+        assert_eq!(be_macho.1["linked_dylibs"][0], "/usr/lib/libobjc.A.dylib");
     }
 
     #[test]

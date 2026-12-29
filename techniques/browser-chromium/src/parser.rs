@@ -18,6 +18,7 @@ use crate::{
     sessions::parse_session,
     site_data::{parse_media_history, parse_shortcuts, parse_top_sites},
     web_data::parse_web_data,
+    webview::parse_android_webview,
 };
 
 pub trait ArtifactSink {
@@ -152,6 +153,8 @@ pub fn parse_input_with_decryption(
         parse_shortcuts(input, config, &cancelled, sink)
     } else if name.eq_ignore_ascii_case("Media History") {
         parse_media_history(input, config, &cancelled, sink)
+    } else if name.eq_ignore_ascii_case("webview.db") {
+        parse_android_webview(input, config, &cancelled, sink)
     } else if name.eq_ignore_ascii_case("Bookmarks") || name.eq_ignore_ascii_case("Bookmarks.bak") {
         if metadata.len() > HARD_MAX_BOOKMARK_BYTES {
             return Err(PluginError::InputTooLarge {

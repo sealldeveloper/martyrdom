@@ -387,6 +387,108 @@ fn parses_firefox_legacy_and_modern_storage_with_path_guard() {
 }
 
 #[test]
+fn decodes_snappy_compressed_firefox_lsng_values_and_redacts_secrets() {
+    let temp = tempdir().unwrap();
+    let modern = temp.path().join("data.sqlite");
+    let connection = Connection::open(&modern).unwrap();
+    connection
+        .execute_batch(
+            "PRAGMA user_version=2;
+             CREATE TABLE database(origin TEXT);
+             INSERT INTO database VALUES('https://en.wikipedia.org');
+             CREATE TABLE data(key TEXT,value BLOB,utf16_length INTEGER,conversion_type INTEGER,compression_type INTEGER,last_access_time INTEGER);",
+        )
+        .unwrap();
+    // Raw Snappy block encoding of `{"sessionCount": 42}` (20 bytes):
+    // varint(20) = 0x14, literal tag ((20 - 1) << 2) = 0x4c, followed by 20 literal bytes.
+    let mut snappy_json = vec![0x14_u8, 0x4c];
+    snappy_json.extend_from_slice(br#"{"sessionCount": 42}"#);
+    // Raw Snappy block encoding of sensitive value `SECRET_SNAPPY_TOKEN` (19 bytes).
+    let mut snappy_secret = vec![0x13_u8, 0x48];
+    snappy_secret.extend_from_slice(b"SECRET_SNAPPY_TOKEN");
+    // UTF-16LE uncompressed (`conversion_type = 0`) value "ok".
+    let utf16_ok: Vec<u8> = "ok".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    connection
+        .execute(
+            "INSERT INTO data VALUES(?1,?2,?3,?4,?5,?6)",
+            params!["app_state", snappy_json, 20_i64, 1_i64, 1_i64, 1705320000000000_i64],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO data VALUES(?1,?2,?3,?4,?5,?6)",
+            params!["auth_token", snappy_secret, 19_i64, 1_i64, 1_i64, 1705320000000000_i64],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO data VALUES(?1,?2,?3,?4,?5,?6)",
+            params!["utf16_key", utf16_ok, 2_i64, 0_i64, 0_i64, 1705320000000000_i64],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO data VALUES(?1,?2,?3,?4,?5,?6)",
+            params!["bad_snappy", vec![0x10_u8, 0xff], 16_i64, 1_i64, 1_i64, 1705320000000000_i64],
+        )
+        .unwrap();
+    drop(connection);
+
+    let sink = parse(
+        &input(
+            modern,
+            "/home/bob/snap/firefox/common/.mozilla/firefox/x.default/storage/default/https+++en.wikipedia.org/ls/data.sqlite",
+        ),
+        ParseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sink.artifacts.len(), 4);
+
+    let app_state = sink
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.attributes["key"] == "app_state")
+        .unwrap();
+    assert_eq!(app_state.attributes["value"], r#"{"sessionCount": 42}"#);
+    assert_eq!(app_state.attributes["value_compressed"], true);
+    assert_eq!(app_state.attributes["compression"], "snappy");
+    assert_eq!(app_state.attributes["browser"], "Mozilla Firefox");
+
+    let token = sink
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.attributes["key"] == "auth_token")
+        .unwrap();
+    assert_eq!(token.attributes["value_redacted"], true);
+    assert!(token.attributes.get("value").is_none());
+    assert!(
+        !serde_json::to_string(&sink.artifacts)
+            .unwrap()
+            .contains("SECRET_SNAPPY_TOKEN")
+    );
+
+    let utf16 = sink
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.attributes["key"] == "utf16_key")
+        .unwrap();
+    assert_eq!(utf16.attributes["value"], "ok");
+    assert_eq!(utf16.attributes["value_encoding"], "utf-16le");
+
+    let bad = sink
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.attributes["key"] == "bad_snappy")
+        .unwrap();
+    assert_eq!(bad.attributes["value_opaque"], true);
+    assert!(
+        sink.warnings
+            .iter()
+            .any(|warning| warning.code == "MALFORMED_SNAPPY_VALUE")
+    );
+}
+
+#[test]
 fn parses_safari_webkit_sqlite_and_caps_values() {
     let case = cases().safari;
     let temp = tempdir().unwrap();

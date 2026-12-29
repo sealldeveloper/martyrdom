@@ -8,8 +8,8 @@ use crate::direct_image::DiskImageBackend;
 
 use super::catalog_writer::{
     CatalogFileRow, CatalogFsInfo, DIR_TYPE_DIR, DIR_TYPE_LNK, DIR_TYPE_REG, FILE_DB_TYPE_FS,
-    FLAG_ALLOC, FS_TYPE_XFS, META_TYPE_DIR, META_TYPE_LNK, META_TYPE_REG, NativeCatalogBuilder,
-    extract_extension,
+    FILE_DB_TYPE_VIRTUAL_DIR, FLAG_ALLOC, FLAG_UNALLOC, FS_TYPE_XFS, META_TYPE_DIR, META_TYPE_LNK,
+    META_TYPE_REG, META_TYPE_VIRT, NativeCatalogBuilder, extract_extension,
 };
 
 const XFS_SB_MAGIC: &[u8; 4] = b"XFSB";
@@ -56,6 +56,7 @@ pub(crate) struct DirectXfsVolume {
     dblocks: u64,
     agblocks: u64,
     agcount: u32,
+    sector_size: u64,
     rootino: u64,
     inode_size: usize,
     inopblog: u8,
@@ -113,6 +114,7 @@ impl DirectXfsVolume {
         let agblocks = be32(&sb, 84) as u64;
         let agcount = be32(&sb, 88);
         let versionnum = be16(&sb, 100);
+        let sector_size = u64::from(be16(&sb, 102)).max(512);
         let inode_size = be16(&sb, 104) as usize;
         let inopblog = sb[123];
         let agblklog = sb[124];
@@ -146,6 +148,7 @@ impl DirectXfsVolume {
             dblocks,
             agblocks,
             agcount,
+            sector_size,
             rootino,
             inode_size,
             inopblog,
@@ -527,7 +530,9 @@ impl DirectXfsVolume {
         let root_obj_id = builder.alloc_obj_id();
         let mut emitted = 0usize;
         let mut visited_dirs: HashSet<u64> = HashSet::new();
+        let mut seen_inodes: HashSet<u64> = HashSet::new();
         visited_dirs.insert(self.rootino);
+        seen_inodes.insert(self.rootino);
         let mut queue: Vec<(u64, i64, String, usize)> =
             vec![(self.rootino, root_obj_id, String::new(), 0)];
 
@@ -543,6 +548,7 @@ impl DirectXfsVolume {
                 if emitted >= MAX_CATALOG_ENTRIES {
                     break;
                 }
+                seen_inodes.insert(child_ino);
                 let Some(child) = self.read_inode(image, child_ino) else {
                     continue;
                 };
@@ -610,7 +616,186 @@ impl DirectXfsVolume {
                 }
             }
         }
+        // Enumerate unlinked/deleted orphan regular inodes via each AG's AGI inode B-tree.
+        emitted += self.catalog_orphan_inodes(image, fs_obj_id, root_obj_id, &seen_inodes, builder);
         emitted
+    }
+
+    fn catalog_orphan_inodes(
+        &self,
+        image: &DiskImageBackend,
+        fs_obj_id: i64,
+        root_obj_id: i64,
+        seen_inodes: &HashSet<u64>,
+        builder: &mut NativeCatalogBuilder,
+    ) -> usize {
+        const MAX_ORPHANS: usize = 32_768;
+        let mut orphan_dir_obj_id: Option<i64> = None;
+        let mut emitted = 0usize;
+        let mut agi = [0u8; 512];
+        let ino_shift = u32::from(self.agblklog) + u32::from(self.inopblog);
+
+        for agno in 0..self.agcount.min(4096) {
+            if emitted >= MAX_ORPHANS {
+                break;
+            }
+            let ag_base = self
+                .fs_offset
+                .saturating_add(u64::from(agno) * self.agblocks * self.block_size);
+            // XFS AGI header sits at sector 2 of each Allocation Group.
+            let agi_off = ag_base.saturating_add(2 * self.sector_size);
+            if image.read_exact(agi_off, &mut agi).is_err() || &agi[0..4] != b"XAGI" {
+                continue;
+            }
+            let root_blk = be32(&agi, 20) as u64;
+            let mut chunks = Vec::new();
+            let mut visited = HashSet::new();
+            self.walk_inobt_node(image, agno, root_blk, 0, &mut visited, &mut chunks);
+
+            for (start_ag_ino, free_mask) in chunks {
+                for bit in 0..64u64 {
+                    if emitted >= MAX_ORPHANS {
+                        break;
+                    }
+                    // Check freed inodes (free_mask bit == 1) and any unseen allocated inodes.
+                    let ag_ino = u64::from(start_ag_ino) + bit;
+                    let full_ino = (u64::from(agno) << ino_shift) | ag_ino;
+                    if seen_inodes.contains(&full_ino) {
+                        continue;
+                    }
+                    let is_free_bit = (free_mask >> bit) & 1 != 0;
+                    let Some(inode) = self.read_inode(image, full_ino) else {
+                        continue;
+                    };
+                    let has_data = inode.size > 0
+                        && (inode.nextents > 0
+                            || (inode.format == XFS_DINODE_FMT_LOCAL
+                                && !inode.data_fork.is_empty()));
+                    if !has_data || inode.is_dir() {
+                        continue;
+                    }
+                    // Only surface genuinely unlinked/deleted or freed regular files.
+                    if !is_free_bit && inode.mode != 0 && (inode.mode & S_IFMT) != 0x8000 {
+                        continue;
+                    }
+                    let dir_id = *orphan_dir_obj_id.get_or_insert_with(|| {
+                        let id = builder.alloc_obj_id();
+                        builder.files.push(CatalogFileRow {
+                            obj_id: id,
+                            parent_obj_id: root_obj_id,
+                            fs_obj_id,
+                            data_source_obj_id: builder.image_obj_id,
+                            db_type: FILE_DB_TYPE_VIRTUAL_DIR,
+                            attr_type: None,
+                            attr_id: None,
+                            name: b"$OrphanFiles".to_vec(),
+                            meta_addr: 0,
+                            meta_seq: 0,
+                            dir_type: DIR_TYPE_DIR,
+                            meta_type: META_TYPE_VIRT,
+                            dir_flags: FLAG_ALLOC,
+                            meta_flags: FLAG_ALLOC,
+                            size: 0,
+                            ctime: None,
+                            crtime: None,
+                            atime: None,
+                            mtime: None,
+                            mode: 0o040555,
+                            uid: Some(0),
+                            gid: Some(0),
+                            parent_path: b"/".to_vec(),
+                            extension: String::new(),
+                            has_layout: false,
+                        });
+                        id
+                    });
+                    let obj_id = builder.alloc_obj_id();
+                    let name = format!("OrphanFile-{full_ino}");
+                    builder.files.push(CatalogFileRow {
+                        obj_id,
+                        parent_obj_id: dir_id,
+                        fs_obj_id,
+                        data_source_obj_id: builder.image_obj_id,
+                        db_type: FILE_DB_TYPE_FS,
+                        attr_type: None,
+                        attr_id: None,
+                        name: name.into_bytes(),
+                        meta_addr: full_ino as i64,
+                        meta_seq: 0,
+                        dir_type: DIR_TYPE_REG,
+                        meta_type: META_TYPE_REG,
+                        dir_flags: FLAG_UNALLOC,
+                        meta_flags: FLAG_UNALLOC,
+                        size: inode.size as i64,
+                        ctime: (inode.ctime > 0).then_some(inode.ctime),
+                        crtime: inode.crtime,
+                        atime: (inode.atime > 0).then_some(inode.atime),
+                        mtime: (inode.mtime > 0).then_some(inode.mtime),
+                        mode: if inode.mode == 0 {
+                            0o100644
+                        } else {
+                            i64::from(inode.mode)
+                        },
+                        uid: Some(i64::from(inode.uid)),
+                        gid: Some(i64::from(inode.gid)),
+                        parent_path: b"/$OrphanFiles/".to_vec(),
+                        extension: String::new(),
+                        has_layout: false,
+                    });
+                    emitted += 1;
+                }
+            }
+        }
+        emitted
+    }
+
+    fn walk_inobt_node(
+        &self,
+        image: &DiskImageBackend,
+        agno: u32,
+        agbno: u64,
+        depth: usize,
+        visited: &mut HashSet<u64>,
+        out: &mut Vec<(u32, u64)>,
+    ) {
+        if depth >= MAX_BTREE_DEPTH || out.len() >= 16_384 || !visited.insert(agbno) {
+            return;
+        }
+        let phys = u64::from(agno) * self.agblocks + agbno;
+        let Some(byte_off) = self.fs_offset.checked_add(phys * self.block_size) else {
+            return;
+        };
+        let mut blk = vec![0u8; self.block_size as usize];
+        if image.read_exact(byte_off, &mut blk).is_err() || blk.len() < 56 {
+            return;
+        }
+        let hdr_len = match &blk[0..4] {
+            b"IAB3" => 56,
+            b"IABT" => 16,
+            _ => return,
+        };
+        let level = be16(&blk, 4);
+        let numrecs = be16(&blk, 6) as usize;
+        if level == 0 {
+            let max_recs = (blk.len() - hdr_len) / 16;
+            for i in 0..numrecs.min(max_recs) {
+                let off = hdr_len + i * 16;
+                let startino = be32(&blk, off);
+                let free_mask = be64(&blk, off + 8);
+                out.push((startino, free_mask));
+            }
+        } else {
+            // Internal node: keys (4 bytes each) followed by pointers (4 bytes each).
+            let max_ptrs = (blk.len() - hdr_len) / 8;
+            let ptrs_off = hdr_len + max_ptrs * 4;
+            for i in 0..numrecs.min(max_ptrs) {
+                let poff = ptrs_off + i * 4;
+                if poff + 4 <= blk.len() {
+                    let child = u64::from(be32(&blk, poff));
+                    self.walk_inobt_node(image, agno, child, depth + 1, visited, out);
+                }
+            }
+        }
     }
 
     pub(crate) fn stream_file_slice<W: Write>(
