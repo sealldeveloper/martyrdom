@@ -1,3 +1,44 @@
+# Martyrdom Desktop 1.0.6
+
+Changes since the public [1.0.5 release](https://github.com/sealldeveloper/martyrdom/releases/tag/v1.0.5).
+
+## Expanded pure-Rust disk containers, partition tables & filesystems
+
+- **New native disk image containers:** Added pure-Rust in-process readers for **Hyper-V VHDX** (fixed and dynamic), **Oracle VirtualBox VDI 1.1**, **QEMU QCOW2 v2/v3** (compressed clusters and read-only backing chains), **Apple `.sparseimage`** (`sprs` band-mapped containers), and **0-based `.000` split-raw** sets, with magic-byte auto-detection (including misnamed `.img` files).
+- **Major VMDK performance upgrade:** Added a 128-entry grain-table and 256-entry decompressed-grain LRU cache to `VmdkSparseImage`, reducing 5.3 GiB `streamOptimized` VMDK cataloging from >180 s to ~6.5 s.
+- **New partition & volume topologies:** Added **nested GPT-in-MBR** recursion, **BSD Disklabel** (`0x82564557` LE/BE, top-level and MBR-nested), and **Linux LVM2** (`LABELONE` / `LVM2 001` single-PV linear logical volume discovery).
+- **New desktop, server & optical filesystems:**
+  - **XFS v4/v5:** Extent and B+tree directories, bigtime timestamps, and direct file reads.
+  - **Classic HFS (`BD`) & HFS+/HFSX:** Direct and wrapper-embedded volume support, catalog and extents-overflow B-trees, and 1904-epoch timestamps.
+  - **BSD UFS1 & UFS2:** Little-endian and big-endian superblocks (`+8 KiB`, `+64 KiB`, `+256 KiB`), cylinder-group inode lookup, direct/indirect blocks, and fast inline symlinks.
+  - **UDF, Xbox XISO & Windows ReFS:** Native optical UDF, Xbox XISO, and basic ReFS cataloging alongside ext2/3/4 backup superblock fallback and small-volume FAT32 (< 65,525 clusters) support.
+- **New embedded, firmware & IoT filesystems:** Added pure-Rust browsing and direct reads for **SquashFS 4.0** (gzip/xz/lzma/lz4/zstd and extended directory entries), **UBI** (`UBI#` PEB/LEB reassembly), **UEFI Firmware Volumes (`_FVH`)**, **U-Boot FIT/FDT (`.itb`)**, **CramFS** (LE/BE), **RomFS**, **JFFS2** (LE/BE, raw/zero/rtime/zlib), **YAFFS2** (2048+64 B NAND chunks with packed tags2 OOB), **ESP32 Flash partition tables**, and **CPIO** (`newc`, `crc`, POSIX `odc` `070707`, and validated embedded CPIO initramfs inside Linux kernel ELFs).
+
+## Encrypted volume lock UI & pure-Rust LUKS1/LUKS2 unlock
+
+- **Padlock Lock UI & interactive unlock workflow:** Encrypted partitions and containers (**LUKS v1/v2**, **BitLocker `-FVE-FS-`**, **Encrypted Apple DMG `encrcdsa`**, **Encrypted APFS `NXSB`**, **Apple FileVault 2 / CoreStorage**, and **Encrypted AD1 `ADCRYPT`**) now surface a clear padlock indicator explaining that a password or recovery key is required, with an interactive unlock flow.
+- **Pure-Rust LUKS1 & LUKS2 decryption engine:** Added built-in PBKDF2-HMAC-SHA1/256/512, Argon2i/Argon2id, AF-split merging, and AES-128/256-XTS / Twofish-XTS / Serpent-XTS unlocking in `apps/api/src/luks.rs` with zero external runtime dependencies.
+
+## Deep multi-OS & multi-architecture memory forensics
+
+- **Broad memory dump & container coverage:** Added native support for **ELF `ET_CORE`** (`PT_LOAD`, `NT_PRPSINFO`, `NT_PRSTATUS`, `NT_SIGINFO`, `NT_FILE` across x86, x86_64, ARM, ARM64, PPC64LE, RISC-V 64, s390x BE, and LoongArch64), **macOS Mach-O `MH_CORE`** (`LC_NOTE` kernel version/UUID and Darwin-to-macOS release mapping), **Windows `PAGEDU64`/`PAGEDUMP`** crash headers (DTB, `PsActiveProcessHead`, bugcheck names/params, Vol2 profile inference), **VMware `.vmss`/`.vmsn`** snapshots, **Linux LiME** (`EMiL`/`LiME`), **Breakpad minidumps & microdumps** (full 8 KiB prefix scan for ARM/MIPS32/x86 Android/Linux microdumps), **tampered `MDMP`** header fallback, **AFF4**, and **transparent single-stream compressed memory dumps** (`.gz`, `.xz`, `.bz2`, `.zst`).
+- **Deeper native Linux, macOS & Windows analysis:** Added Linux PPID/UID/cmdline/environ/sockstat and ELF `.so` module scanning, macOS XNU `proc` and Mach-O module scanning, Windows 10/11 KPTI/PCID DTB and WOW64 fixes plus Win10 14393/17134 and Win11 26100 `_EPROCESS` layouts, high-signal Linux/macOS/Windows URL/SSH/secret/shell-command indicators, and automatic Volatility 3 ISF symbol suggestions.
+
+## Browser forensics, firmware layout & technique improvements
+
+- **Expanded browser artifact parsers:** Added **IE/Edge Legacy `WebCacheV01.dat` ESE** and **`index.dat`** parsers, **Android WebView** Chromium/cache parsing, **Safari** iOS/macOS SQLite & WebKit storage enrichment, **Firefox** `mozlz4`/IndexedDB/LSNG and cross-platform profile selectors, and broadened Chromium-family cache/storage/extension path coverage.
+- **Expanded firmware layout characterization (`org.martyrdom.firmware.layout`):** Added structural detectors for **CSA Matter OTA** (`0x1beef11e`), **SquashFS v1-v4** (LE/BE), **YAFFS2**, **CramFS**, **RomFS**, **UEFI FV**, **U-Boot FIT/FDT**, **Broadcom TRX**, **Netgear CHK/DNI**, **Buffalo `bgn`**, **UF2**, **Linux ARM64 boot images**, **ARM Cortex-M** vector tables, and large embedded kernel-ELF initramfs binaries.
+- **Extracted NTFS USN journal support (`org.martyrdom.windows.usn`):** Added selector support for extracted `/$Extend/$UsnJrnl_$J` journal files alongside native `$UsnJrnl:$J` streams.
+
+## Distribution
+
+- Updated native builds for Linux, Windows, and macOS on x86-64 and ARM64 with all 209 packaged workers.
+- Check downloaded files against the release's `SHA256SUMS`. Windows packages are unsigned. macOS builds use ad-hoc signing, not a Developer ID signature.
+
+[Full public source comparison](https://github.com/sealldeveloper/martyrdom/compare/v1.0.5...v1.0.6)
+
+---
+
 # Martyrdom Desktop 1.0.5
 
 Changes since the public [1.0.4 release](https://github.com/sealldeveloper/martyrdom/releases/tag/v1.0.4).
