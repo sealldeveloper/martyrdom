@@ -53,8 +53,13 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 [Files]
 Source: {quoted(bundle / '*')}; DestDir: "{{app}}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Icons]
-Name: "{{group}}\\Martyrdom"; Filename: "{{app}}\\martyrdom-desktop.exe"; WorkingDir: "{{app}}"; IconFilename: "{{app}}\\martyrdom-desktop.exe"
-Name: "{{autodesktop}}\\Martyrdom ({arch})"; Filename: "{{app}}\\martyrdom-desktop.exe"; WorkingDir: "{{app}}"; IconFilename: "{{app}}\\martyrdom-desktop.exe"; Tasks: desktopicon
+Name: "{{autoprograms}}\\Martyrdom"; Filename: "{{app}}\\martyrdom-desktop.exe"; WorkingDir: "{{app}}"; IconFilename: "{{app}}\\martyrdom-desktop.exe"; Comment: "Martyrdom Digital Forensics Workbench"; AppUserModelID: "org.martyrdom.Martyrdom.{arch}"
+Name: "{{autodesktop}}\\Martyrdom ({arch})"; Filename: "{{app}}\\martyrdom-desktop.exe"; WorkingDir: "{{app}}"; IconFilename: "{{app}}\\martyrdom-desktop.exe"; Comment: "Martyrdom Digital Forensics Workbench"; AppUserModelID: "org.martyrdom.Martyrdom.{arch}"; Tasks: desktopicon
+[Registry]
+Root: HKA; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\martyrdom-desktop.exe"; ValueType: string; ValueName: ""; ValueData: "{{app}}\\martyrdom-desktop.exe"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\martyrdom-desktop.exe"; ValueType: string; ValueName: "Path"; ValueData: "{{app}}"
+Root: HKA; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Martyrdom.exe"; ValueType: string; ValueName: ""; ValueData: "{{app}}\\martyrdom-desktop.exe"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Martyrdom.exe"; ValueType: string; ValueName: "Path"; ValueData: "{{app}}"
 [Run]
 Filename: "{{app}}\\martyrdom-desktop.exe"; Description: "Launch Martyrdom"; Flags: nowait postinstall skipifsilent
 '''

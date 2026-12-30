@@ -20,6 +20,9 @@ class WindowsInstallerTests(unittest.TestCase):
                          'AppendDefaultDirName=yes',
                          'recursesubdirs createallsubdirs',
                          'UninstallDisplayIcon={app}\\martyrdom-desktop.exe',
+                         'Name: "{autoprograms}\\Martyrdom"',
+                         'AppUserModelID: "org.martyrdom.Martyrdom.x86_64"',
+                         'App Paths\\martyrdom-desktop.exe',
                          'SetupIconFile=', 'IconFilename: "{app}\\martyrdom-desktop.exe"',
                          'Tasks: desktopicon', 'postinstall skipifsilent',
                          'Martyrdom-1.0.0-windows-x86_64-setup'):
