@@ -86,7 +86,17 @@ pub(crate) fn discover_topology(backend: &DiskImageBackend) -> VolumeTopology {
         return apm;
     }
 
-    // 4. Superfloppy / partitionless whole-image fallback.
+    // 4. Probe top-level BSD Disklabel (0x82564557 at sector 1).
+    if let Some(bsd) = try_parse_bsd_disklabel_at(backend, 0, total_len) {
+        return bsd;
+    }
+
+    // 5. Probe top-level Linux LVM2 physical volume (LABELONE / LVM2 001).
+    if let Some(lvm) = try_parse_lvm2_at(backend, 0, total_len) {
+        return lvm;
+    }
+
+    // 6. Superfloppy / partitionless whole-image fallback.
     VolumeTopology {
         kind: VolumeSystemKind::None,
         sector_size: DEFAULT_SECTOR_SIZE,
@@ -288,17 +298,21 @@ fn try_parse_mbr(backend: &DiskImageBackend) -> Option<VolumeTopology> {
         return None;
     }
 
-    // Check for nested GPT volume systems embedded inside MBR partitions
-    // (e.g. GPT-in-MBR forensic test images and nested container partitions).
+    // Check for nested GPT, BSD Disklabel, or Linux LVM2 volume systems embedded
+    // inside MBR partitions.
     let mut expanded = Vec::with_capacity(partitions.len());
     let mut next_slot = 0usize;
     for part in partitions {
         let nested = part
             .byte_offset()
             .zip(part.byte_length())
-            .and_then(|(off, len)| try_parse_gpt_at(backend, off, len, DEFAULT_SECTOR_SIZE));
-        if let Some(gpt) = nested {
-            for mut sub in gpt.partitions {
+            .and_then(|(off, len)| {
+                try_parse_gpt_at(backend, off, len, DEFAULT_SECTOR_SIZE)
+                    .or_else(|| try_parse_bsd_disklabel_at(backend, off, len))
+                    .or_else(|| try_parse_lvm2_at(backend, off, len))
+            });
+        if let Some(sub_topo) = nested {
+            for mut sub in sub_topo.partitions {
                 sub.slot_index = next_slot;
                 next_slot += 1;
                 expanded.push(sub);
@@ -390,6 +404,239 @@ fn try_parse_apm(backend: &DiskImageBackend) -> Option<VolumeTopology> {
     Some(VolumeTopology {
         kind: VolumeSystemKind::MacApm,
         sector_size: block_size,
+        partitions,
+    })
+}
+
+/// Parses a BSD disklabel (`0x82564557` LE/BE) at `base_offset + 512`.
+fn try_parse_bsd_disklabel_at(
+    backend: &DiskImageBackend,
+    base_offset: u64,
+    region_len: u64,
+) -> Option<VolumeTopology> {
+    if region_len < 1024 {
+        return None;
+    }
+    let dl_off = base_offset.checked_add(512)?;
+    let mut buf = [0u8; 512];
+    backend.read_exact(dl_off, &mut buf).ok()?;
+    let m_le = u32::from_le_bytes(buf[0..4].try_into().ok()?);
+    let m_be = u32::from_be_bytes(buf[0..4].try_into().ok()?);
+    let big_endian = match (m_le, m_be) {
+        (0x8256_4557, _) => false,
+        (_, 0x8256_4557) => true,
+        _ => return None,
+    };
+    let u16_at = |o: usize| {
+        let p = [buf[o], buf[o + 1]];
+        if big_endian { u16::from_be_bytes(p) } else { u16::from_le_bytes(p) }
+    };
+    let u32_at = |o: usize| {
+        let p: [u8; 4] = buf[o..o + 4].try_into().unwrap();
+        if big_endian { u32::from_be_bytes(p) } else { u32::from_le_bytes(p) }
+    };
+    // Secondary magic at +132 must also match 0x82564557.
+    if u32_at(132) != 0x8256_4557 {
+        return None;
+    }
+    let nparts = usize::from(u16_at(138)).min(22);
+    if nparts == 0 {
+        return None;
+    }
+    let base_sector = base_offset / DEFAULT_SECTOR_SIZE;
+    let total_sectors = backend.len() / DEFAULT_SECTOR_SIZE;
+    let region_sectors = region_len / DEFAULT_SECTOR_SIZE;
+
+    let mut non_c = Vec::new();
+    let mut all_parts = Vec::new();
+    for i in 0..nparts {
+        let po = 148 + i * 16;
+        if po + 16 > buf.len() {
+            break;
+        }
+        let psize = u64::from(u32_at(po));
+        let poff = u64::from(u32_at(po + 4));
+        if psize == 0 {
+            continue;
+        }
+        // BSD disklabels store offsets either relative to the enclosing MBR slice
+        // (FreeBSD) or absolute from disk start (OpenBSD/NetBSD).
+        let abs_start = if base_sector == 0 {
+            poff
+        } else if poff < base_sector || poff + psize <= region_sectors {
+            base_sector.saturating_add(poff)
+        } else {
+            poff
+        };
+        if abs_start >= total_sectors {
+            continue;
+        }
+        let clamped_len = psize.min(total_sectors.saturating_sub(abs_start));
+        let letter = (b'a' + (i as u8)) as char;
+        let part = DiscoveredPartition {
+            slot_index: i,
+            start_sector: abs_start,
+            length_sectors: clamped_len,
+            sector_size: DEFAULT_SECTOR_SIZE,
+            description: format!("BSD Slice {letter}"),
+            allocated: true,
+        };
+        if i != 2 {
+            non_c.push(part.clone());
+        }
+        all_parts.push(part);
+    }
+    let partitions = if !non_c.is_empty() { non_c } else { all_parts };
+    if partitions.is_empty() {
+        return None;
+    }
+    Some(VolumeTopology {
+        kind: VolumeSystemKind::Dos,
+        sector_size: DEFAULT_SECTOR_SIZE,
+        partitions,
+    })
+}
+
+/// Parses single-PV linear Linux LVM2 logical volumes (`LABELONE` + `LVM2 001`).
+fn try_parse_lvm2_at(
+    backend: &DiskImageBackend,
+    base_offset: u64,
+    region_len: u64,
+) -> Option<VolumeTopology> {
+    if region_len < 16384 {
+        return None;
+    }
+    // Check sectors 0..4 for the LVM2 physical volume label ("LABELONE" + "LVM2 001").
+    let mut found_pv = false;
+    let mut sec = [0u8; 512];
+    for s in 0..4u64 {
+        if backend.read_exact(base_offset + s * 512, &mut sec).is_ok()
+            && &sec[0..8] == b"LABELONE"
+            && &sec[24..32] == b"LVM2 001"
+        {
+            found_pv = true;
+            break;
+        }
+    }
+    if !found_pv {
+        return None;
+    }
+    // Read up to 256 KiB of the LVM2 metadata area to find the latest text VG config.
+    let meta_len = region_len.min(256 * 1024) as usize;
+    let mut meta = vec![0u8; meta_len];
+    backend.read_exact(base_offset, &mut meta).ok()?;
+
+    // Locate the LVM2 MDA header: 4-byte CRC32 followed by 16-byte magic ` LVM2 x[5A%r0N*>`.
+    let mda_magic = b" LVM2 x[5A%r0N*>";
+    let mda_magic_pos = meta.windows(mda_magic.len()).position(|w| w == mda_magic)?;
+    let mda_hdr = mda_magic_pos.checked_sub(4)?;
+    if mda_hdr + 64 > meta.len() {
+        return None;
+    }
+    // Raw location descriptor 0 starts at mda_hdr + 40: (offset u64, size u64, checksum u32, flags u32)
+    let raw_off = u64::from_le_bytes(meta[mda_hdr + 40..mda_hdr + 48].try_into().ok()?) as usize;
+    let raw_sz = u64::from_le_bytes(meta[mda_hdr + 48..mda_hdr + 56].try_into().ok()?) as usize;
+    let text_start = mda_hdr.checked_add(raw_off)?;
+    let text_end = text_start.checked_add(raw_sz)?.min(meta.len());
+    if text_start >= text_end {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&meta[text_start..text_end]);
+
+    // Extract extent_size (in 512-byte sectors) and pv0 pe_start (in 512-byte sectors).
+    let parse_kv_u64 = |src: &str, key: &str| -> Option<u64> {
+        for line in src.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix(key)
+                && let Some(val) = rest.trim_start().strip_prefix('=')
+            {
+                let num = val.trim().split_whitespace().next()?;
+                if let Ok(v) = num.parse::<u64>() {
+                    return Some(v);
+                }
+            }
+        }
+        None
+    };
+
+    let extent_size = parse_kv_u64(&text, "extent_size")?;
+    let pe_start = parse_kv_u64(&text, "pe_start")?;
+    if extent_size == 0 {
+        return None;
+    }
+
+    let lv_sec_start = text.find("logical_volumes")?;
+    let lv_block = &text[lv_sec_start..];
+    let base_sector = base_offset / DEFAULT_SECTOR_SIZE;
+    let total_sectors = backend.len() / DEFAULT_SECTOR_SIZE;
+
+    let mut partitions = Vec::new();
+    let mut cur_lv_name: Option<String> = None;
+    let mut cur_ext_count: Option<u64> = None;
+    let mut in_stripes = false;
+    let mut depth = 0i32;
+
+    for raw_line in lv_block.lines() {
+        let line = raw_line.trim();
+        let opens = line.chars().filter(|&c| c == '{').count() as i32;
+        let closes = line.chars().filter(|&c| c == '}').count() as i32;
+        if depth == 1 && opens > 0 {
+            let name = line.split('{').next().unwrap_or("").trim();
+            if !name.is_empty() && name != "logical_volumes" {
+                cur_lv_name = Some(name.to_owned());
+                cur_ext_count = None;
+            }
+        }
+        if let Some(rest) = line.strip_prefix("extent_count")
+            && let Some(val) = rest.trim_start().strip_prefix('=')
+            && let Ok(ec) = val.trim().parse::<u64>()
+        {
+            cur_ext_count = Some(ec);
+        }
+        if line.starts_with("stripes") && line.contains('[') {
+            in_stripes = true;
+        }
+        if in_stripes {
+            if let Some((_, after_comma)) = line.split_once(',') {
+                let pe_str = after_comma.trim().trim_end_matches(']').trim();
+                if let Ok(start_pe) = pe_str.parse::<u64>()
+                    && let Some(ec) = cur_ext_count
+                {
+                    let start_sec = base_sector
+                        .saturating_add(pe_start)
+                        .saturating_add(start_pe.saturating_mul(extent_size));
+                    let len_sec = ec.saturating_mul(extent_size);
+                    if start_sec < total_sectors && len_sec > 0 {
+                        partitions.push(DiscoveredPartition {
+                            slot_index: partitions.len(),
+                            start_sector: start_sec,
+                            length_sectors: len_sec.min(total_sectors.saturating_sub(start_sec)),
+                            sector_size: DEFAULT_SECTOR_SIZE,
+                            description: format!(
+                                "LVM2 LV ({})",
+                                cur_lv_name.as_deref().unwrap_or("lv")
+                            ),
+                            allocated: true,
+                        });
+                    }
+                }
+            }
+            if line.contains(']') {
+                in_stripes = false;
+            }
+        }
+        depth += opens - closes;
+        if depth <= 0 && !partitions.is_empty() {
+            break;
+        }
+    }
+
+    if partitions.is_empty() {
+        return None;
+    }
+    Some(VolumeTopology {
+        kind: VolumeSystemKind::Dos,
+        sector_size: DEFAULT_SECTOR_SIZE,
         partitions,
     })
 }
@@ -613,5 +860,38 @@ mod tests {
         assert_eq!(topo.partitions.len(), 1);
         assert_eq!(topo.partitions[0].start_sector, 192);
         assert_eq!(topo.partitions[0].length_sectors, 512);
+    }
+
+    #[test]
+    fn discovers_bsd_disklabel_and_lvm2_linear_lv() {
+        // 1. BSD Disklabel at sector 1 with partition 'a' at sector 16, len 1000
+        let mut bsd = vec![0u8; 2048 * 512];
+        let dl = 512;
+        bsd[dl..dl + 4].copy_from_slice(&0x8256_4557u32.to_le_bytes());
+        bsd[dl + 132..dl + 136].copy_from_slice(&0x8256_4557u32.to_le_bytes());
+        bsd[dl + 138..dl + 140].copy_from_slice(&8u16.to_le_bytes());
+        bsd[dl + 148..dl + 152].copy_from_slice(&1000u32.to_le_bytes()); // part 'a' size
+        bsd[dl + 152..dl + 156].copy_from_slice(&16u32.to_le_bytes()); // part 'a' offset
+        let backend_bsd = DiskImageBackend::from_bytes(bsd);
+        let topo_bsd = discover_topology(&backend_bsd);
+        assert_eq!(topo_bsd.partitions.len(), 1);
+        assert_eq!(topo_bsd.partitions[0].start_sector, 16);
+        assert_eq!(topo_bsd.partitions[0].length_sectors, 1000);
+
+        // 2. Linux LVM2 single-PV linear LV
+        let mut lvm = vec![0u8; 16384 * 512];
+        lvm[512..520].copy_from_slice(b"LABELONE");
+        lvm[536..544].copy_from_slice(b"LVM2 001");
+        let mda = 4096usize;
+        lvm[mda + 4..mda + 20].copy_from_slice(b" LVM2 x[5A%r0N*>");
+        let vg_text = b"vg0 {\nextent_size = 8192\nphysical_volumes {\npv0 {\npe_start = 2048\n}\n}\nlogical_volumes {\nlv0 {\nsegment1 {\nextent_count = 1\nstripes = [\n\"pv0\", 0\n]\n}\n}\n}\n}\n";
+        lvm[mda + 40..mda + 48].copy_from_slice(&512u64.to_le_bytes());
+        lvm[mda + 48..mda + 56].copy_from_slice(&(vg_text.len() as u64).to_le_bytes());
+        lvm[mda + 512..mda + 512 + vg_text.len()].copy_from_slice(vg_text);
+        let backend_lvm = DiskImageBackend::from_bytes(lvm);
+        let topo_lvm = discover_topology(&backend_lvm);
+        assert_eq!(topo_lvm.partitions.len(), 1);
+        assert_eq!(topo_lvm.partitions[0].start_sector, 2048);
+        assert_eq!(topo_lvm.partitions[0].length_sectors, 8192);
     }
 }

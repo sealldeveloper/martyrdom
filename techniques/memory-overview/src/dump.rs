@@ -358,31 +358,12 @@ fn container<R: Read + Seek>(file: &mut R, size: u64, h: &[u8], a: &mut Value) -
     } else if h.starts_with(b"KDUMP   ") || h.starts_with(b"DISKDUMP") {
         a["platform"] = json!("linux");
         "vmcore"
-    } else if h[..h.len().min(512)]
-        .windows(34)
-        .any(|w| w == b"-----BEGIN BREAKPAD MICRODUMP-----")
-    {
-        if let Ok(text) = std::str::from_utf8(h) {
-            for line in text.lines().take(24) {
-                let body = line
-                    .split_once(": ")
-                    .map(|(_, r)| r)
-                    .unwrap_or(line)
-                    .trim_start();
-                if let Some(rest) = body.strip_prefix("O ") {
-                    let mut parts = rest.split_whitespace();
-                    match parts.next() {
-                        Some("L" | "A") => a["platform"] = json!("linux"),
-                        Some("M") => a["platform"] = json!("macos"),
-                        Some("W") => a["platform"] = json!("windows"),
-                        _ => {}
-                    }
-                    if let Some(arch) = parts.next() {
-                        a["architecture"] = json!(arch);
-                    }
-                    break;
-                }
-            }
+    } else if let Some((plat, arch)) = parse_breakpad_microdump(file, size)? {
+        if let Some(p) = plat {
+            a["platform"] = json!(p);
+        }
+        if let Some(ar) = arch {
+            a["architecture"] = json!(ar);
         }
         "breakpad-microdump"
     } else if h.starts_with(b"EVF\x09\x0d\x0a\xff\0") || h.starts_with(b"LVF\x09\x0d\x0a\xff\0") {
@@ -409,6 +390,47 @@ fn container<R: Read + Seek>(file: &mut R, size: u64, h: &[u8], a: &mut Value) -
     };
     a["format"] = json!(format);
     Ok(())
+}
+
+fn parse_breakpad_microdump<R: Read + Seek>(
+    file: &mut R,
+    size: u64,
+) -> io::Result<Option<(Option<&'static str>, Option<String>)>> {
+    let n = size.min(8192) as usize;
+    if n < 34 {
+        return Ok(None);
+    }
+    let mut buf = vec![0u8; n];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut buf)?;
+    const MARKER: &[u8] = b"-----BEGIN BREAKPAD MICRODUMP-----";
+    let Some(pos) = buf.windows(MARKER.len()).position(|w| w == MARKER) else {
+        return Ok(None);
+    };
+    let tail = String::from_utf8_lossy(&buf[pos..]);
+    let mut plat = None;
+    let mut arch = None;
+    for line in tail.lines().take(64) {
+        let body = line
+            .split_once(": ")
+            .map(|(_, r)| r)
+            .unwrap_or(line)
+            .trim_start();
+        if let Some(rest) = body.strip_prefix("O ") {
+            let mut parts = rest.split_whitespace();
+            plat = match parts.next() {
+                Some("L" | "A") => Some("linux"),
+                Some("M") => Some("macos"),
+                Some("W") => Some("windows"),
+                _ => None,
+            };
+            if let Some(a) = parts.next() {
+                arch = Some(a.to_owned());
+            }
+            break;
+        }
+    }
+    Ok(Some((plat, arch)))
 }
 
 fn vmware_guest_os_to_platform(guest_os: &str) -> Option<&'static str> {
@@ -1798,7 +1820,9 @@ fn elf<R: Read + Seek>(file: &mut R, size: u64, h: &[u8], a: &mut Value) -> io::
         40 => "arm",
         183 => "arm64",
         21 => "ppc64",
+        22 => "s390x",
         243 => "riscv",
+        258 => "loongarch64",
         _ => "unknown",
     });
 
@@ -2150,5 +2174,21 @@ mod tests {
         let info = inspect(&path, &AtomicBool::new(false)).unwrap();
         assert_eq!(info["format"], "minidump");
         assert_eq!(info["platform"], "windows");
+    }
+
+    #[test]
+    fn parses_breakpad_microdump_past_64_byte_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("micro.dmp");
+        let text = concat!(
+            "01-25 09:57:54.139 F/google-breakpad(23467): -----BEGIN BREAKPAD MICRODUMP-----\n",
+            "01-25 09:57:54.139 F/google-breakpad(23467): V Chrome_Android:49.0.2623.15\n",
+            "01-25 09:57:54.139 F/google-breakpad(23467): O A x86 04 i686 Android/5.0\n",
+        );
+        std::fs::write(&path, text).unwrap();
+        let info = inspect(&path, &AtomicBool::new(false)).unwrap();
+        assert_eq!(info["format"], "breakpad-microdump");
+        assert_eq!(info["platform"], "linux");
+        assert_eq!(info["architecture"], "x86");
     }
 }

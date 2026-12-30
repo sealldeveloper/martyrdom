@@ -36,6 +36,7 @@ pub(crate) mod squashfs_fs;
 pub(crate) mod ubi_fs;
 pub(crate) mod udf_fs;
 pub(crate) mod uefi_fs;
+pub(crate) mod ufs_fs;
 pub(crate) mod xfs_fs;
 pub(crate) mod xiso_fs;
 
@@ -62,6 +63,7 @@ use self::squashfs_fs::DirectSquashfsVolume;
 use self::ubi_fs::DirectUbiVolume;
 use self::udf_fs::DirectUdfVolume;
 use self::uefi_fs::DirectUefiVolume;
+use self::ufs_fs::DirectUfsVolume;
 use self::xfs_fs::DirectXfsVolume;
 use self::xiso_fs::DirectXisoVolume;
 
@@ -86,6 +88,7 @@ pub(crate) enum DirectVolume {
     Fit(DirectFitVolume),
     Iot(DirectIotVolume),
     Uefi(DirectUefiVolume),
+    Ufs(DirectUfsVolume),
 }
 
 impl DirectVolume {
@@ -141,6 +144,9 @@ impl DirectVolume {
         if let Some(xfs) = DirectXfsVolume::open(backend, fs_offset) {
             return Some(Self::Xfs(xfs));
         }
+        if let Some(ufs) = DirectUfsVolume::open(backend, fs_offset) {
+            return Some(Self::Ufs(ufs));
+        }
         if let Some(sq) = DirectSquashfsVolume::open(backend, fs_offset) {
             return Some(Self::Squashfs(sq));
         }
@@ -179,6 +185,7 @@ impl DirectVolume {
             Self::Fit(_) => "U-Boot FIT",
             Self::Iot(iot) => iot.kind_name(),
             Self::Uefi(_) => "UEFI FV",
+            Self::Ufs(u) => if u.is_ufs2 { "UFS2" } else { "UFS1" },
         }
     }
 
@@ -258,6 +265,9 @@ impl DirectVolume {
             Self::Uefi(uefi) => {
                 uefi.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
             }
+            Self::Ufs(ufs) => {
+                ufs.stream_file_slice(backend, meta_addr, expected_size, offset, length, writer)
+            }
         }
     }
 }
@@ -330,6 +340,7 @@ pub(crate) fn catalog_disk_image(
             DirectVolume::Fit(fit) => fit.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Iot(iot) => iot.catalog_into(&backend, parent_obj_id, &mut builder),
             DirectVolume::Uefi(uefi) => uefi.catalog_into(&backend, parent_obj_id, &mut builder),
+            DirectVolume::Ufs(ufs) => ufs.catalog_into(&backend, parent_obj_id, &mut builder),
         };
         if added > 0 {
             total_entries += added;
@@ -408,6 +419,9 @@ pub(crate) fn catalog_disk_image(
                 }
                 DirectVolume::Uefi(uefi) => {
                     uefi.catalog_into(&backend, builder.image_obj_id, &mut builder)
+                }
+                DirectVolume::Ufs(ufs) => {
+                    ufs.catalog_into(&backend, builder.image_obj_id, &mut builder)
                 }
             };
             total_entries += added;
@@ -621,7 +635,7 @@ fn discover_embedded_firmware_fs(backend: &DiskImageBackend) -> Option<(u64, Dir
                     || slice.get(i..i + 6) == Some(b"070702"))
             {
                 let off = pos + i as u64;
-                if off > 0 {
+                if off > 0 && DirectCpioVolume::open(backend, off).is_some() {
                     first_cpio = Some(off);
                 }
             }

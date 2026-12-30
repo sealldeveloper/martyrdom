@@ -39,7 +39,7 @@ impl DirectCpioVolume {
     pub(crate) fn open(backend: &DiskImageBackend, fs_offset: u64) -> Option<Self> {
         let mut magic = [0u8; 6];
         backend.read_exact(fs_offset, &mut magic).ok()?;
-        if &magic != b"070701" && &magic != b"070702" {
+        if &magic != b"070701" && &magic != b"070702" && &magic != b"070707" {
             return None;
         }
         let parsed = parse_cpio_entries(backend, fs_offset)?;
@@ -282,11 +282,21 @@ fn parse_hex_u32(slice: &[u8]) -> Option<u32> {
     u32::from_str_radix(s, 16).ok()
 }
 
+fn parse_oct_u64(slice: &[u8]) -> Option<u64> {
+    let s = std::str::from_utf8(slice).ok()?;
+    u64::from_str_radix(s, 8).ok()
+}
+
 fn align4(v: u64) -> u64 {
     (v + 3) & !3
 }
 
 fn parse_cpio_entries(backend: &DiskImageBackend, fs_offset: u64) -> Option<Vec<CpioEntry>> {
+    let mut magic = [0u8; 6];
+    backend.read_exact(fs_offset, &mut magic).ok()?;
+    if &magic == b"070707" {
+        return parse_cpio_odc_entries(backend, fs_offset);
+    }
     let total_len = backend.len();
     let mut pos = fs_offset;
     let mut hdr = [0u8; CPIO_HDR_LEN];
@@ -366,6 +376,75 @@ fn parse_cpio_entries(backend: &DiskImageBackend, fs_offset: u64) -> Option<Vec<
             });
         }
         pos = fs_offset + align4((data_off - fs_offset) + filesize);
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+fn parse_cpio_odc_entries(backend: &DiskImageBackend, fs_offset: u64) -> Option<Vec<CpioEntry>> {
+    const ODC_HDR_LEN: usize = 76;
+    let total_len = backend.len();
+    let mut pos = fs_offset;
+    let mut hdr = [0u8; ODC_HDR_LEN];
+    let mut out = Vec::new();
+    let mut next_meta = 2u64;
+
+    while pos + ODC_HDR_LEN as u64 <= total_len && out.len() < MAX_CPIO_ENTRIES {
+        if backend.read_exact(pos, &mut hdr).is_err() {
+            break;
+        }
+        if &hdr[0..6] != b"070707" {
+            if out.is_empty() {
+                return None;
+            }
+            break;
+        }
+        let mode = parse_oct_u64(&hdr[18..24])? as u32;
+        let uid = parse_oct_u64(&hdr[24..30])? as u32;
+        let gid = parse_oct_u64(&hdr[30..36])? as u32;
+        let mtime = parse_oct_u64(&hdr[48..59])?;
+        let namesize = parse_oct_u64(&hdr[59..65])? as usize;
+        let filesize = parse_oct_u64(&hdr[65..76])?;
+        if namesize == 0 || namesize > 4096 {
+            break;
+        }
+        let name_off = pos + ODC_HDR_LEN as u64;
+        if name_off + namesize as u64 > total_len {
+            break;
+        }
+        let mut name_buf = vec![0u8; namesize];
+        if backend.read_exact(name_off, &mut name_buf).is_err() {
+            break;
+        }
+        let name_raw = name_buf.split(|&b| b == 0).next().unwrap_or(&[]);
+        let name = String::from_utf8_lossy(name_raw).into_owned();
+        let data_off = name_off + namesize as u64;
+        if data_off.saturating_add(filesize) > total_len {
+            break;
+        }
+        if name == "TRAILER!!!" {
+            break;
+        }
+        let ftype = mode & 0o170000;
+        let is_dir = ftype == 0o040000;
+        let is_symlink = ftype == 0o120000;
+        let norm = name.trim_start_matches("./").trim_start_matches('/').to_owned();
+        if !norm.is_empty() && norm != "." {
+            let meta_addr = next_meta;
+            next_meta += 1;
+            out.push(CpioEntry {
+                meta_addr,
+                data_offset: data_off,
+                size: filesize,
+                mode,
+                uid,
+                gid,
+                mtime,
+                is_dir,
+                is_symlink,
+                path: norm,
+            });
+        }
+        pos = data_off.saturating_add(filesize);
     }
     if out.is_empty() { None } else { Some(out) }
 }

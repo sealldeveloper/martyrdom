@@ -327,14 +327,14 @@ fn fast_reject_non_firmware(
         }
     }
     let head = &buf[..filled];
-    if is_known_non_firmware_header(head) {
+    if is_known_non_firmware_header(head, file_size) {
         Ok(Some(filled as u64))
     } else {
         Ok(None)
     }
 }
 
-fn is_known_non_firmware_header(head: &[u8]) -> bool {
+fn is_known_non_firmware_header(head: &[u8], file_size: u64) -> bool {
     if head.len() < 4 {
         return false;
     }
@@ -347,9 +347,27 @@ fn is_known_non_firmware_header(head: &[u8]) -> bool {
             return true;
         }
     }
+    // ELF: skip ordinary userland ELF binaries, but allow large embedded kernel ELFs
+    // (e.g., OpenWrt Octeon/MIPS/ARM/PPC/RISC-V initramfs-kernel.bin) that embed CPIO/SquashFS.
+    if head.starts_with(b"\x7fELF") {
+        let is_embedded_kernel_elf = head.len() >= 20 && file_size >= 1024 * 1024 && {
+            let le = head[5] == 1;
+            let e_type = if le {
+                u16::from_le_bytes([head[16], head[17]])
+            } else {
+                u16::from_be_bytes([head[16], head[17]])
+            };
+            let e_machine = if le {
+                u16::from_le_bytes([head[18], head[19]])
+            } else {
+                u16::from_be_bytes([head[18], head[19]])
+            };
+            e_type == 2 && matches!(e_machine, 8 | 20 | 21 | 40 | 183 | 243)
+        };
+        return !is_embedded_kernel_elf;
+    }
     // Common desktop/OS binary formats that are never embedded flash firmware layouts
     const MAGICS: &[&[u8]] = &[
-        b"\x7fELF",
         b"\xfe\xed\xfa\xce",
         b"\xce\xfa\xed\xfe",
         b"\xfe\xed\xfa\xcf",

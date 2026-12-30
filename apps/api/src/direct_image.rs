@@ -148,6 +148,7 @@ pub(crate) enum DiskImageBackend {
     VhdDynamic(VhdDynamicImage),
     VmdkSparse(VmdkSparseImage),
     Dmg(DmgImage),
+    SparseImage(AppleSparseImage),
     Vhdx(crate::virtual_disk::VhdxImage),
     Vdi(crate::virtual_disk::VdiImage),
     Qcow2(crate::virtual_disk::Qcow2Image),
@@ -157,6 +158,77 @@ pub(crate) enum DiskImageBackend {
 impl DiskImageBackend {
     pub(crate) fn from_bytes(bytes: Vec<u8>) -> Self {
         Self::Memory(Arc::from(bytes))
+    }
+}
+
+/// Pure-Rust Apple `.sparseimage` (`sprs`) band-mapped container reader.
+pub(crate) struct AppleSparseImage {
+    file: ConcurrentFile,
+    file_len: u64,
+    virtual_len: u64,
+    band_bytes: u64,
+    band_map: Vec<u32>,
+}
+
+impl AppleSparseImage {
+    fn open(path: &Path, file: File, file_len: u64) -> io::Result<Option<Self>> {
+        if file_len < 4096 {
+            return Ok(None);
+        }
+        let mut hdr = [0u8; 64];
+        read_exact_at(&file, 0, &mut hdr)?;
+        if &hdr[0..4] != b"sprs" {
+            return Ok(None);
+        }
+        let sec_per_band = u32::from_be_bytes(hdr[8..12].try_into().unwrap()) as u64;
+        let tot_sec = u32::from_be_bytes(hdr[16..20].try_into().unwrap()) as u64;
+        if sec_per_band == 0 || tot_sec == 0 {
+            return Ok(None);
+        }
+        let band_bytes = sec_per_band.saturating_mul(512);
+        let virtual_len = tot_sec.saturating_mul(512);
+        let num_bands = tot_sec.div_ceil(sec_per_band) as usize;
+        if num_bands == 0 || num_bands > 1008 {
+            return Ok(None);
+        }
+        let mut map_raw = vec![0u8; num_bands * 4];
+        read_exact_at(&file, 64, &mut map_raw)?;
+        let band_map: Vec<u32> = map_raw
+            .chunks_exact(4)
+            .map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        Ok(Some(Self {
+            file: ConcurrentFile::from_open(path, file),
+            file_len,
+            virtual_len,
+            band_bytes,
+            band_map,
+        }))
+    }
+
+    fn read_exact(&self, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
+        while !buf.is_empty() {
+            let band_idx = (offset / self.band_bytes) as usize;
+            let in_band = offset % self.band_bytes;
+            let take = ((self.band_bytes - in_band) as usize).min(buf.len());
+            let phys_band = self.band_map.get(band_idx).copied().unwrap_or(0);
+            if phys_band == 0 {
+                buf[..take].fill(0);
+            } else {
+                let phys_off = 4096u64
+                    .saturating_add(u64::from(phys_band - 1).saturating_mul(self.band_bytes))
+                    .saturating_add(in_band);
+                if phys_off.saturating_add(take as u64) <= self.file_len {
+                    self.file.read_exact_at(phys_off, &mut buf[..take])?;
+                } else {
+                    buf[..take].fill(0);
+                }
+            }
+            offset += take as u64;
+            let (_, rest) = buf.split_at_mut(take);
+            buf = rest;
+        }
+        Ok(())
     }
 }
 
@@ -745,6 +817,7 @@ impl DiskImageBackend {
                 && lower != "qcow2"
                 && lower != "vmdk"
                 && lower != "dmg"
+                && lower != "sparseimage"
             {
                 return Ok(None);
             }
@@ -771,6 +844,10 @@ impl DiskImageBackend {
             if &magic[..4] == b"QFI\xfb" && segments.len() == 1 {
                 return crate::virtual_disk::Qcow2Image::open(&segments[0], first, first_len)
                     .map(|opt| opt.map(DiskImageBackend::Qcow2));
+            }
+            if &magic[..4] == b"sprs" && segments.len() == 1 {
+                return AppleSparseImage::open(&segments[0], first, first_len)
+                    .map(|opt| opt.map(DiskImageBackend::SparseImage));
             }
             if &magic[..4] == b"EVF2" || &magic[..8] == b"ADSEGMEN" {
                 return Ok(None);
@@ -830,6 +907,7 @@ impl DiskImageBackend {
             DiskImageBackend::VhdDynamic(vhd) => vhd.virtual_len,
             DiskImageBackend::VmdkSparse(vmdk) => vmdk.virtual_len,
             DiskImageBackend::Dmg(dmg) => dmg.virtual_len,
+            DiskImageBackend::SparseImage(s) => s.virtual_len,
             DiskImageBackend::Vhdx(vhdx) => vhdx.len(),
             DiskImageBackend::Vdi(vdi) => vdi.len(),
             DiskImageBackend::Qcow2(qcow2) => qcow2.len(),
@@ -854,6 +932,7 @@ impl DiskImageBackend {
             DiskImageBackend::VhdDynamic(vhd) => vhd.read_exact(offset, buf),
             DiskImageBackend::VmdkSparse(vmdk) => vmdk.read_exact(offset, buf),
             DiskImageBackend::Dmg(dmg) => dmg.read_exact(offset, buf),
+            DiskImageBackend::SparseImage(s) => s.read_exact(offset, buf),
             DiskImageBackend::Vhdx(vhdx) => vhdx.read_exact(offset, buf),
             DiskImageBackend::Vdi(vdi) => vdi.read_exact(offset, buf),
             DiskImageBackend::Qcow2(qcow2) => qcow2.read_exact(offset, buf),

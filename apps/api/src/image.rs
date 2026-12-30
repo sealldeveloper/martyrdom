@@ -125,7 +125,7 @@ pub fn image_type_for_path(path: &Path) -> Option<&'static str> {
 }
 
 pub fn supported_image_extensions() -> &'static str {
-    ".img, .dd, .raw, .ntfs, .ext2/.ext3/.ext4, .fat/.fat16/.fat32/.exfat, .xfs, .squashfs/.sqsh/.sfs, .hfs/.apfs, .vfd/.flp, split .001, .iso, .dmg, .ad1, .zip, .7z, .ova, .tar, .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz, .tar.zst/.tzst, .rar, .gz/.bz2/.xz/.zst, .E01/.Ex01, .aff/.afd/.afm, .vhdx, .vdi, .qcow2/.qcow, standalone supported streamOptimized/flat .vmdk, or fixed/dynamic .vhd"
+    ".img, .dd, .raw, .ntfs, .ext2/.ext3/.ext4, .fat/.fat16/.fat32/.exfat, .xfs, .squashfs/.sqsh/.sfs, .hfs/.apfs, .vfd/.flp, split .000/.001, .iso, .dmg, .sparseimage, .ad1, .zip, .7z, .ova, .tar, .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz, .tar.zst/.tzst, .rar, .gz/.bz2/.xz/.zst, .E01/.Ex01, .aff/.afd/.afm, .vhdx, .vdi, .qcow2/.qcow, standalone supported streamOptimized/flat .vmdk, or fixed/dynamic .vhd"
 }
 
 /// Resolve a Sleuth Kit CLI executable (`tsk_loaddb`, `icat`, `fls`, `istat`,
@@ -380,6 +380,7 @@ fn classify_extension(extension: &str) -> Option<(&'static str, bool)> {
         | "romfs" => Some(("Firmware image", false)),
         "iso" => Some(("ISO image", false)),
         "dmg" => Some(("Apple DMG image", false)),
+        "sparseimage" => Some(("Apple sparse disk image", false)),
         "vhdx" => Some(("Hyper-V virtual disk (VHDX)", false)),
         "vdi" => Some(("VirtualBox disk image (VDI)", false)),
         "qcow2" | "qcow" => Some(("QEMU QCOW2 disk image", false)),
@@ -528,6 +529,18 @@ fn validate_container_compatibility(
             }
             Ok(Some("dmg"))
         }
+        "sparseimage" => {
+            use std::io::Read;
+            let size = fs::metadata(path)?.len();
+            let mut magic = [0u8; 4];
+            let mut f = fs::File::open(path)?;
+            if size < 4096 || f.read_exact(&mut magic).is_err() || &magic != b"sprs" {
+                return Err(AppError::BadRequest(
+                    "invalid or truncated Apple sparseimage container".into(),
+                ));
+            }
+            Ok(Some("sparseimage"))
+        }
         "vhdx" => {
             use std::io::Read;
             let size = fs::metadata(path)?.len();
@@ -617,7 +630,13 @@ fn collect_segments(selected: &Path, selected_extension: &str) -> AppResult<Vec<
 
     segments.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
     segments.dedup_by(|left, right| left.1 == right.1);
-    if segments.first().map(|entry| entry.0) != Some(1) {
+    let first_num = segments.first().map(|entry| entry.0);
+    let valid_first = if selected_kind.0 == "raw" {
+        matches!(first_num, Some(0) | Some(1))
+    } else {
+        first_num == Some(1)
+    };
+    if !valid_first {
         return Err(AppError::BadRequest(format!(
             "the first {} segment is missing (expected .{})",
             selected_kind.0,

@@ -192,7 +192,7 @@ fn detect_reader<R: Read + Seek>(file: &mut R, size: u64) -> io::Result<Option<&
         } else if is_macho_core(&head) {
             return Ok(Some("mac"));
         } else if head.len() >= 34
-            && head[..head.len().min(512)]
+            && head[..head.len().min(8192)]
                 .windows(34)
                 .any(|w| w == b"-----BEGIN BREAKPAD MICRODUMP-----")
         {
@@ -885,8 +885,11 @@ fn detect_elf_core_platform_reader<R: Read + Seek>(
 }
 
 fn detect_breakpad_microdump_platform(bytes: &[u8]) -> Option<&'static str> {
-    let head = std::str::from_utf8(&bytes[..bytes.len().min(4096)]).ok()?;
-    for line in head.lines().take(24) {
+    let slice = &bytes[..bytes.len().min(8192)];
+    const MARKER: &[u8] = b"-----BEGIN BREAKPAD MICRODUMP-----";
+    let start = slice.windows(MARKER.len()).position(|w| w == MARKER)?;
+    let head = String::from_utf8_lossy(&slice[start..]);
+    for line in head.lines().take(64) {
         let body = line
             .split_once(": ")
             .map(|(_, r)| r)
