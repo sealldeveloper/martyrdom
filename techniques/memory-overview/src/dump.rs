@@ -242,6 +242,43 @@ fn inspect_format<R: Read + Seek>(file: &mut R, size: u64, a: &mut Value) -> io:
         if len >= 32 {
             minidump(file, size, &h, a)?;
         }
+        // Handle CTF/corrupted MDMP headers (e.g., PAGEPAGE-overwritten headers on a
+        // full crash dump or raw memory dump) by falling back to body OS heuristics.
+        if a["platform"] == "unknown" && size >= 4096 {
+            let mut probe = json!({"format":"raw", "platform":"unknown", "architecture":"unknown"});
+            let _ = kuser_shared_data(file, &mut probe);
+            if probe["platform"] == "unknown" {
+                let _ = windows_kernel_raw(file, size, &mut probe);
+            }
+            if probe["platform"] == "unknown" {
+                let _ = unix_kernel_banner_raw(file, size, &mut probe);
+            }
+            if probe["platform"] == "unknown" {
+                // Quick bounded prefix scan for KDBG / Windows OS banner on tampered crash dumps.
+                let scan_len = size.min(256 * 1024) as usize;
+                let mut buf = vec![0u8; scan_len];
+                if file.seek(SeekFrom::Start(0)).is_ok() && file.read_exact(&mut buf).is_ok() {
+                    if buf.windows(4).any(|w| w == b"KDBG")
+                        || buf.windows(10).any(|w| w == b"Windows 7 ")
+                        || buf.windows(11).any(|w| w == b"Windows 10 ")
+                        || buf.windows(11).any(|w| w == b"Windows 11 ")
+                        || buf.windows(12).any(|w| w == b"ntoskrnl.exe")
+                        || buf.windows(12).any(|w| w == b"ntkrnlmp.pdb")
+                    {
+                        probe["platform"] = json!("windows");
+                    }
+                }
+            }
+            if probe["platform"] != "unknown" {
+                a["platform"] = probe["platform"].clone();
+                if a["architecture"] == "unknown" && probe["architecture"] != "unknown" {
+                    a["architecture"] = probe["architecture"].clone();
+                }
+                if a.get("system_version").is_none() && probe.get("system_version").is_some() {
+                    a["system_version"] = probe["system_version"].clone();
+                }
+            }
+        }
     } else if h[..len].starts_with(b"\x7fELF") {
         elf(file, size, &h[..len], a)?;
     } else if is_macho_magic(&h[..len]) {
@@ -2097,5 +2134,21 @@ mod tests {
             assert_eq!(info["suggested_isf_os"], "linux");
             assert_eq!(info["suggested_isf_kernel"], "6.11.4-arch1-1");
         }
+    }
+
+    #[test]
+    fn tampered_mdmp_header_falls_back_to_windows_body_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tampered.dmp");
+        let mut raw = vec![0u8; 8192];
+        raw[0..8].copy_from_slice(b"MDMP\x4c\x06\x02\x00");
+        raw[8..24].copy_from_slice(b"PAGEPAGEPAGEPAGE");
+        raw[0x1120..0x1133].copy_from_slice(b"Windows 7 Ultimate\0");
+        raw[0x115c..0x1160].copy_from_slice(b"KDBG");
+        std::fs::write(&path, &raw).unwrap();
+
+        let info = inspect(&path, &AtomicBool::new(false)).unwrap();
+        assert_eq!(info["format"], "minidump");
+        assert_eq!(info["platform"], "windows");
     }
 }

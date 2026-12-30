@@ -71,7 +71,7 @@ pub(crate) fn discover_topology(backend: &DiskImageBackend) -> VolumeTopology {
 
     // 1. Probe GPT (512-byte sectors first, then 4096-byte sectors).
     for sector_size in [512_u64, 4096_u64] {
-        if let Some(gpt) = try_parse_gpt(backend, sector_size) {
+        if let Some(gpt) = try_parse_gpt_at(backend, 0, total_len, sector_size) {
             return gpt;
         }
     }
@@ -101,15 +101,22 @@ pub(crate) fn discover_topology(backend: &DiskImageBackend) -> VolumeTopology {
     }
 }
 
-fn try_parse_gpt(backend: &DiskImageBackend, sector_size: u64) -> Option<VolumeTopology> {
-    let total_len = backend.len();
-    let total_sectors = total_len / sector_size;
+fn try_parse_gpt_at(
+    backend: &DiskImageBackend,
+    base_offset: u64,
+    region_len: u64,
+    sector_size: u64,
+) -> Option<VolumeTopology> {
+    let total_sectors = region_len / sector_size;
     if total_sectors < 4 {
         return None;
     }
+    let base_sectors = base_offset / sector_size;
 
     let mut hdr = vec![0u8; sector_size as usize];
-    backend.read_exact(sector_size, &mut hdr).ok()?;
+    backend
+        .read_exact(base_offset.checked_add(sector_size)?, &mut hdr)
+        .ok()?;
     if &hdr[0..8] != b"EFI PART" {
         return None;
     }
@@ -124,11 +131,12 @@ fn try_parse_gpt(backend: &DiskImageBackend, sector_size: u64) -> Option<VolumeT
         return None;
     }
     let capped_entries = num_entries.min(MAX_GPT_ENTRIES);
-    let table_offset = part_entries_lba.checked_mul(sector_size)?;
+    let rel_table_offset = part_entries_lba.checked_mul(sector_size)?;
     let table_bytes = capped_entries.checked_mul(entry_size)?;
-    if table_offset.checked_add(table_bytes as u64)? > total_len {
+    if rel_table_offset.checked_add(table_bytes as u64)? > region_len {
         return None;
     }
+    let table_offset = base_offset.checked_add(rel_table_offset)?;
 
     let mut table = vec![0u8; table_bytes];
     backend.read_exact(table_offset, &mut table).ok()?;
@@ -154,7 +162,7 @@ fn try_parse_gpt(backend: &DiskImageBackend, sector_size: u64) -> Option<VolumeT
         };
         partitions.push(DiscoveredPartition {
             slot_index: idx,
-            start_sector: first_lba,
+            start_sector: base_sectors.checked_add(first_lba)?,
             length_sectors,
             sector_size,
             description: desc,
@@ -279,10 +287,34 @@ fn try_parse_mbr(backend: &DiskImageBackend) -> Option<VolumeTopology> {
     if partitions.is_empty() {
         return None;
     }
+
+    // Check for nested GPT volume systems embedded inside MBR partitions
+    // (e.g. GPT-in-MBR forensic test images and nested container partitions).
+    let mut expanded = Vec::with_capacity(partitions.len());
+    let mut next_slot = 0usize;
+    for part in partitions {
+        let nested = part
+            .byte_offset()
+            .zip(part.byte_length())
+            .and_then(|(off, len)| try_parse_gpt_at(backend, off, len, DEFAULT_SECTOR_SIZE));
+        if let Some(gpt) = nested {
+            for mut sub in gpt.partitions {
+                sub.slot_index = next_slot;
+                next_slot += 1;
+                expanded.push(sub);
+            }
+        } else {
+            let mut p = part;
+            p.slot_index = next_slot;
+            next_slot += 1;
+            expanded.push(p);
+        }
+    }
+
     Some(VolumeTopology {
         kind: VolumeSystemKind::Dos,
         sector_size: DEFAULT_SECTOR_SIZE,
-        partitions,
+        partitions: expanded,
     })
 }
 
@@ -426,6 +458,8 @@ fn gpt_type_label(guid: &[u8]) -> &'static str {
         [0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7] => "Basic data partition",
         [0xAF, 0x3D, 0xC6, 0x0F, 0x83, 0x84, 0x72, 0x47, 0x8E, 0x79, 0x3D, 0x69, 0xD8, 0x47, 0x7D, 0xE4] => "Linux filesystem",
         [0xA4, 0xBB, 0x94, 0xDE, 0xD1, 0x06, 0x40, 0x4D, 0xA1, 0x6A, 0xBF, 0xD5, 0x01, 0x79, 0xD6, 0xAC] => "Windows Recovery Environment",
+        [0x72, 0x6F, 0x74, 0x53, 0x67, 0x61, 0xAA, 0x11, 0xAA, 0x11, 0x00, 0x30, 0x65, 0x43, 0xEC, 0xAC] => "Apple CoreStorage (FileVault 2)",
+        [0xEF, 0x57, 0x34, 0x7C, 0x00, 0x00, 0xAA, 0x11, 0xAA, 0x11, 0x00, 0x30, 0x65, 0x43, 0xEC, 0xAC] => "Apple APFS Container",
         _ => "GPT Partition",
     }
 }
@@ -544,5 +578,40 @@ mod tests {
         assert_eq!(topo.kind, VolumeSystemKind::None);
         assert_eq!(topo.partitions.len(), 1);
         assert_eq!(topo.partitions[0].start_sector, 0);
+    }
+
+    #[test]
+    fn discovers_nested_gpt_inside_mbr_partition() {
+        let mut img = vec![0u8; 8192 * 512];
+        // Outer MBR: partition 0 at LBA 128, len 4096
+        img[510] = 0x55;
+        img[511] = 0xAA;
+        img[446 + 4] = 0x83;
+        img[446 + 8..446 + 12].copy_from_slice(&128u32.to_le_bytes());
+        img[446 + 12..446 + 16].copy_from_slice(&4096u32.to_le_bytes());
+        // Nested GPT header at LBA 129 (base 128 + 1)
+        let g = 129 * 512;
+        img[g..g + 8].copy_from_slice(b"EFI PART");
+        img[g + 12..g + 16].copy_from_slice(&92u32.to_le_bytes());
+        img[g + 72..g + 80].copy_from_slice(&2u64.to_le_bytes());
+        img[g + 80..g + 84].copy_from_slice(&4u32.to_le_bytes());
+        img[g + 84..g + 88].copy_from_slice(&128u32.to_le_bytes());
+        // Nested partition entry 0 at LBA 130 (base 128 + 2): relative 64..575 -> abs 192, len 512
+        let e = 130 * 512;
+        img[e..e + 16].copy_from_slice(&[
+            0xAF, 0x3D, 0xC6, 0x0F, 0x83, 0x84, 0x72, 0x47,
+            0x8E, 0x79, 0x3D, 0x69, 0xD8, 0x47, 0x7D, 0xE4,
+        ]);
+        img[e + 32..e + 40].copy_from_slice(&64u64.to_le_bytes());
+        img[e + 40..e + 48].copy_from_slice(&575u64.to_le_bytes());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("gpt_in_mbr.raw");
+        std::fs::write(&path, &img).unwrap();
+        let backend = DiskImageBackend::open(&[path], Some("raw")).unwrap().unwrap();
+        let topo = discover_topology(&backend);
+        assert_eq!(topo.partitions.len(), 1);
+        assert_eq!(topo.partitions[0].start_sector, 192);
+        assert_eq!(topo.partitions[0].length_sectors, 512);
     }
 }

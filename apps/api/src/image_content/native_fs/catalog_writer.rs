@@ -39,6 +39,7 @@ pub(crate) const FS_TYPE_CRAMFS: i64 = 0x8B00;
 pub(crate) const FS_TYPE_ROMFS: i64 = 0x8C00;
 pub(crate) const FS_TYPE_JFFS2: i64 = 0x8D00;
 pub(crate) const FS_TYPE_ESP32: i64 = 0x8E00;
+pub(crate) const FS_TYPE_YAFFS2: i64 = 0x8F00;
 
 /// TSK `tsk_files.type` constants.
 pub(crate) const FILE_DB_TYPE_FS: i64 = 0;

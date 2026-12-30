@@ -11,7 +11,7 @@ fn manifest_is_exact_and_does_not_select_max_or_generic_j_streams() {
     assert_eq!(manifest["outputs"], json!(["fs.usn_record"]));
 
     let selectors = manifest["selectors"].as_array().unwrap();
-    assert_eq!(selectors.len(), 3);
+    assert_eq!(selectors.len(), 4);
     assert!(
         selectors
             .iter()

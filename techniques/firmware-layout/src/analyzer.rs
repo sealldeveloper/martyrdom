@@ -496,30 +496,58 @@ fn scan_window(
                 CandidateKind::EspPartition
             }
             b'h' if rest.len() >= 96 && rest.starts_with(b"hsqs") => {
-                let block_size = u32::from_le_bytes(rest[12..16].try_into().unwrap()) as u64;
                 let major = u16::from_le_bytes(rest[28..30].try_into().unwrap());
-                let bytes_used = u64::from_le_bytes(rest[40..48].try_into().unwrap());
-                if major == 4
-                    && block_size.is_power_of_two()
-                    && (4096..=1024 * 1024).contains(&block_size)
-                    && bytes_used >= 96
-                    && offset.checked_add(bytes_used).is_some_and(|end| end <= file_size)
-                {
+                let minor = u16::from_le_bytes(rest[30..32].try_into().unwrap());
+                let ok = if major == 4 {
+                    let block_size = u32::from_le_bytes(rest[12..16].try_into().unwrap()) as u64;
+                    let bytes_used = u64::from_le_bytes(rest[40..48].try_into().unwrap());
+                    block_size.is_power_of_two()
+                        && (4096..=1024 * 1024).contains(&block_size)
+                        && bytes_used >= 96
+                        && offset.checked_add(bytes_used).is_some_and(|end| end <= file_size)
+                } else if (1..=3).contains(&major) && minor <= 2 {
+                    let inodes = u32::from_le_bytes(rest[4..8].try_into().unwrap());
+                    let bytes_used = if major == 3 {
+                        u64::from_le_bytes(rest[63..71].try_into().unwrap())
+                    } else {
+                        u32::from_le_bytes(rest[8..12].try_into().unwrap()) as u64
+                    };
+                    inodes > 0
+                        && bytes_used >= 64
+                        && offset.checked_add(bytes_used).is_some_and(|end| end <= file_size)
+                } else {
+                    false
+                };
+                if ok {
                     CandidateKind::SquashFs
                 } else {
                     continue;
                 }
             }
             b's' if rest.len() >= 96 && rest.starts_with(b"sqsh") => {
-                let block_size = u32::from_be_bytes(rest[12..16].try_into().unwrap()) as u64;
                 let major = u16::from_be_bytes(rest[28..30].try_into().unwrap());
-                let bytes_used = u64::from_be_bytes(rest[40..48].try_into().unwrap());
-                if major == 4
-                    && block_size.is_power_of_two()
-                    && (4096..=1024 * 1024).contains(&block_size)
-                    && bytes_used >= 96
-                    && offset.checked_add(bytes_used).is_some_and(|end| end <= file_size)
-                {
+                let minor = u16::from_be_bytes(rest[30..32].try_into().unwrap());
+                let ok = if major == 4 {
+                    let block_size = u32::from_be_bytes(rest[12..16].try_into().unwrap()) as u64;
+                    let bytes_used = u64::from_be_bytes(rest[40..48].try_into().unwrap());
+                    block_size.is_power_of_two()
+                        && (4096..=1024 * 1024).contains(&block_size)
+                        && bytes_used >= 96
+                        && offset.checked_add(bytes_used).is_some_and(|end| end <= file_size)
+                } else if (1..=3).contains(&major) && minor <= 2 {
+                    let inodes = u32::from_be_bytes(rest[4..8].try_into().unwrap());
+                    let bytes_used = if major == 3 {
+                        u64::from_be_bytes(rest[63..71].try_into().unwrap())
+                    } else {
+                        u32::from_be_bytes(rest[8..12].try_into().unwrap()) as u64
+                    };
+                    inodes > 0
+                        && bytes_used >= 64
+                        && offset.checked_add(bytes_used).is_some_and(|end| end <= file_size)
+                } else {
+                    false
+                };
+                if ok {
                     CandidateKind::SquashFs
                 } else {
                     continue;
@@ -945,17 +973,37 @@ fn parse_squashfs(
             u64::from_be_bytes(h[start..start + 8].try_into().unwrap())
         }
     };
-    let block_size = u32_at(12) as u64;
     let major = u16_at(28);
     let minor = u16_at(30);
-    let bytes_used = u64_at(40);
-    if major != 4
-        || !block_size.is_power_of_two()
-        || !(4096..=1024 * 1024).contains(&block_size)
-        || bytes_used < 96
-        || offset
-            .checked_add(bytes_used)
-            .is_none_or(|end| end > file_size)
+    let (block_size, bytes_used) = if major == 4 {
+        let bs = u32_at(12) as u64;
+        let bu = u64_at(40);
+        if !bs.is_power_of_two() || !(4096..=1024 * 1024).contains(&bs) || bu < 96 {
+            return Ok(None);
+        }
+        (bs, bu)
+    } else if (1..=3).contains(&major) && minor <= 2 {
+        let inodes = u32_at(4);
+        let bu = if major == 3 {
+            u64_at(63)
+        } else {
+            u32_at(8) as u64
+        };
+        let bs = if major == 3 {
+            u32_at(51) as u64
+        } else {
+            u32_at(51) as u64
+        };
+        if inodes == 0 || bu < 64 {
+            return Ok(None);
+        }
+        (bs, bu)
+    } else {
+        return Ok(None);
+    };
+    if offset
+        .checked_add(bytes_used)
+        .is_none_or(|end| end > file_size)
     {
         return Ok(None);
     }
@@ -967,7 +1015,9 @@ fn parse_squashfs(
     );
     insert_u64(&mut attrs, "version_major", major as u64);
     insert_u64(&mut attrs, "version_minor", minor as u64);
-    insert_u64(&mut attrs, "block_size", block_size);
+    if block_size > 0 {
+        insert_u64(&mut attrs, "block_size", block_size);
+    }
     insert_u64(&mut attrs, "bytes_used", bytes_used);
     insert_u64(&mut attrs, "inode_count", u32_at(4) as u64);
     insert_u64(&mut attrs, "expected_end", offset + bytes_used);
@@ -975,14 +1025,15 @@ fn parse_squashfs(
         &mut attrs,
         "high",
         98,
-        "SquashFS magic, version, block size, and declared image bounds are internally consistent",
+        "SquashFS magic, version, and declared image bounds are internally consistent",
     );
+    let method = format!("validated SquashFS v{major} superblock");
     Ok(Some(make_artifact(
         "storage.filesystem_signature",
         attrs,
         source,
         bytes_scanned,
-        "validated SquashFS v4 superblock",
+        &method,
         offset,
         96,
     )))
@@ -1465,6 +1516,83 @@ fn emit_header_firmware_images(
         }
     }
 
+    // 8. CSA Matter OTA Firmware Image (magic 0x1beef11e LE)
+    if h.len() >= 16 && u32::from_le_bytes(h[0..4].try_into().unwrap()) == 0x1bee_f11e {
+        let total_size = u64::from_le_bytes(h[4..12].try_into().unwrap());
+        let header_size = u32::from_le_bytes(h[12..16].try_into().unwrap()) as u64;
+        if total_size >= 16
+            && total_size <= file_size
+            && header_size >= 16
+            && header_size <= total_size
+        {
+            emit(
+                "matter-ota",
+                "validated CSA Matter OTA firmware image header",
+                16 + header_size.min(total_size - 16),
+                vec![
+                    ("total_size", Value::Number(Number::from(total_size))),
+                    ("tlv_header_size", Value::Number(Number::from(header_size))),
+                ],
+                "CSA Matter OTA magic (0x1beef11e), total_size, and TLV header_size are valid",
+            )?;
+        }
+    }
+
+    // 9. YAFFS2 NAND Flash Filesystem (2048-byte data + 64-byte OOB spare chunks)
+    if file_size >= 2112 && file_size % 2112 == 0 {
+        let mut ch0 = vec![0u8; 2112];
+        file.seek(SeekFrom::Start(0))?;
+        if file.read_exact(&mut ch0).is_ok() {
+            let obj_type = u32::from_le_bytes(ch0[0..4].try_into().unwrap());
+            let parent_id = u32::from_le_bytes(ch0[4..8].try_into().unwrap());
+            let pad = u16::from_le_bytes([ch0[8], ch0[9]]);
+            let name_bytes = ch0[10..266].split(|&b| b == 0).next().unwrap_or(&[]);
+            let valid_name = !name_bytes.is_empty()
+                && name_bytes
+                    .iter()
+                    .all(|&b| b.is_ascii_graphic() || b == b' ');
+            let oob = &ch0[2048..2112];
+            let valid_tags = [0usize, 2usize].iter().any(|&off| {
+                let seq = u32::from_le_bytes(oob[off..off + 4].try_into().unwrap());
+                let oid = u32::from_le_bytes(oob[off + 4..off + 8].try_into().unwrap());
+                let cid = u32::from_le_bytes(oob[off + 8..off + 12].try_into().unwrap());
+                seq >= 0x1000 && seq != 0xFFFF_FFFF && oid >= 1 && oid < 0x1000_0000 && cid == 0
+            });
+            if (1..=5).contains(&obj_type)
+                && parent_id >= 1
+                && pad == 0xFFFF
+                && valid_name
+                && valid_tags
+            {
+                let mut attrs = base_fs_attributes(file_size, bytes_scanned, 0, "yaffs2");
+                insert_u64(&mut attrs, "chunk_size", 2048);
+                insert_u64(&mut attrs, "oob_size", 64);
+                insert_u64(&mut attrs, "chunk_count", file_size / 2112);
+                insert_str(
+                    &mut attrs,
+                    "first_object_name",
+                    &String::from_utf8_lossy(name_bytes),
+                );
+                confidence(
+                    &mut attrs,
+                    "high",
+                    96,
+                    "YAFFS2 2048+64B NAND chunk alignment, object header, and packed tags2 OOB metadata are valid",
+                );
+                sink.artifact(make_artifact(
+                    "storage.filesystem_signature",
+                    attrs,
+                    source,
+                    bytes_scanned,
+                    "validated YAFFS2 NAND filesystem image",
+                    0,
+                    2112,
+                ))?;
+                stats.record("yaffs2");
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -1862,5 +1990,49 @@ mod tests {
     #[test]
     fn invalid_esp_partition_is_rejected() {
         assert!(parse_esp_partition(&[0; 32], 0, 4096).is_none());
+    }
+    #[test]
+    fn detects_matter_ota_and_squashfs_v2_be() {
+        let tmp = tempfile::tempdir().unwrap();
+        // 1. Matter OTA (96 bytes)
+        let mut m = vec![0u8; 96];
+        m[0..4].copy_from_slice(&0x1bee_f11eu32.to_le_bytes());
+        m[4..12].copy_from_slice(&96u64.to_le_bytes());
+        m[12..16].copy_from_slice(&72u32.to_le_bytes());
+        let mp = tmp.path().join("matter.ota");
+        std::fs::write(&mp, &m).unwrap();
+        let mut sink = CollectingSink::default();
+        let input = InputMessage {
+            input_id: "1".into(),
+            object_id: None,
+            staged_path: mp,
+            metadata: Map::new(),
+            companions: Vec::new(),
+        };
+        let stats = parse_input(&input, &ParseConfig::default(), &AtomicBool::new(false), &mut sink).unwrap();
+        assert_eq!(stats.artifacts, 1);
+        assert_eq!(sink.artifacts[0].attributes.get("format").and_then(Value::as_str), Some("matter-ota"));
+
+        // 2. SquashFS v2 BE (128 bytes)
+        let mut sq = vec![0u8; 128];
+        sq[0..4].copy_from_slice(b"sqsh");
+        sq[4..8].copy_from_slice(&12u32.to_be_bytes()); // inodes
+        sq[8..12].copy_from_slice(&128u32.to_be_bytes()); // bytes_used
+        sq[28..30].copy_from_slice(&2u16.to_be_bytes()); // major=2
+        sq[30..32].copy_from_slice(&0u16.to_be_bytes()); // minor=0
+        let sp = tmp.path().join("sq2.bin");
+        std::fs::write(&sp, &sq).unwrap();
+        let mut sink2 = CollectingSink::default();
+        let input2 = InputMessage {
+            input_id: "2".into(),
+            object_id: None,
+            staged_path: sp,
+            metadata: Map::new(),
+            companions: Vec::new(),
+        };
+        let stats2 = parse_input(&input2, &ParseConfig::default(), &AtomicBool::new(false), &mut sink2).unwrap();
+        assert_eq!(stats2.artifacts, 1);
+        assert_eq!(sink2.artifacts[0].attributes.get("filesystem").and_then(Value::as_str), Some("squashfs"));
+        assert_eq!(sink2.artifacts[0].attributes.get("version_major").and_then(Value::as_u64), Some(2));
     }
 }

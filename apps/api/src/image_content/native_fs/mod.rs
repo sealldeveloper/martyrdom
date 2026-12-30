@@ -532,6 +532,19 @@ fn detect_unparsed_volume_hint(
                 "BitLocker-encrypted volume (-FVE-FS-) at offset {off:#x}; supply a recovery password to unlock"
             ));
         }
+        if &hdr[32..36] == b"NXSB" {
+            return Some(format!(
+                "encrypted APFS volume (NXSB) at offset {off:#x}; supply volume password or recovery key to unlock"
+            ));
+        }
+        if &hdr[88..90] == b"CS" {
+            let cs_blk = u32::from_le_bytes([hdr[96], hdr[97], hdr[98], hdr[99]]);
+            if cs_blk.is_power_of_two() && (512..=65536).contains(&cs_blk) {
+                return Some(format!(
+                    "encrypted Apple FileVault 2 / CoreStorage volume at offset {off:#x}; supply volume password or recovery key to unlock"
+                ));
+            }
+        }
         if &hdr[3..7] == b"ReFS" {
             return Some(format!(
                 "Windows ReFS volume detected at offset {off:#x} (ReFS is not yet supported by native cataloger)"

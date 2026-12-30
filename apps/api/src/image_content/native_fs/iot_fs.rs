@@ -13,8 +13,8 @@ use crate::direct_image::DiskImageBackend;
 
 use super::catalog_writer::{
     CatalogFileRow, CatalogFsInfo, DIR_TYPE_DIR, DIR_TYPE_LNK, DIR_TYPE_REG, FILE_DB_TYPE_FS,
-    FLAG_ALLOC, FS_TYPE_CRAMFS, FS_TYPE_ESP32, FS_TYPE_JFFS2, FS_TYPE_ROMFS, META_TYPE_DIR,
-    META_TYPE_LNK, META_TYPE_REG, NativeCatalogBuilder,
+    FLAG_ALLOC, FS_TYPE_CRAMFS, FS_TYPE_ESP32, FS_TYPE_JFFS2, FS_TYPE_ROMFS, FS_TYPE_YAFFS2,
+    META_TYPE_DIR, META_TYPE_LNK, META_TYPE_REG, NativeCatalogBuilder,
 };
 
 const MAX_IOT_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
@@ -44,6 +44,7 @@ pub(crate) enum IotFsKind {
     Cramfs,
     Jffs2,
     Esp32Flash,
+    Yaffs2,
 }
 
 #[derive(Clone)]
@@ -73,6 +74,7 @@ impl DirectIotVolume {
             IotFsKind::Cramfs => "CramFS",
             IotFsKind::Jffs2 => "JFFS2",
             IotFsKind::Esp32Flash => "ESP32 Flash",
+            IotFsKind::Yaffs2 => "YAFFS2",
         }
     }
 
@@ -112,13 +114,222 @@ impl DirectIotVolume {
             }
         }
 
-        // 4. ESP32 Flash Image (only probed at offset 0)
+        // 4. YAFFS2 NAND flash image (2048-byte data + 64-byte OOB spare = 2112 B chunks)
+        if total.saturating_sub(fs_offset) >= 2112 {
+            let obj_type = le32(&head, 0);
+            let parent_id = le32(&head, 4);
+            let pad = le16(&head, 8);
+            if (1..=5).contains(&obj_type) && parent_id >= 1 && pad == 0xFFFF {
+                if let Some(vol) = Self::open_yaffs2(image, fs_offset) {
+                    return Some(vol);
+                }
+            }
+        }
+
+        // 5. ESP32 Flash Image (only probed at offset 0)
         if fs_offset == 0 {
             if let Some(vol) = Self::open_esp32(image) {
                 return Some(vol);
             }
         }
         None
+    }
+
+    fn open_yaffs2(image: &DiskImageBackend, fs_offset: u64) -> Option<Self> {
+        const PAGE: usize = 2048;
+        const OOB: usize = 64;
+        const STRIDE: usize = PAGE + OOB;
+        let avail = image.len().saturating_sub(fs_offset).min(MAX_IOT_IMAGE_BYTES) as usize;
+        let nchunks = avail / STRIDE;
+        if nchunks == 0 {
+            return None;
+        }
+        let mut raw = vec![0u8; nchunks * STRIDE];
+        image.read_exact(fs_offset, &mut raw).ok()?;
+
+        // Detect packed tags2 offset inside the 64-byte OOB area:
+        // standard `mkyaffs2image` places (seq, obj_id, chunk_id, nbytes) at oob+0;
+        // NAND dumps with 2-byte bad-block markers place them at oob+2.
+        let detect_oob_off = |ch: &[u8]| -> Option<usize> {
+            let oob = &ch[PAGE..STRIDE];
+            for off in [0usize, 2usize] {
+                let seq = le32(oob, off);
+                let obj_id = le32(oob, off + 4);
+                let chunk_id = le32(oob, off + 8);
+                if seq >= 0x1000 && seq != 0xFFFF_FFFF && obj_id >= 1 && obj_id < 0x1000_0000 && chunk_id == 0 {
+                    return Some(off);
+                }
+            }
+            None
+        };
+        let oob_off = detect_oob_off(&raw[0..STRIDE])?;
+
+        struct YHeader {
+            seq: u32,
+            order: usize,
+            obj_type: u32,
+            parent_id: u32,
+            name: String,
+            mode: i64,
+            uid: i64,
+            gid: i64,
+            mtime: Option<i64>,
+            file_size: usize,
+        }
+
+        let mut headers: HashMap<u32, YHeader> = HashMap::new();
+        // (obj_id, chunk_id) -> (seq, order, bytes)
+        let mut data_chunks: HashMap<u32, BTreeMap<u32, (u32, usize, Vec<u8>)>> = HashMap::new();
+
+        for idx in 0..nchunks {
+            let ch = &raw[idx * STRIDE..(idx + 1) * STRIDE];
+            let oob = &ch[PAGE..STRIDE];
+            let seq = le32(oob, oob_off);
+            let obj_id = le32(oob, oob_off + 4) & 0x0FFF_FFFF;
+            let chunk_id = le32(oob, oob_off + 8);
+            let nbytes = le32(oob, oob_off + 12) as usize;
+            if seq == 0xFFFF_FFFF || seq == 0 || obj_id == 0 {
+                continue;
+            }
+            if chunk_id == 0 {
+                let obj_type = le32(ch, 0);
+                let parent_id = le32(ch, 4);
+                let pad = le16(ch, 8);
+                if !(1..=5).contains(&obj_type) || pad != 0xFFFF {
+                    continue;
+                }
+                let name_bytes = ch[10..266].split(|&b| b == 0).next().unwrap_or(&[]);
+                if name_bytes.is_empty()
+                    || !name_bytes
+                        .iter()
+                        .all(|&b| (0x20..0x7f).contains(&b) || b >= 0x80)
+                {
+                    continue;
+                }
+                let name = String::from_utf8_lossy(name_bytes).into_owned();
+                let mode = i64::from(le32(ch, 268));
+                let uid = i64::from(le32(ch, 272));
+                let gid = i64::from(le32(ch, 276));
+                let mtime_raw = le32(ch, 284);
+                let mtime = (mtime_raw > 0).then(|| i64::from(mtime_raw));
+                let file_size = le32(ch, 292) as usize;
+                let replace = headers
+                    .get(&obj_id)
+                    .is_none_or(|prev| (seq, idx) >= (prev.seq, prev.order));
+                if replace {
+                    headers.insert(
+                        obj_id,
+                        YHeader {
+                            seq,
+                            order: idx,
+                            obj_type,
+                            parent_id,
+                            name,
+                            mode,
+                            uid,
+                            gid,
+                            mtime,
+                            file_size,
+                        },
+                    );
+                }
+            } else {
+                let take = nbytes.min(PAGE);
+                let map = data_chunks.entry(obj_id).or_default();
+                let replace = map
+                    .get(&chunk_id)
+                    .is_none_or(|(pseq, pord, _)| (seq, idx) >= (*pseq, *pord));
+                if replace {
+                    map.insert(chunk_id, (seq, idx, ch[..take].to_vec()));
+                }
+            }
+        }
+
+        if headers.is_empty() {
+            return None;
+        }
+
+        // Build directory hierarchy BFS from root obj_id = 1 (and any top-level parent).
+        let mut by_parent: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (&oid, h) in &headers {
+            by_parent.entry(h.parent_id).or_default().push(oid);
+        }
+        for v in by_parent.values_mut() {
+            v.sort_by(|a, b| headers[a].name.cmp(&headers[b].name));
+        }
+
+        let mut entries = Vec::new();
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back((1u32, "/".to_owned()));
+        let mut visited_dirs = std::collections::HashSet::new();
+        visited_dirs.insert(1u32);
+        let mut emitted = std::collections::HashSet::new();
+
+        while let Some((pid, parent_path)) = queue.pop_front() {
+            let Some(kids) = by_parent.get(&pid) else {
+                continue;
+            };
+            for &oid in kids {
+                if entries.len() >= MAX_IOT_ENTRIES || !emitted.insert(oid) {
+                    continue;
+                }
+                let h = &headers[&oid];
+                let is_dir = h.obj_type == 3;
+                let is_symlink = h.obj_type == 2;
+                let mut data = Vec::new();
+                if !is_dir && h.file_size <= MAX_IOT_FILE_BYTES {
+                    if let Some(chunks) = data_chunks.get(&oid) {
+                        for (&cid, (_, _, bytes)) in chunks {
+                            if cid == 0 {
+                                continue;
+                            }
+                            let off = (cid as usize - 1).saturating_mul(PAGE);
+                            let end = off.saturating_add(bytes.len());
+                            if end > MAX_IOT_FILE_BYTES {
+                                continue;
+                            }
+                            if data.len() < end {
+                                data.resize(end, 0);
+                            }
+                            data[off..end].copy_from_slice(bytes);
+                        }
+                    }
+                    if h.file_size > 0 {
+                        data.truncate(h.file_size);
+                    }
+                }
+                entries.push(IotEntry {
+                    meta_addr: u64::from(oid),
+                    parent_path: parent_path.clone(),
+                    name: h.name.clone(),
+                    is_dir,
+                    is_symlink,
+                    mode: if h.mode != 0 {
+                        h.mode
+                    } else if is_dir {
+                        0o040755
+                    } else {
+                        0o100644
+                    },
+                    uid: Some(h.uid),
+                    gid: Some(h.gid),
+                    mtime: h.mtime,
+                    data,
+                });
+                if is_dir && visited_dirs.insert(oid) {
+                    queue.push_back((oid, format!("{parent_path}{}/", h.name)));
+                }
+            }
+        }
+
+        if entries.is_empty() {
+            return None;
+        }
+        Some(Self {
+            fs_offset,
+            kind: IotFsKind::Yaffs2,
+            entries,
+        })
     }
 
     fn open_romfs(image: &DiskImageBackend, fs_offset: u64) -> Option<Self> {
@@ -519,6 +730,7 @@ impl DirectIotVolume {
             IotFsKind::Cramfs => FS_TYPE_CRAMFS,
             IotFsKind::Jffs2 => FS_TYPE_JFFS2,
             IotFsKind::Esp32Flash => FS_TYPE_ESP32,
+            IotFsKind::Yaffs2 => FS_TYPE_YAFFS2,
         };
         let fs_obj_id = builder.alloc_obj_id();
         builder.filesystems.push(CatalogFsInfo {
@@ -905,5 +1117,48 @@ fn jffs2_decompress(compr: u8, input: &[u8], dsize: usize) -> Option<Vec<u8>> {
             Some(out)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalogs_and_reads_yaffs2_image() {
+        const STRIDE: usize = 2048 + 64;
+        let mut img = vec![0u8; STRIDE * 2];
+        let payload = b"yaffs2-nand-file-content";
+
+        // Chunk 0: object header for "flag.txt" (obj_id=257, parent=1, file)
+        img[0..4].copy_from_slice(&1u32.to_le_bytes()); // file
+        img[4..8].copy_from_slice(&1u32.to_le_bytes()); // root parent
+        img[8..10].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        img[10..18].copy_from_slice(b"flag.txt");
+        img[268..272].copy_from_slice(&0o100644u32.to_le_bytes());
+        img[292..296].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        // OOB packed tags2 at oob+0: seq=4096, obj_id=257, chunk_id=0, nbytes=0xFFFF
+        img[2048..2052].copy_from_slice(&4096u32.to_le_bytes());
+        img[2052..2056].copy_from_slice(&257u32.to_le_bytes());
+        img[2056..2060].copy_from_slice(&0u32.to_le_bytes());
+        img[2060..2064].copy_from_slice(&0xFFFFu32.to_le_bytes());
+
+        // Chunk 1: data chunk 1 for obj_id=257
+        let c1 = STRIDE;
+        img[c1..c1 + payload.len()].copy_from_slice(payload);
+        img[c1 + 2048..c1 + 2052].copy_from_slice(&4096u32.to_le_bytes());
+        img[c1 + 2052..c1 + 2056].copy_from_slice(&257u32.to_le_bytes());
+        img[c1 + 2056..c1 + 2060].copy_from_slice(&1u32.to_le_bytes());
+        img[c1 + 2060..c1 + 2064].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("test.yaffs2");
+        std::fs::write(&path, &img).unwrap();
+        let backend = DiskImageBackend::open(&[path], Some("raw")).unwrap().unwrap();
+        let vol = DirectIotVolume::open(&backend, 0).expect("YAFFS2 should open");
+        assert_eq!(vol.kind, IotFsKind::Yaffs2);
+        let mut out = Vec::new();
+        assert!(vol.stream_file_slice(&backend, 257, payload.len() as u64, 0, 64, &mut out).unwrap());
+        assert_eq!(out, payload);
     }
 }

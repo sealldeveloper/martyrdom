@@ -23,6 +23,12 @@
       "pathContains": "/$Extend/$UsnJrnl/",
       "caseSensitive": false,
       "maximumBytes": 68719476736
+    },
+    {
+      "basename": "$UsnJrnl_$J",
+      "pathContains": "/$Extend/",
+      "caseSensitive": false,
+      "maximumBytes": 68719476736
     }
   ],
   "outputs": ["fs.usn_record"],
